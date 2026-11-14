@@ -1,4 +1,4 @@
-<!-- generated from pm_mvp::docs/consumer/tutorials/work-with-an-ai-agent @ 94adb6be4457; do not edit -->
+<!-- generated from pm_mvp::docs/consumer/tutorials/work-with-an-ai-agent @ dec5f20340f1; do not edit -->
 
 # Work with an AI Agent
 
@@ -96,6 +96,8 @@ Turn scripts/filter.py into a wfc method that runs on my scores sample.
 
 The agent:
 
+::::{div} wfc-steps
+
 1. reads the script for its inputs, outputs and parameters, and for anything that works only on your machine, such as a host path;
 2. writes a method folder, by convention `src/<module>/<method>/`, with a `method.yaml` and a copy of the script changed only at its edges, and leaves your original script as it is;
 3. fixes what would make the same run give different files, such as a random seed that is never set or a PDF that stores the time it was made, and tells you what it changed and why ([Write a Method in Python](../tutorials/authoring-a-method-script.md#writing-outputs-that-rerun-the-same) lists the usual causes);
@@ -103,6 +105,8 @@ The agent:
 5. tries the folder on your sample with `wfc try`, fixes it until it runs, and exports an output for you to check;
 6. suggests keeping it as a draft while you check the outputs, including in the canvas, and registers it only when you say yes;
 7. keeps a record from the first try, in `wfc-intake/<module>.<method>.md`: where the method came from, every change to your script and why, the try results, and how they compare with your script's own outputs when you have them. How your machine and the method's container differ goes in `wfc-intake/envs/<env>.md`, once per env. Each registered version gets its own dated section, newest first. wfc doesn't read these files; commit them with your method folder.
+
+::::
 
 What a draft is, and how to try one yourself, is on [Draft a Method](../tutorials/drafting-a-method.md).
 

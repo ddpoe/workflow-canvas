@@ -103,7 +103,7 @@ Find wfc before you install anything, and never install a second copy. Throughou
 
    Found: write down where it is before anything else (step 6, first bullet). Then use it by its full path, or as `conda run -n <env> wfc ...`, for the rest of the session; nothing needs activating. Give the user step 6's activate line in your reply, and go back to **Check the versions**.
 
-   Not found: before deciding it isn't installed, ask the user once whether wfc is already on this computer and where their project folder is. wfc is usually in that folder's `.venv`.
+   Not found: before deciding it isn't installed, ask the user once whether wfc is already on this computer and where their project folder is. wfc is usually a uv tool (`uv tool list`) or in that folder's `.venv`.
 
 2. **Check what the computer has.** Install nothing yet.
 
@@ -121,7 +121,7 @@ Find wfc before you install anything, and never install a second copy. Throughou
    - what the computer has and what is missing, as a short list, with the link for each missing piece (step 4). Say that wfc needs Python 3.12 exactly and a Docker that is running.
    - where the project should live and what to call it, unless they already said. Suggest a new folder under their Documents. The folder you were started in is not an answer by itself: when it is Downloads, the Desktop, the home folder or a folder of unrelated files, say so and ask, even when the user said "here". It has to be on a local disk: wfc can't run a project on a network or mapped drive, though its archive can live on one.
    - where the archive, wfc's backup copy of data and results, should go; the default is `~/.wfc/archives/<project>`
-   - that you will install wfc into an environment of its own in that folder, and whether to go ahead
+   - that you will install wfc as a uv tool, in a place of its own outside the project, so the `wfc` command works in every terminal (without uv: into an environment of its own in that folder), and whether to go ahead
 
    Create and install nothing until they answer. Naming a folder is not a yes to the install.
 
@@ -132,23 +132,22 @@ Find wfc before you install anything, and never install a second copy. Throughou
 
    You run an installer only after the user says to. Show the exact command first (such as `winget install --id astral-sh.uv -e`, `brew install uv` or `sudo apt install git`), say what it installs, and wait for a yes. When the command is declined or fails, give the link and wait; don't retry it or try another route. For Docker Desktop give the link even when asked to install it: its installer needs the user at the screen for its terms, and sometimes an administrator and a restart. Never add a flag that accepts a licence for them (`--accept-package-agreements`, `--accept-license`): Docker Desktop's terms, which need a paid subscription in larger organisations, are theirs to accept. When an install needs administrator rights the user doesn't have, say so and stop; that is for whoever manages the computer. Don't suggest a substitute for Docker.
 
-5. **Install wfc into the project folder**, with the first of these the computer has:
-   - **uv**, from inside the project folder:
+5. **Install wfc**, with the first of these the computer has:
+   - **uv**, from any folder:
 
      ```
-     uv venv --python 3.12 --seed
-     uv pip install workflow-canvas
+     uv tool install --python 3.12 workflow-canvas
      ```
 
-     Its `.venv` keeps itself out of git, and `--seed` gives it the pip an upgrade uses.
+     uv keeps wfc in its own tools folder with Python 3.12 and puts a `wfc` launcher beside uv itself, so nothing needs activating and no project folder holds it. When uv warns that its tools folder `is not on your PATH`, run wfc by its full path (`uv tool dir --bin` names the folder) and tell the user that `uv tool update-shell` fixes it for their terminals; it edits their shell profile, so it is theirs to run. Upgrade it later with `uv tool upgrade workflow-canvas`, also where wfc suggests `pip install -U workflow-canvas`.
    - **Python 3.12 without uv**: `py -3.12 -m venv .venv` (Windows) or `python3.12 -m venv .venv`, then `.venv/Scripts/python -m pip install workflow-canvas` (`.venv/bin/python` on macOS and Linux). Put a `.venv/` line in the folder's `.gitignore` before `wfc init`, which commits that file.
    - **conda only**: `conda create -y -n wfc python=3.12`, then `conda run -n wfc python -m pip install workflow-canvas`. Every project on the computer shares this env.
 
    Never install wfc into conda's base env or the system Python. Check it with `wfc --version`, by its full path.
 
 6. **Save where wfc is and tell the user how to run it**, as soon as `wfc --version` answers:
-   - If you have a memory folder or a notes file that outlasts this session, write this there now: the project folder, and how you run wfc there (`<project>/.venv/Scripts/wfc.exe`, or `conda run -n wfc wfc`), in the line you will read first next time, not behind a pointer. Save it even when nothing else about the session is worth keeping: your next session starts in a shell that can't find wfc either. Never record it in `.wfc/wf-canvas.toml` or another file git tracks: an uncommitted change there makes every run fail, and the path is true on this computer only.
-   - Give the user the line that activates wfc in their own terminal: `.venv\Scripts\activate` (Windows), `source .venv/bin/activate` (macOS, Linux) or `conda activate <env>`. On Windows, PowerShell may refuse it (`running scripts is disabled on this system`). That is PowerShell's script policy, not a broken install: `.venv\Scripts\wfc <command>` runs wfc with nothing activated, Command Prompt activates with `.venv\Scripts\activate.bat`, and the user can allow scripts for their own account with `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`, which is their choice to make and theirs to run.
+   - If you have a memory folder or a notes file that outlasts this session, write this there now: the project folder, and how you run wfc there (`wfc` for a uv tool, `<project>/.venv/Scripts/wfc.exe`, or `conda run -n wfc wfc`), in the line you will read first next time, not behind a pointer. Save it even when nothing else about the session is worth keeping: your next session starts in a shell that can't find wfc either. Never record it in `.wfc/wf-canvas.toml` or another file git tracks: an uncommitted change there makes every run fail, and the path is true on this computer only.
+   - Tell the user how to run wfc in their own terminal. A uv tool needs nothing: `wfc` works in every terminal opened after the install. For a `.venv` or conda install, give the line that activates it: `.venv\Scripts\activate` (Windows), `source .venv/bin/activate` (macOS, Linux) or `conda activate <env>`. On Windows, PowerShell may refuse it (`running scripts is disabled on this system`). That is PowerShell's script policy, not a broken install: `.venv\Scripts\wfc <command>` runs wfc with nothing activated, Command Prompt activates with `.venv\Scripts\activate.bat`, and the user can allow scripts for their own account with `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`, which is their choice to make and theirs to run.
 
 7. **Set up the project** as below (`wfc init`, then `wfc doctor`), and finish by telling the user what `wfc doctor` reported. Have git installed before `wfc init`. When `wfc init` already ran without git, install git and run `wfc init` again; `wfc doctor` then says the repository has no commits, and that first commit is made by hand: `git add -A`, then `git commit -m "wfc init"`, with a `.venv/` line in `.gitignore` first if `git status` lists the `.venv`. A commit made by hand needs a name and an email, which a newly installed git doesn't have (wfc's own commits don't need them): ask the user for theirs and set them in the project (`git config user.name "<name>"`, `git config user.email "<email>"`).
 
@@ -176,7 +175,7 @@ Read the documentation for the installed version. With network access, run `wfc 
 - a release such as `0.8.0` reads `https://workflow-canvas.readthedocs.io/en/v<version>/`
 - a pre-release, with `a`, `b` or `rc` in the version (such as `0.8.0b1`), reads `https://workflow-canvas.readthedocs.io/en/latest/`
 
-The install page is the exception: a user without wfc has no version, so always give `https://workflow-canvas.readthedocs.io/en/stable/install.html`.
+The install page is the exception: a user without wfc has no version, so always give `https://workflow-canvas.readthedocs.io/en/latest/install.html`.
 
 Useful pages under that root: `tutorials/getting-started.html`, `how-to/build-your-own-pipeline.html` (the steps for your own analysis, each linking its page), `how-to/write-a-method.html`, `tutorials/drafting-a-method.html` (with `how-to/draft-from-the-command-line.html` and `how-to/draft-in-the-canvas.html`), `tutorials/authoring-a-method-script.html`, `tutorials/registering-an-environment.html`, `reference/command-line.html` (every command, one page per group), `reference/method-yaml-schema.html`, `reference/method-script-contract.html`, `how-to/canvas-hub.html`, `how-to/cli-hub.html` (which links every command-line task page, such as `how-to/cli-run.html`, `how-to/cli-runs.html` and `how-to/cli-export.html`), `how-to/sharing-a-project.html`. Page names can't be guessed: start from a hub page rather than trying a URL. Docs for 0.7 and earlier have the command reference at `reference/cli-reference.html`, and the canvas and command-line guides at `how-to/canvas.html` and `how-to/run-and-inspect-results.html`.
 

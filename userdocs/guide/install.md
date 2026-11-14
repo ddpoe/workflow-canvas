@@ -1,4 +1,4 @@
-<!-- generated from pm_mvp::docs/consumer/install @ c367028584b7; do not edit -->
+<!-- generated from pm_mvp::docs/consumer/install @ ed0d85020f76; do not edit -->
 
 # Install Workflow Canvas
 
@@ -135,168 +135,99 @@ It prints a line that starts with `git version`.
 
 ## Install wfc
 
-wfc is a Python program. It is installed into an environment: a folder that holds one version of Python and the packages installed for it, kept apart from the rest of your computer.
-
-Install wfc with one of two package managers for Python, uv or conda. Either one installs Python 3.12 and makes the environment. Use conda if it is what you already work with; otherwise use uv.
+wfc is a Python program. Install it with one of two package managers for Python, uv or conda. Either one brings Python 3.12 with it. Use conda if it is what you already work with; otherwise use uv.
 
 ### With uv
 
-[uv](https://docs.astral.sh/uv/getting-started/installation/) is a package manager for Python: it installs Python itself and Python packages. It is one small download, needs no administrator rights, and fetches Python 3.12 for you.
+[uv](https://docs.astral.sh/uv/getting-started/installation/) is a package manager for Python: it installs Python itself and Python programs. It is one small download, needs no administrator rights, and fetches Python 3.12 for you.
 
-**1. Install uv.**
+:::::{div} wfc-steps
 
-::::{tab-set}
-:sync-group: os
+1. **Install uv**
 
-:::{tab-item} Windows
-:sync: windows
+   ::::{tab-set}
+   :sync-group: os
 
-```powershell
-powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
-```
-:::
+   :::{tab-item} Windows
+   :sync: windows
 
-:::{tab-item} macOS
-:sync: macos
+   ```powershell
+   powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+   ```
+   :::
 
-```bash
-curl -LsSf https://astral.sh/uv/install.sh | sh
-```
-:::
+   :::{tab-item} macOS
+   :sync: macos
 
-:::{tab-item} Linux
-:sync: linux
+   ```bash
+   curl -LsSf https://astral.sh/uv/install.sh | sh
+   ```
+   :::
 
-```bash
-curl -LsSf https://astral.sh/uv/install.sh | sh
-```
-:::
-::::
+   :::{tab-item} Linux
+   :sync: linux
 
-**2. Close the terminal and open a new one.** A terminal finds uv only when it was opened after uv was installed.
+   ```bash
+   curl -LsSf https://astral.sh/uv/install.sh | sh
+   ```
+   :::
+   ::::
 
-**3. Make a folder for your Workflow Canvas work and go into it.**
+2. **Close the terminal and open a new one**
 
-```bash
-cd ~
-mkdir workflow-canvas
-cd workflow-canvas
-```
+   A terminal finds uv only when it was opened after uv was installed.
 
-This makes a folder named `workflow-canvas` in your home folder. uv installs wfc inside the folder the terminal is in, so wfc lives in this folder, and the projects you create later go in it too. Another name or place works as well, as long as it is on your computer's own disk and not on a network drive.
+3. **Install wfc**
 
-**4. Install wfc.**
+   ```bash
+   uv tool install --python 3.12 workflow-canvas
+   ```
 
-```bash
-uv venv --python 3.12 --seed
-uv pip install workflow-canvas
-```
+   uv puts wfc in a place of its own, with Python 3.12, and makes the `wfc` command work in every terminal you open from now on. There is nothing to switch on first.
 
-This puts wfc in a `.venv` folder inside `workflow-canvas`, with its own `pip` for upgrading wfc later.
+   If uv warns that its tools folder `is not on your PATH`, run `uv tool update-shell` and open a new terminal.
 
-**5. Activate wfc.** Activating tells the terminal where wfc is.
+4. **Make a folder for your projects and go into it**
 
-::::{tab-set}
-:sync-group: os
+   ```bash
+   cd ~
+   mkdir workflow-canvas
+   cd workflow-canvas
+   ```
 
-:::{tab-item} Windows
-:sync: windows
+   This makes a folder named `workflow-canvas` in your home folder, for the projects you create. Another name or place works as well, as long as it is on your computer's own disk and not on a network drive.
 
-Windows blocks PowerShell scripts until you allow them, and activating runs one. Allow them for your own account. You do this once, and it needs no administrator:
-
-```powershell
-Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
-```
-
-If it asks you to confirm, type `Y` and press Enter. Then activate:
-
-```powershell
-.venv\Scripts\activate
-```
-
-If activating prints the error below, the first command has not been run. Run it, then activate again.
-
-```text
-.venv\Scripts\activate : File ...\.venv\Scripts\activate.ps1 cannot be loaded because running
-scripts is disabled on this system.
-```
-:::
-
-:::{tab-item} macOS
-:sync: macos
-
-```bash
-source .venv/bin/activate
-```
-:::
-
-:::{tab-item} Linux
-:sync: linux
-
-```bash
-source .venv/bin/activate
-```
-:::
-::::
-
-The line you type on now starts with `(workflow-canvas)`: wfc is active in this terminal.
-
-:::::{tip}
-**Each time you open a new terminal**, go to the folder and activate again before you use wfc:
-
-::::{tab-set}
-:sync-group: os
-
-:::{tab-item} Windows
-:sync: windows
-
-```powershell
-cd ~\workflow-canvas
-.venv\Scripts\activate
-```
-:::
-
-:::{tab-item} macOS
-:sync: macos
-
-```bash
-cd ~/workflow-canvas
-source .venv/bin/activate
-```
-:::
-
-:::{tab-item} Linux
-:sync: linux
-
-```bash
-cd ~/workflow-canvas
-source .venv/bin/activate
-```
-:::
-::::
 :::::
+
+To upgrade wfc later, run `uv tool upgrade workflow-canvas`. Where wfc suggests `pip install -U workflow-canvas`, use this command instead.
 
 ### With conda
 
-conda is a package manager for Python and other scientific software; it comes with [Miniforge](https://conda-forge.org/download/), Miniconda or Anaconda. Make an environment for wfc with it:
+conda is a package manager for Python and other scientific software; it comes with [Miniforge](https://conda-forge.org/download/), Miniconda or Anaconda.
 
-```bash
-conda create -n wfc python=3.12
-conda activate wfc
-pip install workflow-canvas
-```
+::::{div} wfc-steps
 
-Run `conda activate wfc` in every new terminal before you use wfc.
+1. **Make an environment for wfc and install it**
 
-Then make a folder to keep your projects in, on your computer's own disk and not on a network drive, and go into it:
+   ```bash
+   conda create -n wfc python=3.12
+   conda activate wfc
+   pip install workflow-canvas
+   ```
 
-```bash
-cd ~
-mkdir workflow-canvas
-cd workflow-canvas
-```
+   Run `conda activate wfc` in every new terminal before you use wfc.
 
+2. **Make a folder for your projects and go into it**
 
+   ```bash
+   cd ~
+   mkdir workflow-canvas
+   cd workflow-canvas
+   ```
+
+   Keep it on your computer's own disk and not on a network drive.
+
+::::
 
 
 ## Confirm the Workflow Canvas Installation
@@ -315,21 +246,20 @@ wfc doctor
 
 `wfc init` makes the `wfc_project_root` folder for you, inside the folder the terminal is in. It asks where to keep the archive: press Enter to accept the suggestion. `wfc doctor` prints one line for each check, and every line should say `OK`. If one doesn't, the line under it says how to fix it.
 
-After an install with uv, your folders look like this:
+Your folders now look like this:
 
 ```text
 workflow-canvas/         the folder you made
-├── .venv/               made by uv: wfc is installed here
 └── wfc_project_root/    made by wfc init: your first project
 ```
 
-This is the project [Your First Pipeline](tutorials/getting-started.md) starts with, so carry on there from its step 3.
+Next, watch a complete pipeline run: stay in this project and run `wfc demo`, as [A Tour of the Demo](tutorials/wfc-demo.md) shows. To build a pipeline yourself instead, this is the project [Your First Pipeline](tutorials/getting-started.md) starts with, so carry on there from its step 3.
 
 
 ### If the Install Fails
 
-The errors from the Docker check and from activating wfc are listed with those steps above. Others:
+The errors from the Docker check are listed with that step above. Others:
 
 - **`ERROR: No matching distribution found for workflow-canvas`.** The Python you installed into is not 3.12. This is what `pip install workflow-canvas` says on the Python from python.org's download button, which is newer. Install wfc one of the two ways above.
 - **pip installs `workflow-canvas-0.5.0`.** The Python is 3.11, where pip picks an old release of wfc without a warning. Install wfc one of the two ways above.
-- **`wfc: command not found`, or `The term 'wfc' is not recognized`.** wfc is not active in this terminal. Activate it as above: with uv, go to your folder first.
+- **`wfc: command not found`, or `The term 'wfc' is not recognized`.** With uv, the terminal was opened before wfc was installed: open a new one, and if that does not help, run `uv tool update-shell` and open another. With conda, the environment is not active: run `conda activate wfc`.

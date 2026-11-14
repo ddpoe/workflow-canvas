@@ -1,4 +1,4 @@
-<!-- generated from pm_mvp::docs/consumer/how-to/draft-in-the-canvas @ 0487280d0770; do not edit -->
+<!-- generated from pm_mvp::docs/consumer/how-to/draft-in-the-canvas @ 5f60f94366a4; do not edit -->
 
 # Draft in the Canvas
 
@@ -41,9 +41,9 @@ A draft whose folder fails the registration checks stays in the list, marked **�
 
 ## Put the Draft in a Pipeline
 
-In the **Builder**, the palette has a **Drafts** group after the modules. Drag a draft onto the canvas and wire it like any method. For a method that is already registered, you can instead pick **● DRAFT** as a node's version in the Inspector.
+In the **Builder**, the method list has a **Drafts** group after the modules. Drag a draft onto the canvas and wire it like any method. For a method that is already registered, you can instead pick **● DRAFT** as a node's version in the Inspector.
 
-![The Builder palette's Drafts group, with filter_data under my_analysis](../_images/canvas-draft-palette.png)
+![The Builder method list's Drafts group, with filter_data under my_analysis](../_images/canvas-draft-palette.png)
 
 The pipeline is now in Draft mode: the draft's node and every node after it are marked **DRAFT MODE**, and the Inspector on the draft says how many steps run as drafts, with **Review in Registry ↗** to open the draft. What Draft mode runs is on [Draft a Method](../tutorials/drafting-a-method.md#draft-mode-in-a-pipeline).
 

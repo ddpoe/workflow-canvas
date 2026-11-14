@@ -1,6 +1,6 @@
-<!-- generated from pm_mvp::docs/consumer/how-to/pick-columns-in-the-canvas @ 234ddf202cd6; do not edit -->
+<!-- generated from pm_mvp::docs/consumer/how-to/pick-columns-in-the-canvas @ d3665232c867; do not edit -->
 
-# Let Users Pick Columns in the Canvas
+# Offer Names to Pick From
 
 ## Declaring output options
 

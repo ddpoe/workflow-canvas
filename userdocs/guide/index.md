@@ -110,8 +110,8 @@ install
 :maxdepth: 2
 :hidden:
 
-tutorials/getting-started
 tutorials/wfc-demo
+tutorials/getting-started
 tutorials/work-with-an-ai-agent
 tutorials/convert-an-analysis
 ```

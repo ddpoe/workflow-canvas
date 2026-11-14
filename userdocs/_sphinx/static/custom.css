@@ -117,14 +117,24 @@ html {
 }
 
 /* A heading jumped to from a link: a teal wash that fades out, in place of
-   the theme's lasting yellow bar. */
+   the theme's lasting yellow bar.  The yellow is switched off outright
+   (!important, so no later theme rule brings it back on scroll); the wash is
+   drawn as an inset shadow, because an animation cannot override an
+   !important background. */
 @keyframes wfc-target-fade {
-    from { background-color: rgba(45, 212, 191, 0.3); }
-    to { background-color: transparent; }
+    from { box-shadow: inset 0 0 0 100vmax rgba(45, 212, 191, 0.3); }
+    to { box-shadow: inset 0 0 0 100vmax rgba(45, 212, 191, 0); }
 }
 
-.bd-main .bd-content .bd-article-container .bd-article :target > :is(h1, h2, h3, h4, h5) {
-    background-color: transparent;
+/* Belt and braces: the theme reads its yellow from this variable, so clear it
+   for whatever was jumped to and everything inside it. */
+.bd-article :target {
+    --pst-color-target: transparent;
+}
+
+.bd-main .bd-content .bd-article-container .bd-article :target > :is(h1, h2, h3, h4, h5),
+.bd-main .bd-content .bd-article-container .bd-article :is(h1, h2, h3, h4, h5):target {
+    background-color: transparent !important;
     animation: wfc-target-fade 2.5s ease-out;
 }
 
@@ -217,6 +227,100 @@ html {
 
 .bd-article .wfc-crumbs-here {
     color: var(--pst-color-text-muted);
+}
+
+/* Larger text in the article: paragraphs, lists, tables and callouts. */
+.bd-article {
+    font-size: 1.125rem;
+    line-height: 1.7;
+}
+
+.bd-article table,
+.bd-article .admonition,
+.bd-article .sd-tab-content {
+    font-size: 1.125rem;
+}
+
+/* Numbered steps: a list inside a block marked {div} wfc-steps. Each item gets
+   a numbered circle, joined to the next by a line down the left. */
+.bd-article .wfc-steps > ol {
+    list-style: none;
+    counter-reset: wfc-step;
+    margin: 1.5rem 0;
+    padding-left: 0;
+}
+
+.bd-article .wfc-steps > ol > li {
+    counter-increment: wfc-step;
+    position: relative;
+    padding: 0 0 1.4rem 3.2rem;
+}
+
+.bd-article .wfc-steps > ol > li::before {
+    content: counter(wfc-step);
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 2rem;
+    height: 2rem;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 0.95rem;
+    font-weight: 700;
+    color: #f0fdfa;
+    background: #134e4a;
+    border: 1px solid #2dd4bf;
+}
+
+/* the line joining one circle to the next */
+.bd-article .wfc-steps > ol > li::after {
+    content: "";
+    position: absolute;
+    left: calc(1rem - 1px);
+    top: 2.3rem;
+    bottom: 0.3rem;
+    width: 2px;
+    background: var(--pst-color-border);
+}
+
+.bd-article .wfc-steps > ol > li:last-child {
+    padding-bottom: 0;
+}
+
+/* the last item's line runs to the end of its text */
+.bd-article .wfc-steps > ol > li:last-child::after {
+    bottom: 0;
+}
+
+.bd-article .wfc-steps > ol > li > p:first-child {
+    margin: 0 0 0.3rem;
+    padding-top: 0.15rem;
+}
+
+/* the step's bold title; text that follows it on the same line stays body size */
+.bd-article .wfc-steps > ol > li > p:first-child > strong:first-child {
+    font-size: 1.15rem;
+}
+
+/* a step written as one plain line sits level with its circle */
+.bd-article .wfc-steps > ol > li {
+    min-height: 2rem;
+    padding-top: 0.15rem;
+}
+
+.bd-article .wfc-steps > ol > li > p:last-child {
+    margin-bottom: 0;
+}
+
+/* Bullet points in the article: teal markers. */
+html[data-theme="dark"] .bd-article ul > li::marker {
+    color: #2dd4bf;
+}
+
+html[data-theme="light"] .bd-article ul > li::marker {
+    color: #0d9488;
 }
 
 /* Bold page and section headings (the theme draws them at normal weight). */
@@ -483,6 +587,42 @@ html {
 .bd-article div.admonition.agent-tip > .admonition-title::after {
     color: #0d9488;
     content: "\f06a";  /* Font Awesome exclamation mark in a circle */
+}
+
+/* The question a page sets out to answer, and its answer: a matching pair of
+   callouts, violet, a colour no other callout uses, with a question mark
+   and a tick. */
+.bd-article div.admonition.wfc-question {
+    border-color: #a78bfa;
+}
+
+.bd-article div.admonition.wfc-question > .admonition-title,
+.bd-article div.admonition.wfc-question > .admonition-title::before {
+    background-color: rgba(167, 139, 250, 0.2);
+}
+
+.bd-article div.admonition.wfc-question > .admonition-title::after {
+    color: #a78bfa;
+    content: "\f059";  /* Font Awesome question mark in a circle */
+}
+
+.bd-article div.admonition.wfc-answer {
+    border-color: #a78bfa;
+}
+
+.bd-article div.admonition.wfc-answer > .admonition-title,
+.bd-article div.admonition.wfc-answer > .admonition-title::before {
+    background-color: rgba(167, 139, 250, 0.2);
+}
+
+.bd-article div.admonition.wfc-answer > .admonition-title::after {
+    color: #a78bfa;
+    content: "\f058";  /* Font Awesome tick in a circle */
+}
+
+.bd-article div.admonition.wfc-question > p:last-child,
+.bd-article div.admonition.wfc-answer > p:last-child {
+    font-weight: 600;
 }
 
 /* A product name marked {.product-name}, such as the AI-agent tutorial's tables. */

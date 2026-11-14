@@ -1,4 +1,4 @@
-<!-- generated from pm_mvp::docs/consumer/how-to/write-an-r-method @ a330a17ad751; do not edit -->
+<!-- generated from pm_mvp::docs/consumer/how-to/write-an-r-method @ 27e4f576a4b1; do not edit -->
 
 # Write a Method in R
 
@@ -186,4 +186,4 @@ Add the method to a pipeline in the canvas, or in a `pipeline.json` as in [Your 
 
 - Every variable wfc sets and the results file: [Method Script Contract](../reference/method-script-contract.md).
 - Every `method.yaml` key: [method.yaml Schema](../reference/method-yaml-schema.md).
-- Output options and options pickers: [Let Users Pick Columns in the Canvas](pick-columns-in-the-canvas.md).
+- Output options and options pickers: [Offer Names to Pick From](pick-columns-in-the-canvas.md).

@@ -1,4 +1,4 @@
-<!-- generated from pm_mvp::docs/consumer/how-to/sharing-a-project @ f5c847f6dc6c; do not edit -->
+<!-- generated from pm_mvp::docs/consumer/how-to/sharing-a-project @ 1e718c6e41cb; do not edit -->
 
 # Share a Project
 
@@ -151,10 +151,14 @@ In the canvas, the Registry tab's Envs table shows whether each environment's im
 
 The archive location is the `url` under `[dvc]` in `.wfc/wf-canvas.toml`. `wfc init --archive` sets it only for a project that has none; it is refused once one is set. To move an existing project's archive:
 
+::::{div} wfc-steps
+
 1. Copy the contents of the old archive to the new place, with the tool that fits it (a file copy for a folder, your cloud tool for a bucket).
 2. Edit `url` under `[dvc]` in `.wfc/wf-canvas.toml` to the new location.
 3. Run `wfc init` in the project. It points the project at the new archive.
 4. Commit `.wfc/wf-canvas.toml` and `.dvc/config`, so collaborators get the new location when they pull.
+
+::::
 
 Then run `wfc doctor` to check that the new archive is configured and reachable, and `wfc cache push` to push anything the new archive does not hold yet.
 

@@ -1,4 +1,4 @@
-<!-- generated from pm_mvp::docs/consumer/tutorials/getting-started @ f8f0c5151e7e; do not edit -->
+<!-- generated from pm_mvp::docs/consumer/tutorials/getting-started @ eb709d09a19e; do not edit -->
 
 # Your First Pipeline
 
@@ -29,7 +29,7 @@ A run will not start while files git already tracks have uncommitted changes. Co
 
 ## Installation
 
-Install wfc as [Install Workflow Canvas](../install.md) describes, and activate its environment in your terminal. Then:
+Install wfc as [Install Workflow Canvas](../install.md) describes. If you installed it with conda, activate that environment in your terminal first. Then:
 
 ```bash
 wfc --help

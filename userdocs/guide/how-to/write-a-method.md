@@ -139,4 +139,5 @@ Samples and upstream results reach a method as read-only files, and the folder h
 /tutorials/drafting-a-method
 /tutorials/authoring-a-method-script
 /how-to/write-an-r-method
+/how-to/pick-columns-in-the-canvas
 ```

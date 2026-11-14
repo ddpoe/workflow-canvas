@@ -1,4 +1,4 @@
-<!-- generated from pm_mvp::docs/consumer/how-to/build-your-own-pipeline @ d3f299cef500; do not edit -->
+<!-- generated from pm_mvp::docs/consumer/how-to/build-your-own-pipeline @ c107d5858306; do not edit -->
 
 # Build Your Own Pipeline
 
@@ -25,7 +25,7 @@ An agent with the wfc plugin can run these steps for you, from one script or a w
 
 ## Going further
 
-- [Let Users Pick Columns in the Canvas](pick-columns-in-the-canvas.md): declare the names an output offers (column names, gene names, sample labels), so a downstream parameter can offer them as a list to pick from.
+- [Offer Names to Pick From](pick-columns-in-the-canvas.md): declare the names an output offers (column names, gene names, sample labels), so a downstream parameter can offer them as a list to pick from.
 - [Share a Project](sharing-a-project.md): let someone else open your project and rerun what you ran.
 
 <!-- group_index: nested pages -->
@@ -38,10 +38,4 @@ An agent with the wfc plugin can run these steps for you, from one script or a w
 /how-to/write-a-method
 /how-to/register-samples
 /how-to/wire-a-pipeline
-```
-
-```{toctree}
-:hidden:
-
-/how-to/pick-columns-in-the-canvas
 ```

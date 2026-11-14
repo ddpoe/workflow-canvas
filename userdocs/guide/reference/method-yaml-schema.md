@@ -1,4 +1,4 @@
-<!-- generated from pm_mvp::docs/consumer/reference/method-yaml-schema @ 75362b014faa; do not edit -->
+<!-- generated from pm_mvp::docs/consumer/reference/method-yaml-schema @ 48e585913676; do not edit -->
 
 # method.yaml Schema
 
@@ -128,7 +128,7 @@ outputs:
 
 The options are suggestions only: wfc does not check them against your data or against a parameter's value. An input slot declares no options.
 
-A malformed block (for example `patterns` written as a single string instead of a list) is refused at registration, naming the slot. [Let Users Pick Columns in the Canvas](../how-to/pick-columns-in-the-canvas.md) explains how to design these declarations.
+A malformed block (for example `patterns` written as a single string instead of a list) is refused at registration, naming the slot. [Offer Names to Pick From](../how-to/pick-columns-in-the-canvas.md) explains how to design these declarations.
 
 
 ## env, gpus, and executor
@@ -263,4 +263,4 @@ gpus: true
 
 - [Write a Method in Python](../tutorials/authoring-a-method-script.md) — write the method script that reads these inputs and params and writes these outputs.
 - [Register an Environment](../tutorials/registering-an-environment.md) — build the container image that the `env` key names.
-- [Let Users Pick Columns in the Canvas](../how-to/pick-columns-in-the-canvas.md) — how output `options`, module contracts and options pickers fit together.
+- [Offer Names to Pick From](../how-to/pick-columns-in-the-canvas.md) — how output `options`, module contracts and options pickers fit together.

@@ -168,6 +168,9 @@ async function captureMain(base: string): Promise<void> {
   }
 
   // ---- Registry: methods with an open method, its contract tables ---
+  // Also the one Registry picture on "A Tour of the Demo" (tutorials/wfc-demo,
+  // section "The Registry"): it must stay a demo capture, with a demo method
+  // open beside its script.
   console.log('Registry…');
   await page.locator('.tabs button.tab', { hasText: 'Registry' }).click();
   await page.locator('.sub-tab', { hasText: 'Methods' }).click();
@@ -178,6 +181,9 @@ async function captureMain(base: string): Promise<void> {
   await shot(page, 'registry-methods.png');
 
   // ---- History: Descendants and Pipelines -----------------------
+  // history-descendants.png is also the first History picture on "A Tour of
+  // the Demo" (tutorials/wfc-demo, section "History"), whose text says it
+  // shows a tree of five run cards for each sample after the first run.
   console.log('History…');
   await page.locator('.tabs button.tab', { hasText: 'History' }).click();
   await page.waitForSelector('.tree-card', { timeout: 20_000 });

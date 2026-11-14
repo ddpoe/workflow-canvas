@@ -1,4 +1,4 @@
-<!-- generated from pm_mvp::docs/consumer/how-to/see-your-images-on-github @ eea8c5ce7efc; do not edit -->
+<!-- generated from pm_mvp::docs/consumer/how-to/see-your-images-on-github @ 97a297c2551a; do not edit -->
 
 # See Your Images on GitHub
 
@@ -31,10 +31,14 @@ wfc labels each image it pushes with the project's GitHub repository, and GitHub
 
 `wfc share`'s packages row checks each pushed package. When it reports one as not connected, for example an image pushed while the project had no GitHub remote:
 
+::::{div} wfc-steps
+
 1. Open the package's page. `wfc share` prints its link.
 2. In the **Link this package to a repository** box at the bottom of the page, click **Connect Repository**.
 3. From the list of your repositories, choose the one `wfc share` names (`<owner>/<repo>`), and confirm.
 4. Run `wfc share` again.
+
+::::
 
 The **Add Repository** button under **Manage Actions access** in the package settings does not connect the package. It only lets that repository's GitHub Actions workflows use the package.
 
@@ -42,8 +46,12 @@ The **Add Repository** button under **Manage Actions access** in the package set
 
 A new package is private, and its visibility is its own: changing the repository's visibility does not change it. This is step 2 of the [visibility checklist](sharing-a-project.md#visibility-checklist):
 
+::::{div} wfc-steps
+
 1. On the package page, open **Package settings**.
 2. Under **Danger Zone**, click **Change package visibility**.
+
+::::
 
 A package made public cannot be made private again, so check what the image installs first ([Private and public images](sharing-a-project.md#private-and-public-images)).
 

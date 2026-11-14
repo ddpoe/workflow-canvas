@@ -1,4 +1,4 @@
-<!-- generated from pm_mvp::docs/consumer/tutorials/registering-an-environment @ 5acfc66d5d9a; do not edit -->
+<!-- generated from pm_mvp::docs/consumer/tutorials/registering-an-environment @ 450b76513707; do not edit -->
 
 # Register an Environment
 
@@ -8,9 +8,13 @@ Every method runs inside a container built from an environment (env) you registe
 
 This tutorial walks the flow end to end:
 
+::::{div} wfc-steps
+
 1. **Build** an env with `wfc register-env`.
 2. **Reference it** from a method's `method.yaml` under `env:`.
 3. **Work inside it** with `wfc jupyter`, `wfc shell` and `wfc exec`.
+
+::::
 
 You need Docker installed and running.
 

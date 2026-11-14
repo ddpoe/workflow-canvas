@@ -1,4 +1,4 @@
-<!-- generated from pm_mvp::docs/consumer/tutorials/authoring-a-method-script @ f5425996341a; do not edit -->
+<!-- generated from pm_mvp::docs/consumer/tutorials/authoring-a-method-script @ 1da602c5ff25; do not edit -->
 
 # Write a Method in Python
 
@@ -83,7 +83,7 @@ env: my-analysis
 - **`params`**: each parameter gets an editor in the canvas inspector.
 - **`env`**: the name of a registered environment. Replace `my-analysis` with yours.
 
-Every key and field is listed in the [method.yaml Schema](../reference/method-yaml-schema.md). To let users pick an output's columns from a list in the canvas, see [Let Users Pick Columns in the Canvas](../how-to/pick-columns-in-the-canvas.md).
+Every key and field is listed in the [method.yaml Schema](../reference/method-yaml-schema.md). To let users pick an output's columns from a list in the canvas, see [Offer Names to Pick From](../how-to/pick-columns-in-the-canvas.md).
 
 
 ## Step 3 — Write the script with the wfc-client decorator
@@ -174,7 +174,7 @@ If an output still says `DIFFERENT`, see [If a step says DIFFERENT](../how-to/sh
 ## Next steps
 
 - Wire the method into a pipeline and run it: [Wire a Pipeline](../how-to/wire-a-pipeline.md).
-- Declare the options your outputs offer and add options pickers: [Let Users Pick Columns in the Canvas](../how-to/pick-columns-in-the-canvas.md).
+- Declare the options your outputs offer and add options pickers: [Offer Names to Pick From](../how-to/pick-columns-in-the-canvas.md).
 - Look up any `method.yaml` key: [method.yaml Schema](../reference/method-yaml-schema.md).
 - See what happens when a step runs: [How a Run Executes](../explanation/how-a-run-executes.md).
 

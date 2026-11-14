@@ -1,4 +1,4 @@
-<!-- generated from pm_mvp::docs/consumer/how-to/share-bundle @ 95d25605d4d4; do not edit -->
+<!-- generated from pm_mvp::docs/consumer/how-to/share-bundle @ a669acdf2a4d; do not edit -->
 
 # Share Runs as a Bundle Anyone Can Rerun
 
@@ -20,7 +20,7 @@ wfc export-run --run 412 --out bundle.zip
 
 The command prints the plan first. If anything stops the bundle from being complete, for example a run that did not finish, it lists every reason and writes nothing.
 
-The Canvas does the same: in the History tab, **Export run** in a run's detail panel, or **Export runs** after selecting several, opens a dialog with **Include outputs** and **Include images** options. Changing either shows the plan again before anything downloads.
+The Canvas does the same: in the History tab, **Export run** in a run's detail panel, or **Export runs** after selecting several, opens a dialog with **Include outputs** and **Include images** options. Changing either shows the plan again before anything downloads. The dialog shows how many steps the bundle holds, or every reason it cannot be made. If a step's image was never pushed to a registry and **Include images** is off, the dialog warns about it and the button reads **Export anyway**.
 
 ### Rerun a bundle
 
@@ -52,8 +52,12 @@ An image that was never pushed to a registry has to be included, or the receiver
 
 To find out:
 
+::::{div} wfc-steps
+
 1. Start at the first difference `rerun.py` names. Later differences often follow from it.
 2. Compare the rerun's file with the original in `outputs/<step>/`: open both figures, or compare tables by value with a tolerance. A bundle exported without `--with-outputs` has no originals to compare, so **export with `--with-outputs` if the receiver should be able to compare**.
 3. Small numeric differences that stay small further down the pipeline are expected between machines. A difference that changes a conclusion needs a full investigation from that step: a gene crossing a significance threshold, or a sample landing in a different cluster. Check that `rerun.py` reported the image as matching, compare the input hashes, and read the step's logs in `rerun-<time>/logs/`; the original run's logs are in `steps/<step>/logs/`.
+
+::::
 
 To make your own outputs rerun the same, see [Writing outputs that rerun the same](../tutorials/authoring-a-method-script.md#writing-outputs-that-rerun-the-same).

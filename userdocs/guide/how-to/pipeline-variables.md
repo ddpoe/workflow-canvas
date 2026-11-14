@@ -1,4 +1,4 @@
-<!-- generated from pm_mvp::docs/consumer/how-to/pipeline-variables @ 7e3a028346f0; do not edit -->
+<!-- generated from pm_mvp::docs/consumer/how-to/pipeline-variables @ 38bb707f5d8d; do not edit -->
 
 # Share a Value with Pipeline Variables
 
@@ -6,7 +6,7 @@
 
 A pipeline variable is a named value you set once and bind to parameters on several nodes, for example a label column that several methods use.
 
-**Create a variable.** Open the **Pipeline Variables** panel in the palette (below the system nodes) and click **+ Add variable**. Enter a name, pick a type (`str`, `int`, `float`, `bool`, `list` or `dict`), enter a value and click ✓. A value the type does not accept is reported in the panel and the variable is not added. Each variable's row shows its type, its value and how many parameter rows are bound to it. Click × to delete a variable; if rows are bound to it, Canvas asks you to confirm first.
+**Create a variable.** Open the **Pipeline Variables** panel in the method list (below the system nodes) and click **+ Add variable**. Enter a name, pick a type (`str`, `int`, `float`, `bool`, `list` or `dict`), enter a value and click ✓. A value the type does not accept is reported in the panel and the variable is not added. Each variable's row shows its type, its value and how many parameter rows are bound to it. Click × to delete a variable; if rows are bound to it, Canvas asks you to confirm first.
 
 ![The Pipeline Variables panel with one variable defined](../_images/builder-variables-panel.png)
 
