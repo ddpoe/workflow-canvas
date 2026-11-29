@@ -135,8 +135,17 @@ def generate(
 SOLVE_SPEC_FILENAME = "solve-spec.yml"
 
 #: Where the solve recipe writes the image's own linux-64 explicit list, outside
-#: the env tree; registration copies it out of a never-started container.
+#: the env tree; a build of the :data:`EXPLICIT_LIST_STAGE` stage writes it to
+#: the host.
 IMAGE_EXPLICIT_LIST_PATH = "/opt/wfc/linux-64-explicit-list.txt"
+
+#: The solve recipe's first stage: the solve and the step that writes the list.
+SOLVE_STAGE = "solve"
+
+#: The solve recipe's ``FROM scratch`` stage, holding only the explicit list.
+#: Built alone with a local output, it writes the list to the host and makes
+#: no image.
+EXPLICIT_LIST_STAGE = "explicit-list"
 
 
 def generate_solve(
@@ -158,7 +167,15 @@ def generate_solve(
     recipe ends as ``$MAMBA_USER`` before the shared tail, as in
     :func:`generate`.
 
-    The list read back from that path is what the env records; the build
+    The recipe has three stages. :data:`SOLVE_STAGE` holds the layers up to
+    and including the one that writes the list. :data:`EXPLICIT_LIST_STAGE`
+    is ``FROM scratch`` and holds only the list, so a build of that stage
+    with a local output writes the list to the host and creates no image and
+    no container. The last stage continues from the solve stage with the
+    pip layers and the shared tail, so the image has the same layers, in the
+    same order, as a single-stage recipe.
+
+    The list read from that build is what the env records; the build
     context is then rewritten to :func:`generate`'s recipe over that list,
     so a build from it installs exactly it and never solves again.
 
@@ -176,7 +193,7 @@ def generate_solve(
     list_dir = IMAGE_EXPLICIT_LIST_PATH.rsplit("/", 1)[0]
     lines = [
         "# syntax=docker/dockerfile:1.4",
-        f"FROM {base}",
+        f"FROM {base} AS {SOLVE_STAGE}",
         "",
         f"COPY {SOLVE_SPEC_FILENAME} /opt/",
         "",
@@ -191,11 +208,86 @@ def generate_solve(
             f"micromamba env export -n base --explicit > {IMAGE_EXPLICIT_LIST_PATH}"
         ),
         "",
+        # Only the list: a build of this stage alone, with a local output,
+        # writes it to the host.
+        f"FROM scratch AS {EXPLICIT_LIST_STAGE}",
+        "",
+        f"COPY --from={SOLVE_STAGE} {IMAGE_EXPLICIT_LIST_PATH} /",
+        "",
+        f"FROM {SOLVE_STAGE}",
+        "",
         *_pip_layers(pip_freeze_content),
         "USER $MAMBA_USER",
         "",
     ]
     return finish_recipe(lines)
+
+
+#: A build step of the solve stage in ``docker build``'s plain output, e.g.
+#: ``#9 [solve 3/4] RUN --mount=type=cache,...``. Group 1 is the step's id.
+_SOLVE_RUN_STEP = re.compile(
+    rf"^#(\d+) \[{re.escape(SOLVE_STAGE)} +\d+/\d+\] RUN\b")
+#: The line that says a step was taken from the build cache: ``#9 CACHED``.
+_CACHED_STEP = re.compile(r"^#(\d+) CACHED\s*$")
+
+
+#: A stage's opening line in a recipe; group 1 is its name, when it has one.
+_STAGE_FROM = re.compile(r"^FROM\s+\S+(?:\s+AS\s+(\S+))?\s*$", re.IGNORECASE)
+
+
+def _solve_run_count(recipe: str) -> int:
+    """Count the ``RUN`` instructions of a recipe's :data:`SOLVE_STAGE` stage.
+
+    Args:
+        recipe: The Dockerfile text.
+
+    Returns:
+        The number of lines that start a ``RUN`` between the stage's
+        ``FROM ... AS solve`` and the next ``FROM``; 0 with no such stage.
+    """
+    count, in_solve = 0, False
+    for line in recipe.splitlines():
+        stage = _STAGE_FROM.match(line)
+        if stage:
+            in_solve = stage.group(1) == SOLVE_STAGE
+        elif in_solve and line.startswith("RUN "):
+            count += 1
+    return count
+
+
+def solve_steps_reused(build_output_lines, recipe: str) -> bool:
+    """Say whether an image build took every solve step from the build cache.
+
+    Reads ``docker build``'s plain output. Each ``RUN`` step of the
+    :data:`SOLVE_STAGE` stage (the install and the step that writes the
+    list) is named on a line ``#<id> [solve <i>/<n>] RUN ...``; a step the
+    build reused has a line ``#<id> CACHED``. The stage's ``FROM`` and
+    ``COPY`` steps are not read: only a ``RUN`` can solve again.
+
+    Args:
+        build_output_lines: The image build's output, one line per item.
+        recipe: The Dockerfile the image was built from; its solve stage's
+            ``RUN`` instructions are the steps the output must name.
+
+    Returns:
+        ``True`` only when the output names as many solve ``RUN`` steps as
+        the recipe's solve stage has, at least one, and every one of them is
+        marked cached. ``False`` when a step ran again, or when the output
+        names fewer or more than the recipe has (the proof cannot be read).
+    """
+    expected = _solve_run_count(recipe)
+    steps: set[str] = set()
+    cached: set[str] = set()
+    for raw in build_output_lines:
+        line = raw.strip()
+        step = _SOLVE_RUN_STEP.match(line)
+        if step:
+            steps.add(step.group(1))
+            continue
+        hit = _CACHED_STEP.match(line)
+        if hit:
+            cached.add(hit.group(1))
+    return expected > 0 and len(steps) == expected and steps <= cached
 
 
 #: One unsatisfiable request in micromamba's solver report, e.g.

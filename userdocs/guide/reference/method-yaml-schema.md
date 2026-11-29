@@ -1,4 +1,4 @@
-<!-- generated from pm_mvp::docs/consumer/reference/method-yaml-schema @ 48e585913676; do not edit -->
+<!-- generated from pm_mvp::docs/consumer/reference/method-yaml-schema @ f3f091639e60; do not edit -->
 
 # method.yaml Schema
 
@@ -188,6 +188,8 @@ helpers:
 ```
 
 Paths are relative to the method folder and may point elsewhere in the project with `../`. With `helpers:` set, the method is the main script plus the listed files, and registration refuses a method folder that holds any other script file. Each listed file must exist; it can be any file, such as a lookup table or a config, and is part of the method's code.
+
+A draft runs from a copy of its method folder alone, so a helper listed outside the folder (`../shared/plotting.R`) is not there when the draft runs. `wfc try` and `wfc check-pipeline` refuse such a draft before it runs, naming the file. Copy the helper into the method folder and list the copy under `helpers:`; if the folder then holds two scripts, name the main one with `script:`. The registered method keeps the `../` path and is not affected.
 
 
 ## Worked examples

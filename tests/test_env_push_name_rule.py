@@ -119,6 +119,7 @@ def test_the_fixes_follow_where_the_name_is_read():
     assert "wfc delete-env" not in push_name_problem("MyTools")
 
 
+@pytest.mark.usefixtures("quiet_update_check")
 @workflow(purpose="register-env with a registry base refuses a byo local/ image "
                   "named MyTools before Docker is asked and writes nothing; "
                   "with --no-push it registers, saying push-env cannot push "
@@ -168,6 +169,7 @@ def test_register_env_refuses_an_unpushable_name_before_docker(
     assert docker.pushes == []
 
 
+@pytest.mark.usefixtures("quiet_update_check")
 @workflow(purpose="push-env --all with envs tools and MyTools, both on this "
                   "machine: tools is pushed, MyTools is listed as cannot push "
                   "with the name's reason and never tagged, exit 1; doctor's "
@@ -217,6 +219,7 @@ def _push_env_all() -> int:
     return cli_main(["push-env", "--all", "--yes"])
 
 
+@pytest.mark.usefixtures("quiet_update_check")
 @workflow(purpose="The canvas chip for an env named MyTools whose image is on "
                   "this machine is cannot_push carrying the name's reason "
                   "whether or not a base is set, and does not say run push-env")

@@ -235,6 +235,263 @@ def test_a_package_from_a_local_build_is_solved_from_the_other_channels(
                           "conda-forge::pyfiglet=1.0.4", "mytool=1.0")
 
 
+# A clone's history: conda wrote every package of the source env as a request
+# for that exact build from the platform's own channel folder.
+CLONE_FROM_HISTORY = (
+    "name: imaging-copy\n"
+    "channels:\n"
+    "  - defaults\n"
+    "dependencies:\n"
+    "  - defaults/win-64::numpy==2.4.6=py311h9606935_0\n"
+    "  - defaults/win-64::python==3.11.16=hb00fc5c_0\n"
+    "  - conda-forge/win-64::scipy==1.13.1=py311hd4686c6_0\n"
+    "  - defaults/noarch::pip==26.2.1=pyhc872135_0\n"
+    "prefix: C:\\Users\\someone\\anaconda3\\envs\\imaging-copy\n"
+)
+CLONE_HISTORY_FILE = (
+    "==> 2026-10-02 11:20:31 <==\n"
+    "# cmd: C:\\Users\\someone\\anaconda3\\Scripts\\conda-script.py create "
+    "-n imaging-copy --clone imaging-src\n"
+    "# conda version: 24.11.3\n"
+    "+defaults/win-64::numpy-2.4.6-py311h9606935_0\n"
+    "# update specs: ['defaults/win-64::numpy==2.4.6=py311h9606935_0']\n"
+)
+
+
+def _fake_windows_capture(monkeypatch, from_history: str,
+                          seen: dict | None = None) -> None:
+    """Fake a Windows host's conda and pip answers for the fixture env."""
+    stub_host_conda_platform(monkeypatch, "win-64")
+    fake_conda_list_explicit(monkeypatch, _fixture("win-64-explicit-list.txt"))
+    fake_conda_solve_capture(monkeypatch, from_history=from_history,
+                             list_json=_installed(), seen=seen)
+    fake_pip_freeze(monkeypatch, _fixture("pip-freeze.txt"))
+
+
+@workflow(
+    purpose="Live capture of a Windows conda env whose history requests a "
+            "package from a channel written with a platform suffix "
+            "(conda-forge/win-64::scipy) solves it from the channel itself: "
+            "the pinned spec names conda-forge::scipy, and the host's export "
+            "is kept as conda wrote it"
+)
+def test_a_request_from_a_channel_with_a_platform_suffix_is_solved_from_the_channel(
+        tmp_path, monkeypatch):
+    from wfc import layout
+    from wfc.environments.introspect import (HOST_CAPTURE_SOURCE_KEY,
+                                             SOLVE_SOURCE_KEY)
+    from wfc.environments.verbs import _stage_live_env_source
+
+    project_dir, _ = _windows_env(tmp_path)
+    from_history = _fixture("from-history.yml").replace(
+        "conda-forge::scipy>=1.10", "conda-forge/win-64::scipy>=1.10")
+    assert "conda-forge/win-64::scipy" in from_history
+    _fake_windows_capture(monkeypatch, from_history)
+
+    source = _stage_live_env_source("conda:imaging", project_dir)
+
+    spec = source[SOLVE_SOURCE_KEY]
+    assert spec.channels == ("conda-forge", "defaults")
+    assert spec.specs == ("numpy=2.4.6", "python=3.11.16",
+                          "conda-forge::scipy=1.13.1")
+    host = source[HOST_CAPTURE_SOURCE_KEY]
+    assert host[layout.CAPTURE_HOST_FROM_HISTORY_FILENAME] == from_history
+    assert "win-64" not in host[layout.CAPTURE_HOST_PINNED_SPEC_FILENAME]
+
+
+@pytest.mark.parametrize(("request_channel", "spec_channel"), [
+    ("defaults/win-64", "defaults"),
+    ("conda-forge/osx-arm64", "conda-forge"),
+    ("conda-forge/noarch", "conda-forge"),
+    ("https://conda.anaconda.org/conda-forge/win-64",
+     "https://conda.anaconda.org/conda-forge"),
+    # A path segment that is not a conda platform belongs to the channel.
+    ("https://example.org/lab/tools", "https://example.org/lab/tools"),
+    ("pkgs/main", "pkgs/main"),
+])
+def test_only_a_trailing_conda_platform_comes_off_a_requests_channel(
+        request_channel, spec_channel):
+    """The suffix dropped is a conda platform folder, never any other path
+    segment, so a channel URL keeps its path."""
+    from wfc.environments.introspect import pinned_spec
+
+    from_history = ("channels:\n  - defaults\ndependencies:\n"
+                    f"  - {request_channel}::scipy\n  - numpy\n")
+    installed = [p for p in _installed() if p["name"] in {"numpy", "scipy"}]
+
+    spec = pinned_spec(from_history, installed)
+
+    assert spec.specs[0] == f"{spec_channel}::scipy=1.13.1"
+
+
+@workflow(
+    purpose="register-env of a cloned conda env on a Windows host is refused "
+            "during the capture, before any image build: the error names the "
+            "env it was cloned from (read from the `# cmd:` line of the env's "
+            "conda-meta/history), says to register that env or re-create the "
+            "copy from its requested packages, ends with the log's path, is "
+            "kept in the log, and nothing is recorded"
+)
+def test_a_cloned_env_is_refused_before_any_build_naming_its_source(
+        tmp_project, monkeypatch, capsys, tmp_path_factory):
+    from tests.fixtures.fakes import (canned_process, fake_subprocess_run,
+                                      real_subprocess_run, stub_docker_build)
+    from wfc import layout
+    from wfc.environments import verbs
+
+    conda_root = tmp_path_factory.mktemp("host") / "conda"
+    meta = conda_root / "envs" / "imaging-copy" / "conda-meta"
+    meta.mkdir(parents=True)
+    (meta / "history").write_text(CLONE_HISTORY_FILE, encoding="utf-8")
+
+    def host(cmd, *args, **kwargs):
+        if cmd[:3] == ["conda", "info", "--base"]:
+            return canned_process(stdout=f"{conda_root}\n")(cmd)
+        if cmd[0] in ("conda", "docker"):
+            raise AssertionError(f"unexpected call {cmd}")
+        return real_subprocess_run(cmd, *args, **kwargs)
+
+    fake_subprocess_run(monkeypatch, host)
+    seen: dict = {}
+    _fake_windows_capture(monkeypatch, CLONE_FROM_HISTORY, seen)
+    builds: list = []
+    stub_docker_build(monkeypatch, lambda *a, **k: builds.append(a))
+
+    rc = verbs.register_env("copy", spec="conda:imaging-copy",
+                            docker_gate=lambda: None)
+
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert builds == []
+    assert ("ERROR: conda env imaging-copy was cloned from imaging-src. A "
+            "clone's history asks for every package as a win-64 build, so it "
+            "cannot be solved for Linux. Register imaging-src instead, or "
+            "create the copy from its requested packages pinned to their "
+            "versions.") in err
+    (log,) = sorted(layout.register_env_log_dir(tmp_project).glob("copy-*.log"))
+    assert err.rstrip().splitlines()[-1] == f"Log: {log}"
+    assert "was cloned from imaging-src" in log.read_text(encoding="utf-8")
+    assert "docker " not in err
+    # Refused on the history alone: the installed packages were never listed.
+    assert "list_json" not in seen
+    manifest = layout.env_manifest_path(tmp_project)
+    assert not manifest.exists() or "copy" not in json.loads(
+        manifest.read_text(encoding="utf-8")).get("envs", {})
+    assert not layout.env_captures_dir(tmp_project, "copy").exists()
+
+
+@workflow(
+    purpose="Live capture of a Windows conda env whose history has no "
+            "`# cmd:` line naming a clone, but whose every request names a "
+            "platform's channel folder and an exact build, is refused as "
+            "looking cloned, with the same remedy; an env whose history was "
+            "written by an older conda (no `# cmd:` lines) and whose requests "
+            "are ordinary is captured"
+)
+def test_an_env_whose_every_request_is_an_exact_platform_build_is_refused_as_cloned(
+        tmp_path, monkeypatch):
+    from wfc.environments.introspect import SOLVE_SOURCE_KEY
+    from wfc.environments.verbs import _stage_live_env_source
+
+    project_dir, env_dir = _windows_env(tmp_path)
+    # An older conda's history: the transactions, no `# cmd:` lines at all.
+    (env_dir / "conda-meta" / "history").write_text(
+        "==> 2019-03-02 11:20:31 <==\n"
+        "+defaults/win-64::numpy-2.4.6-py311h9606935_0\n", encoding="utf-8")
+    _fake_windows_capture(monkeypatch, CLONE_FROM_HISTORY)
+
+    with pytest.raises(ValueError) as refused:
+        _stage_live_env_source("conda:imaging", project_dir)
+
+    assert str(refused.value) == (
+        "conda env imaging looks cloned: its history asks for every package "
+        "as a win-64 build, so it cannot be solved for Linux. Register the "
+        "env it was copied from instead, or create the copy from its "
+        "requested packages pinned to their versions.")
+
+    _fake_windows_capture(monkeypatch, _fixture("from-history.yml"))
+    source = _stage_live_env_source("conda:imaging", project_dir)
+    assert source[SOLVE_SOURCE_KEY].specs[0] == "numpy=2.4.6"
+
+
+def test_a_cloned_env_on_linux_registers_from_its_own_list(tmp_path, monkeypatch):
+    """On linux-64 the env's own explicit list builds the image, so a clone
+    is captured as any env is: its history is not asked for."""
+    from wfc.environments.verbs import _stage_live_env_source
+
+    project_dir, env_dir = _windows_env(tmp_path)
+    (env_dir / "conda-meta" / "history").write_text(CLONE_HISTORY_FILE,
+                                                    encoding="utf-8")
+    linux_list = ("@EXPLICIT\nhttps://conda.anaconda.org/conda-forge/linux-64/"
+                  "python-3.11.0-h.conda#0a\n")
+    seen: dict = {}
+    stub_host_conda_platform(monkeypatch, "linux-64")
+    fake_conda_list_explicit(monkeypatch, linux_list)
+    fake_conda_solve_capture(monkeypatch, from_history=CLONE_FROM_HISTORY,
+                             list_json=_installed(), seen=seen)
+    fake_pip_freeze(monkeypatch, "")
+
+    source = _stage_live_env_source("conda:imaging", project_dir)
+
+    assert source["explicit_list_content"] == linux_list
+    assert seen == {}
+
+
+@pytest.mark.parametrize(("history", "source"), [
+    (CLONE_HISTORY_FILE, "imaging-src"),
+    ("# cmd: /opt/conda/bin/conda create --name copy --clone=base-env\n",
+     "base-env"),
+    ("# cmd: conda create -n copy --clone 'imaging-src'\n", "imaging-src"),
+    # A prefix path with spaces is read whole: quoted, or as conda writes
+    # its argv (joined by spaces, unquoted) up to the next option.
+    ('# cmd: conda create --clone "C:\\Users\\Doe Jane\\my -envs\\src" -n copy\n',
+     "C:\\Users\\Doe Jane\\my -envs\\src"),
+    ("# cmd: conda create --clone C:\\Users\\Doe Jane\\envs\\src -n copy\n",
+     "C:\\Users\\Doe Jane\\envs\\src"),
+    ("# cmd: conda create -p /tmp/copy --clone /home/doe jane/envs/src\n",
+     "/home/doe jane/envs/src"),
+    # A later command does not hide the clone.
+    (CLONE_HISTORY_FILE + "==> 2026-10-03 09:00:00 <==\n"
+     "# cmd: C:\\conda\\Scripts\\conda-script.py install -n imaging-copy tqdm\n",
+     "imaging-src"),
+    ("# cmd: conda create -n imaging python=3.11\n", None),
+    ("+defaults/win-64::numpy-2.4.6-py311h9606935_0\n", None),
+], ids=["clone", "clone-equals", "clone-quoted", "clone-quoted-spaced-path",
+        "clone-spaced-path-then-option", "clone-spaced-path-at-end",
+        "clone-then-install", "not-a-clone", "no-cmd-lines"])
+def test_the_clone_source_is_read_from_the_historys_cmd_line(
+        tmp_path, history, source):
+    """``--clone <env>`` on a ``# cmd:`` line names the source; a history
+    with no such line (or no ``# cmd:`` lines, as an older conda writes)
+    names none, and so does an env with no history file."""
+    from wfc.environments.introspect import clone_source
+
+    assert clone_source(tmp_path) is None
+    (tmp_path / "conda-meta").mkdir()
+    (tmp_path / "conda-meta" / "history").write_text(history, encoding="utf-8")
+
+    assert clone_source(tmp_path) == source
+
+
+def test_a_clone_of_a_path_with_spaces_is_refused_naming_the_whole_path(tmp_path):
+    """The refusal names the source twice (what it was cloned from, what to
+    register instead); a prefix path with a space is named whole in both."""
+    from wfc.environments.introspect import clone_refusal
+
+    spaced = "C:\\Users\\Doe Jane\\envs\\imaging-src"
+    (tmp_path / "conda-meta").mkdir()
+    (tmp_path / "conda-meta" / "history").write_text(
+        f'# cmd: C:\\conda\\Scripts\\conda-script.py create -n imaging-copy '
+        f'--clone "{spaced}"\n', encoding="utf-8")
+
+    refusal = clone_refusal(env_name="imaging-copy", env_path=tmp_path,
+                            from_history=CLONE_FROM_HISTORY, platform="win-64")
+
+    assert refusal is not None
+    assert f"was cloned from {spaced}. " in refusal
+    assert f"Register {spaced} instead, " in refusal
+
+
 def test_a_requested_package_that_is_not_installed_is_refused_by_name():
     """A request the env no longer holds cannot be pinned; the error names it."""
     from wfc.environments.introspect import pinned_spec

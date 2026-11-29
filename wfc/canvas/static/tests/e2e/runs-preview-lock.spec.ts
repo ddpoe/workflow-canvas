@@ -18,8 +18,8 @@ const PIPELINE = {
     { id: 'node_3', type: 'method', method: 'plot', module: 'demo', params: { bins: 20 }, position: { x: 560, y: 220 } },
   ],
   links: [
-    { source: 'node_1', target: 'node_2', sourceHandle: 'output', targetHandle: 'data' },
-    { source: 'node_2', target: 'node_3', sourceHandle: 'clean', targetHandle: 'data' },
+    { source: 'node_1', target: 'node_2', source_slot: 'output', target_slot: 'data' },
+    { source: 'node_2', target: 'node_3', source_slot: 'clean', target_slot: 'data' },
   ],
   samples: SAMPLES,
 };
@@ -107,8 +107,8 @@ test('clicking between two nodes of one method leaves nothing that Lock All cann
       { ...PIPELINE.nodes[1], id: 'node_b', position: { x: 300, y: 380 } },
     ],
     links: [
-      { source: 'node_1', target: 'node_a', sourceHandle: 'output', targetHandle: 'data' },
-      { source: 'node_1', target: 'node_b', sourceHandle: 'output', targetHandle: 'data' },
+      { source: 'node_1', target: 'node_a', source_slot: 'output', target_slot: 'data' },
+      { source: 'node_1', target: 'node_b', source_slot: 'output', target_slot: 'data' },
     ],
   };
   await page.route('**/api/pipelines/demo', r => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(twin) }));

@@ -119,10 +119,16 @@ export type PipelineRunEvent =
   | {
       type: 'NODE_UPSTREAM_FAILED';
       nodeId: string;
-      upstreamNodeId: string;
-      upstreamRunId: string;
+      upstreamNodeId?: string;
+      upstreamRunId?: string;
+      runId?: string;
     }
-  | { type: 'NODE_USER_STOP'; nodeId: string }
+  // `runId` on a cancel event is the node's newest run that started.
+  | { type: 'NODE_USER_STOP'; nodeId: string; runId?: string }
+  | { type: 'NODE_NOT_RUN'; nodeId: string; runId?: string }
+  | { type: 'NODE_INTERRUPTED'; nodeId: string; runId?: string }
+  | { type: 'NODE_ENGINE_FAILED'; nodeId: string; runId?: string }
+  | { type: 'NODE_CANCELLED'; nodeId: string; cancelReason?: string; runId?: string }
   | {
       type: 'NODE_ORPHAN_DETECTED';
       nodeId: string;
@@ -200,13 +206,11 @@ export function makePipelineRunMachine() {
       // one), so both start from the same children.
       spawnNodeActors: assign({
         nodeRefs: ({ context, spawn }) => {
-          // Drop the prior-run refs — xstate v5 auto-stops spawned
-          // children once they're no longer referenced in context.
-          // Calling `.stop()` on a non-root spawned actor throws
-          // ("A non-root actor cannot be stopped directly") and
-          // would abort this entry action mid-flight, leaving the
-          // machine wedged in `done` and the RUN_CLICKED transition
-          // visibly dropped (no preflight snapshot in the inspector).
+          // Replaces the refs. Dropping a ref does not stop its actor:
+          // every caller runs `detachNodeActors` first, which stops the
+          // prior children through the parent. Calling `.stop()` here on
+          // a non-root spawned actor throws ("A non-root actor cannot be
+          // stopped directly") and would abort this entry action.
           const next: Record<string, NodeRunActor> = {};
           for (const n of context.pipeline.nodes) {
             // System nodes (input_selector, run_reference) get no
@@ -278,15 +282,29 @@ export function makePipelineRunMachine() {
               error_traceback: e.error_traceback,
             });
             break;
+          // Each cancel event passes on the node's newest started run.
           case 'NODE_UPSTREAM_FAILED':
             child.send({
               type: 'UPSTREAM_FAILED',
               upstreamNodeId: e.upstreamNodeId,
               upstreamRunId: e.upstreamRunId,
+              runId: e.runId,
             });
             break;
           case 'NODE_USER_STOP':
-            child.send({ type: 'USER_STOP' });
+            child.send({ type: 'USER_STOP', runId: e.runId });
+            break;
+          case 'NODE_NOT_RUN':
+            child.send({ type: 'NOT_RUN', runId: e.runId });
+            break;
+          case 'NODE_INTERRUPTED':
+            child.send({ type: 'INTERRUPTED', runId: e.runId });
+            break;
+          case 'NODE_ENGINE_FAILED':
+            child.send({ type: 'ENGINE_FAILED', runId: e.runId });
+            break;
+          case 'NODE_CANCELLED':
+            child.send({ type: 'CANCELLED', cancelReason: e.cancelReason, runId: e.runId });
             break;
           case 'NODE_ORPHAN_DETECTED':
             child.send({
@@ -347,6 +365,9 @@ export function makePipelineRunMachine() {
         target: '.done',
         actions: ({ context }) => {
           for (const ref of Object.values(context.nodeRefs)) {
+            // A node that reused a run has nothing to stop: it stays
+            // cached. Only the status route's own cancelled answer moves it.
+            if (ref.getSnapshot().value === 'cached') continue;
             ref.send({ type: 'USER_STOP' });
           }
         },
@@ -370,8 +391,9 @@ export function makePipelineRunMachine() {
         // Spawn a per-node actor for every canvas node, then await the
         // param-editor aggregator's `allCommitted` transition: the
         // pipelineRunActor stays in `preflight` until every editing
-        // paramEditor / variant child has reached a settled state.
-        entry: [{ type: 'bumpRunCount' }, { type: 'spawnNodeActors' }],
+        // paramEditor / variant child has reached a settled state. The
+        // previous run's node actors are stopped first, as ATTACH does.
+        entry: [{ type: 'detachNodeActors' }, { type: 'bumpRunCount' }, { type: 'spawnNodeActors' }],
         invoke: {
           id: 'awaitCommit',
           src: 'awaitAllCommitted',
@@ -471,6 +493,10 @@ export function makePipelineRunMachine() {
           NODE_RUN_FAILED: { actions: { type: 'forwardToNode' } },
           NODE_UPSTREAM_FAILED: { actions: { type: 'forwardToNode' } },
           NODE_USER_STOP: { actions: { type: 'forwardToNode' } },
+          NODE_NOT_RUN: { actions: { type: 'forwardToNode' } },
+          NODE_INTERRUPTED: { actions: { type: 'forwardToNode' } },
+          NODE_ENGINE_FAILED: { actions: { type: 'forwardToNode' } },
+          NODE_CANCELLED: { actions: { type: 'forwardToNode' } },
           NODE_ORPHAN_DETECTED: { actions: { type: 'forwardToNode' } },
           NODE_CACHE_HIT: { actions: { type: 'forwardToNode' } },
           NODE_STALE: { actions: { type: 'forwardToNode' } },

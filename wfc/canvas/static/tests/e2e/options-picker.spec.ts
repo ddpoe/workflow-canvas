@@ -124,8 +124,8 @@ const PIPELINES: Record<string, unknown> = {
     name: 'one', samples: SAMPLES,
     nodes: [SELECTOR, MEASURE, plot({ channel_col: 'dapi_mean' })],
     links: [
-      { source: 'node_1', target: 'node_2', sourceHandle: 'output', targetHandle: 'data' },
-      { source: 'node_2', target: 'node_3', sourceHandle: 'measurements', targetHandle: 'data' },
+      { source: 'node_1', target: 'node_2', source_slot: 'output', target_slot: 'data' },
+      { source: 'node_2', target: 'node_3', source_slot: 'measurements', target_slot: 'data' },
     ],
   },
   unwired: {
@@ -137,8 +137,8 @@ const PIPELINES: Record<string, unknown> = {
     name: 'nooptions', samples: SAMPLES,
     nodes: [SELECTOR, { ...MEASURE, method: 'filter_cells', module: 'filt' }, plot({ channel_col: 'intensity' })],
     links: [
-      { source: 'node_1', target: 'node_2', sourceHandle: 'output', targetHandle: 'data' },
-      { source: 'node_2', target: 'node_3', sourceHandle: 'table', targetHandle: 'data' },
+      { source: 'node_1', target: 'node_2', source_slot: 'output', target_slot: 'data' },
+      { source: 'node_2', target: 'node_3', source_slot: 'table', target_slot: 'data' },
     ],
   },
   several: {
@@ -149,10 +149,10 @@ const PIPELINES: Record<string, unknown> = {
       { id: 'node_3', type: 'method', method: 'join_cells', module: 'plots', params: { join_key: 'dapi_mean' }, position: { x: 580, y: 200 } },
     ],
     links: [
-      { source: 'node_1', target: 'node_2', sourceHandle: 'output', targetHandle: 'data' },
-      { source: 'node_1', target: 'node_4', sourceHandle: 'output', targetHandle: 'data' },
-      { source: 'node_2', target: 'node_3', sourceHandle: 'measurements', targetHandle: 'cells' },
-      { source: 'node_4', target: 'node_3', sourceHandle: 'labels', targetHandle: 'annotations' },
+      { source: 'node_1', target: 'node_2', source_slot: 'output', target_slot: 'data' },
+      { source: 'node_1', target: 'node_4', source_slot: 'output', target_slot: 'data' },
+      { source: 'node_2', target: 'node_3', source_slot: 'measurements', target_slot: 'cells' },
+      { source: 'node_4', target: 'node_3', source_slot: 'labels', target_slot: 'annotations' },
     ],
   },
   runref: {
@@ -163,7 +163,7 @@ const PIPELINES: Record<string, unknown> = {
       { ...MEASURE, position: { x: 200, y: 360 } },
       plot({ channel_col: 'dapi_mean' }),
     ],
-    links: [{ source: 'node_1', target: 'node_3', sourceHandle: 'output', targetHandle: 'data' }],
+    links: [{ source: 'node_1', target: 'node_3', source_slot: 'output', target_slot: 'data' }],
   },
 };
 

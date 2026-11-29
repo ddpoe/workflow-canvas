@@ -631,6 +631,7 @@ def test_mid_pipeline_failure_cancels_the_descendants(git_project, monkeypatch):
 # catalog.not-runnable
 # =============================================================================
 
+@pytest.mark.usefixtures("quiet_update_check")
 @pytest.mark.parametrize("verb", ["run-step", "run-pipeline"])
 @workflow(purpose="A failing readiness probe stops execution at the door with "
                   "the one-door message, before anything dispatches: for one "

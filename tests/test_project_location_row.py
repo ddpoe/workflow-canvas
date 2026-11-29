@@ -103,6 +103,7 @@ def test_the_real_drive_query_reads_this_disk_as_local(tmp_path):
     assert (row.name, row.status) == ("disk", "ok"), row
 
 
+@pytest.mark.usefixtures("quiet_update_check")  # doctor runs the update check
 @workflow(purpose="wfc init on a project root whose drive answers as a "
                   "network drive still creates the project and exits 0; its "
                   "health summary prints the disk row as a warning naming "

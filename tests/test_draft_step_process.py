@@ -19,6 +19,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from axiom_annotations import Step, workflow
 
 from tests.fixtures.draft_project import built_draft_project
@@ -82,6 +83,7 @@ def _tried(tmp_project, monkeypatch, capsys) -> tuple[str, dict, dict]:
     return module, record, record["steps"]["snap"]["s1"]
 
 
+@pytest.mark.usefixtures("quiet_update_check")
 @workflow(purpose="A wfc try's draft step entry names the process running it: "
                   "while the method runs the entry is running with this "
                   "process's pid and creation time, after it ends the entry "
@@ -115,6 +117,7 @@ def test_a_tried_draft_step_records_the_process_running_it(
     assert listing.process == me
 
 
+@pytest.mark.usefixtures("quiet_update_check")
 def test_an_entry_with_no_recorded_process_still_lists(tmp_project, monkeypatch, capsys):
     module, record, step = _tried(tmp_project, monkeypatch, capsys)
     del step[DRAFT_STEP_PROCESS_KEY]
@@ -127,6 +130,7 @@ def test_an_entry_with_no_recorded_process_still_lists(tmp_project, monkeypatch,
     assert listing.process is None
 
 
+@pytest.mark.usefixtures("quiet_update_check")
 def test_an_unknown_creation_time_reads_as_not_recorded(tmp_project, monkeypatch, capsys):
     module, record, step = _tried(tmp_project, monkeypatch, capsys)
     step[DRAFT_STEP_PROCESS_KEY] = ProcessIdentity(pid=os.getpid(), created=None).to_json()

@@ -4,9 +4,11 @@ Execution's ``run_detail`` is what ``wfc show-run`` prints (catalog case 12,
 its Execution half): a recorded run is read from its row and its run
 archive's logs, a draft string through the draft-run store, in one shape.
 
-Declared fixture deviations: none. Projects and runs are built by the
-harness through production registration and production ``run_step``; the
-method process is the stub rung's.
+Declared fixture deviations: one run-folder output file is deleted from
+disk, the way a hand-cleaned run folder leaves it. Projects and runs are
+built by the harness through production registration and production
+``run_step``; the method process is the stub rung's; outputs are stored by
+Storage's archive pass.
 """
 from __future__ import annotations
 
@@ -89,6 +91,63 @@ def test_a_failed_draft_step_reads_back_by_its_draft_string(tmp_project, monkeyp
     assert detail.error and detail.traceback is None
     assert detail.stderr_log == folder / "stderr.log"
     assert detail.stderr_tail[-1] == _LINES[-1] and len(detail.stderr_tail) == 40
+
+
+@workflow(purpose="An output with no local file to point at carries no path: a "
+                  "stored directory output (no checkout is built to have one) "
+                  "and an output whose run-folder file is gone. show-run prints "
+                  "a dash for each and one hint naming wfc export --path")
+def test_an_output_with_no_local_file_has_no_path_and_a_hint(tmp_project, monkeypatch):
+    from pathlib import Path
+
+    from tests.fixtures.routes import completed_run
+    from tests.harness.scenario import Behavior
+    from wfc.cli_render import show_run_lines
+    from wfc.storage import archive_outputs, output_records
+
+    口 = Step(step_num=1, name="A stored run with a directory and a file output",
+             purpose="Both are local in the cache; only the file has a path to read")
+    stored = completed_run(
+        tmp_project, monkeypatch=monkeypatch, method="treemeth", sample="s1",
+        outputs={"tree": "directory", "table": ".csv"},
+        output_files={"tree": "tree", "table": "table.csv"},
+        behavior=Behavior(outputs={"tree": {"a.txt": "a", "b.txt": "b"},
+                                   "table": "x\n1\n"})).run_id
+    archive_outputs(tmp_project, run_id=stored)
+    tree_hash = next(r.content_hash for r in output_records(stored, project_dir=tmp_project)
+                     if r.slot == "tree")
+    detail = run_detail(stored, tmp_project)
+    by_slot = {o.slot: o for o in detail.outputs}
+    assert (by_slot["tree"].state, by_slot["tree"].path) == ("local", None)
+    assert by_slot["table"].state == "local" and Path(by_slot["table"].path).is_file()
+    assert not layout.checkout_dir(tmp_project, tree_hash).exists()
+    lines = show_run_lines(detail)
+    assert any(line.split() == ["tree", "local", "-"] for line in lines)
+    assert (f"No local file for: tree; `wfc export --run {stored} --slot tree --path` "
+            f"gives its path.") in lines
+
+    口 = Step(step_num=2, name="A run whose run-folder file is gone",
+             purpose="Not stored and no longer in the run folder: missing, no path")
+    lost = completed_run(
+        tmp_project, monkeypatch=monkeypatch, method="lostmeth", sample="s1",
+        outputs={"left": ".csv", "right": ".csv"},
+        output_files={"left": "left.csv", "right": "right.csv"}).run_id
+    recorded = {r.slot: Path(r.artifact_path)
+                for r in output_records(lost, project_dir=tmp_project)}
+    gone = recorded["right"] if recorded["right"].is_absolute() \
+        else tmp_project / recorded["right"]
+    gone.chmod(0o666)  # collect leaves a run's outputs read-only
+    gone.unlink()
+    detail = run_detail(lost, tmp_project)
+    by_slot = {o.slot: o for o in detail.outputs}
+    assert (by_slot["right"].state, by_slot["right"].path) == ("missing", None)
+    assert Path(by_slot["left"].path).is_file()
+    assert detail.as_dict()["outputs"][1] == {"slot": "right", "path": None,
+                                              "state": "missing"}
+    lines = show_run_lines(detail)
+    assert (f"No local file for: right; `wfc export --run {lost} --slot right --path` "
+            f"gives its path.") in lines
+    assert sum(line.startswith("No local file for") for line in lines) == 1
 
 
 def test_an_id_or_string_naming_no_run_is_refused(tmp_project):

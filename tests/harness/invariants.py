@@ -1,6 +1,6 @@
 """The standing invariant pack: applicability, named skips, strict waivers.
 
-The three named invariants are asserted after every harness run, whatever
+The four named invariants are asserted after every harness run, whatever
 the scenario was testing:
 
 1. ``single-run-record`` — exactly one authoritative run record per
@@ -14,6 +14,12 @@ the scenario was testing:
    outcome sidecar agree.
 3. ``output-writers-agree`` — the two output-row writers produce
    byte-identical rows.
+4. ``recorded-times-are-right`` — for a scenario that launched a pipeline:
+   no recorded start or end is later than the moment of the check; no run
+   and no pipeline ends before it starts; the pipeline starts no later than
+   any run of its launch and ends no earlier than any of its runs; and the
+   start History's answer gives for the pipeline, read as a browser reads
+   it, is the recorded start to the second.
 
 Applicability is derived from what a run actually **executed**, not from
 what ``through`` requested: a cache hit jumps from claim straight to
@@ -30,6 +36,7 @@ for this scenario.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta, timezone
 
 from axiom_annotations import AutoStep, Step, task
 
@@ -38,7 +45,14 @@ INVARIANT_NAMES = (
     "single-run-record",
     "completion-signals-agree",
     "output-writers-agree",
+    "recorded-times-are-right",
 )
+
+#: The zone of the browser History's answer is read in. A browser reads a
+#: time that names no zone as its own local time, so the zone is fixed away
+#: from UTC: an answer that drops the zone then reads hours off on every
+#: machine, whatever zone the machine running the tests is in.
+BROWSER_ZONE = timezone(timedelta(hours=-5))
 
 #: Run statuses that count as a completion signal on the row side.
 _COMPLETED_STATUSES = ("completed",)
@@ -101,7 +115,7 @@ class InvariantReport:
                 f"waived={self.waived!r})")
 
 
-@task(purpose="Evaluate the three standing invariants against one observation "
+@task(purpose="Evaluate the four standing invariants against one observation "
               "bundle — the pack asserted after every harness run, whatever "
               "the scenario was testing",
       inputs="The observation bundle, and at most one waived invariant name "
@@ -167,6 +181,9 @@ def check_invariants(obs, *, waive: str | None = None,
 
     口 = AutoStep(step_num=4, name="Invariant 3 — output-writers-agree")
     _check_output_writers(obs, report)
+
+    口 = AutoStep(step_num=5, name="Invariant 4 — recorded-times-are-right")
+    _check_recorded_times(obs, report)
     return report
 
 
@@ -441,4 +458,158 @@ def _check_output_writers(obs, report: InvariantReport) -> None:
         _record(report, name, None)
 
 
-__all__ = ["INVARIANT_NAMES", "InvariantReport", "check_invariants"]
+# =============================================================================
+# Invariant 4 — recorded times are right
+# =============================================================================
+
+def _utc(moment: datetime) -> datetime:
+    """Read a recorded time as the server does: one that names no zone is UTC."""
+    return moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
+
+
+def read_as_a_browser(text: str) -> datetime:
+    """Read a time from an answer the way a browser's ``Date.parse`` does.
+
+    Args:
+        text: An ISO 8601 date-time, with or without a zone.
+
+    Returns:
+        The moment it names; a text with no zone is read as local time in
+        ``BROWSER_ZONE``.
+    """
+    moment = datetime.fromisoformat(text)
+    return moment if moment.tzinfo is not None else moment.replace(tzinfo=BROWSER_ZONE)
+
+
+def _run_time_problems(run_rows, now) -> list[str]:
+    """What is wrong with the run rows' times: a time later than *now*, an end before its start."""
+    problems: list[str] = []
+    for row in run_rows:
+        started, finished = row["started_at"], row["finished_at"]
+        for column, moment in (("started_at", started), ("finished_at", finished)):
+            if moment is not None and _utc(moment) > now:
+                problems.append(
+                    f"run {row['id']} {column}={moment} is later than the "
+                    f"check at {now}")
+        if started is not None and finished is not None \
+                and _utc(finished) < _utc(started):
+            problems.append(
+                f"run {row['id']} ends ({finished}) before it starts ({started})")
+    return problems
+
+
+@task(purpose="Assert the times a launched pipeline and its runs recorded are "
+              "right: none later than the moment of the check, no end before "
+              "its start, the pipeline's start no later than its launch's "
+              "runs', its end no earlier than its runs', and the start "
+              "History's answer gives, read as a browser reads it, the "
+              "recorded start to the second",
+      inputs="The observation bundle and the report to land the outcome in",
+      outputs="The invariant recorded as passed, failed or skipped",
+      critical="The run-row relations (no time later than the check, no "
+               "run ending before it starts) are asserted for every "
+               "scenario with run rows. The pipeline relations apply to a "
+               "scenario whose pipeline has a pipeline_runs row: a run of "
+               "one target launches no pipeline, and when its run rows "
+               "hold the invariant reports itself skipped. The runs of the "
+               "launch are the pipeline's rows this execution wrote; rows a "
+               "prior run seeded under the same id precede the launch. At "
+               "the post-pipeline door, when the bundle before saw another "
+               "start, a test's own run_pipeline call launched the pipeline "
+               "again after this execution's rows and the launch has no "
+               "rows of its own here. The pipeline's stored end is its "
+               "rows' latest finish whichever launch wrote them, so 'does "
+               "not end before it starts' is asserted only when the launch "
+               "has a finished row of its own")
+def _check_recorded_times(obs, report: InvariantReport) -> None:
+    name = "recorded-times-are-right"
+    pipeline = obs.pipeline_row()
+    now = obs.observed_at
+    problems = _run_time_problems(obs.run_rows, now)
+    if pipeline is None:
+        if problems:
+            _record(report, name, "; ".join(problems))
+            return
+        _skip(report, name,
+              "no pipeline was launched — this project's pipeline has no "
+              "pipeline_runs row, so no pipeline time was recorded and "
+              "History lists nothing for it; the run rows' times hold")
+        return
+
+    pid = pipeline["pipeline_id"]
+
+    for row in obs.pipeline_rows:
+        for column in ("started_at", "ended_at"):
+            moment = row[column]
+            if moment is not None and _utc(moment) > now:
+                problems.append(
+                    f"pipeline {row['pipeline_id']!r} {column}={moment} is "
+                    f"later than the check at {now}")
+
+    p_start, p_end = pipeline["started_at"], pipeline["ended_at"]
+    own_rows = [r for r in obs.run_rows if r["pipeline_id"] == pid]
+    # A pipeline id launched again keeps the rows of its earlier launch, and
+    # its stored end is its rows' latest finish, whichever launch wrote them.
+    # So the launch's own rows are the ones this execution wrote, unless the
+    # bundle before this one saw another start (the test launched it again).
+    relaunched = (obs.earlier_launch_start is not None
+                  and obs.earlier_launch_start != p_start)
+    launch_rows = [] if relaunched else [
+        r for r in own_rows if (r["id"] or 0) > obs.baseline_run_id]
+    if p_start is not None:
+        if (p_end is not None and _utc(p_end) < _utc(p_start)
+                and any(r["finished_at"] is not None for r in launch_rows)):
+            problems.append(
+                f"pipeline {pid!r} ends ({p_end}) before it starts ({p_start})")
+        for row in launch_rows:
+            started = row["started_at"]
+            if started is not None and _utc(started) < _utc(p_start):
+                problems.append(
+                    f"pipeline {pid!r} starts ({p_start}) after its run "
+                    f"{row['id']} ({started})")
+    if p_end is not None:
+        for row in own_rows:
+            finished = row["finished_at"]
+            if finished is not None and _utc(finished) > _utc(p_end):
+                problems.append(
+                    f"pipeline {pid!r} ends ({p_end}) before its run "
+                    f"{row['id']} ({finished})")
+
+    problems.extend(_history_start_problems(obs, pid, p_start))
+    _record(report, name, "; ".join(problems) if problems else None)
+
+
+def _history_start_problems(obs, pid: str, recorded: datetime | None) -> list[str]:
+    """Compare the start History's answer gives a pipeline with the recorded one.
+
+    Args:
+        obs: The observation bundle.
+        pid: The pipeline.
+        recorded: The pipeline's recorded start.
+
+    Returns:
+        What differs; empty when the answer's start, read as a browser reads
+        it, is the recorded start to the second.
+    """
+    if obs.history_error is not None:
+        return [f"History's answer could not be read: {obs.history_error}"]
+    entry = obs.history_pipeline()
+    if entry is None:
+        return [f"History's answer lists no pipeline {pid!r}"]
+    answered = entry.get("startedAt")
+    if recorded is None or answered is None:
+        if recorded is None and answered is None:
+            return []
+        return [f"History's answer gives pipeline {pid!r} the start "
+                f"{answered!r}; the recorded start is {recorded}"]
+    read = read_as_a_browser(answered)
+    if abs((read - _utc(recorded)).total_seconds()) >= 1:
+        return [f"History's answer gives pipeline {pid!r} the start "
+                f"{answered!r}, which a browser in {BROWSER_ZONE} reads as "
+                f"{read.astimezone(UTC)}; the recorded start is "
+                f"{_utc(recorded)}"]
+    return []
+
+
+__all__ = ["BROWSER_ZONE", "INVARIANT_NAMES", "InvariantReport",
+           "check_invariants", "read_as_a_browser"]

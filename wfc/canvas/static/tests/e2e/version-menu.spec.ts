@@ -283,7 +283,7 @@ const DRAFT_PIPELINE = {
     { id: 'node_1', type: 'input_selector', method: '', module: '', params: {}, samples: ['s1'], source: 'registered', fan_mode: 'out', keep_going: true, position: { x: 40, y: 220 } },
     { id: 'node_2', type: 'method', method: 'label', module: 'demo', version: 'draft', folder: 'methods/label', params: {}, position: { x: 300, y: 220 } },
   ],
-  links: [{ source: 'node_1', target: 'node_2', sourceHandle: 'output', targetHandle: 'data' }],
+  links: [{ source: 'node_1', target: 'node_2', source_slot: 'output', target_slot: 'data' }],
   samples: ['s1'],
 };
 const DRAFT_MODULES = {

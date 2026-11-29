@@ -350,6 +350,10 @@ def test_run_pipeline_refuses_an_older_versions_lost_image(
     document = json.loads(project.pipeline_json.read_text())
     next(n for n in document["nodes"] if n["id"] == "a")["version"] = v1.identity
     project.pipeline_json.write_text(json.dumps(document, indent=2))
+    # The pinned document is committed, as a user commits before a run:
+    # run_pipeline refuses a tree with uncommitted tracked changes.
+    from tests.harness.project import commit_everything
+    commit_everything(project.root)
     pulls: list = []
     held = _daemon(monkeypatch, pulls=pulls, probes=[])
     # The env's current image (the newest versions') is held; v1's is not.

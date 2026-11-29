@@ -17,6 +17,8 @@
 - :mod:`.run_graph` holds the run-graph reader: :func:`read_run_records`,
   run rows as the records Lineage walks, and :func:`list_runs`, each run's
   id, pipeline, node, method, sample and status.
+- :mod:`.stored_time` holds :func:`stored_time_utc`, the one reading of a
+  stored time: a time the database gives back with no zone is UTC.
 
 Inside ``wfc`` the package imports only Layout.
 """
@@ -75,6 +77,7 @@ from .schema import (
     Sample,
     TrackedFunction,
 )
+from .stored_time import stored_time_utc
 
 __all__ = [
     "BUSY_TIMEOUT_SECONDS",
@@ -128,6 +131,7 @@ __all__ = [
     "require_project_root",
     "reset_engine",
     "set_registry_url",
+    "stored_time_utc",
     "use_project",
     "write_transaction",
 ]

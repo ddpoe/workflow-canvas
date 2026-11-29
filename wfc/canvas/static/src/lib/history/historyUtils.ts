@@ -1,7 +1,7 @@
 /**
  * Shared utility functions for the History tab components.
  */
-import type { WfcRun } from './historyApi.js';
+import type { CancelReason, WfcRun } from './historyApi.js';
 import { COLLAPSED_SAMPLE, type ModuleDef } from '../shared/types.js';
 
 /**
@@ -127,14 +127,34 @@ export interface CancelReasonText {
 }
 
 /**
+ * The recorded cancel reasons `cancelReasonText` has words of its own for:
+ * every member of `CancelReason`, which the compiler requires here, so a
+ * reason added to the type cannot be left out.
+ */
+const KNOWN_CANCEL_REASONS: Readonly<Record<CancelReason, true>> = {
+  user: true, not_run: true, interrupted: true, engine_failed: true, upstream_failed: true,
+};
+
+/** Whether a recorded cancel reason is one `cancelReasonText` has words for. */
+export function isKnownCancelReason(reason: string | null | undefined): boolean {
+  return reason != null && Object.hasOwn(KNOWN_CANCEL_REASONS, reason);
+}
+
+/**
  * Say why a cancelled run was cancelled, from its recorded reason. An
  * upstream failure names the failed run's step and sample, and carries its
  * run id apart, for a link shown after them; a failed run whose step the
  * payload does not name (no longer in the table) gets no link, since a run
  * id is never shown on its own. A collapsed run's sample reads "all samples".
+ * A reason outside the five known ones is given as the server sent it, after
+ * "Cancelled"; a run with no recorded reason reads "Cancelled".
+ *
+ * This is the one source of these sentences: History's rows and run panel
+ * and the Inspector's banner all read it.
  */
 export function cancelReasonText(
-  run: Pick<WfcRun, 'cancelReason' | 'cancelledDueToRunId' | 'cancelledDueToMethod' | 'cancelledDueToSample'>,
+  run: Pick<WfcRun, 'cancelledDueToRunId' | 'cancelledDueToMethod' | 'cancelledDueToSample'>
+    & { cancelReason?: string | null },
 ): CancelReasonText {
   if (run.cancelReason === 'user') return { text: 'Stopped by you', cause: null };
   if (run.cancelReason === 'not_run') {
@@ -154,7 +174,7 @@ export function cancelReasonText(
       : null;
     return { text: 'Upstream step failed', cause };
   }
-  return { text: 'Cancelled', cause: null };
+  return { text: run.cancelReason ? `Cancelled: ${run.cancelReason}` : 'Cancelled', cause: null };
 }
 
 /**

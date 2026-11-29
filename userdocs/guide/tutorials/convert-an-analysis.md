@@ -1,4 +1,4 @@
-<!-- generated from pm_mvp::docs/consumer/tutorials/convert-an-analysis @ 6fc67cea4f5c; do not edit -->
+<!-- generated from pm_mvp::docs/consumer/tutorials/convert-an-analysis @ 97b2518821a6; do not edit -->
 
 # Convert an Analysis into a Pipeline
 
@@ -83,7 +83,7 @@ The conversion, step by step. Each step names the page that explains it in full.
    wfc register-env plates-lab-wfc conda:plates-lab-wfc
    ```
 
-   Don't copy it with `conda create --clone`: on Windows and macOS the clone's image doesn't build. Registering it took about 5 minutes here, while wfc worked out the Linux versions of its packages and built an image from them; [Register an Environment](registering-an-environment.md) explains what it records.
+   Don't copy it with `conda create --clone`: on Windows and macOS wfc refuses a clone before any build, naming the env it was cloned from. Registering the copy took about four minutes here, while wfc worked out the Linux versions of its packages and built an image from them; [Register an Environment](registering-an-environment.md) explains what it records.
 
 2. **Register the module and the plates**
 

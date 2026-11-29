@@ -65,8 +65,10 @@ def test_resolve_input_fail_path(cli, tmp_project):
     assert f"Re-run run {run_id}" in str(refusal.value)
 
 
-def test_resolve_input_no_content_hash(tmp_project):
+def test_resolve_input_no_content_hash(tmp_project, capsys):
     """A pre-archive row resolves to its run archive while the file is there.
+
+    The handoff line on stderr says where it was read from: the run folder.
 
     A row with no ``content_hash`` yet is a pre-archive row: the archive
     pass has not reached it, the normal in-pipeline state.
@@ -98,7 +100,9 @@ def test_resolve_input_no_content_hash(tmp_project):
         session.commit()
 
     from wfc.storage import InputUnavailableError, resolve_input
+    capsys.readouterr()
     assert resolve_input(int(run_id)) == output_file
+    assert f"resolve_input: RUN-FOLDER (run {run_id})" in capsys.readouterr().err
 
     # Once the run-archive file is gone the output is in neither place: a
     # loud failure, never a path that does not exist.

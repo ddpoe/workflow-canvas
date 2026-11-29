@@ -1,0 +1,208 @@
+{
+  "id": "no-slot-reference-several-inputs",
+  "case": "no-slot-link",
+  "note": "join declares data and other: a run reference's link naming no slot is refused as a selector's or a method's is.",
+  "document": {
+    "name": "no-slot-reference-several-inputs",
+    "nodes": [
+      {
+        "id": "s",
+        "type": "input_selector",
+        "method": "",
+        "module": "",
+        "params": {},
+        "samples": [
+          "s1"
+        ],
+        "source": "registered",
+        "fan_mode": "out"
+      },
+      {
+        "id": "r1",
+        "type": "run_reference",
+        "method": "",
+        "module": "",
+        "params": {},
+        "run_id": "7"
+      },
+      {
+        "id": "j1",
+        "type": "method",
+        "method": "join",
+        "module": "mod",
+        "params": {}
+      }
+    ],
+    "links": [
+      {
+        "source": "s",
+        "target": "j1",
+        "targetHandle": "data"
+      },
+      {
+        "source": "r1",
+        "target": "j1",
+        "sourceHandle": "out"
+      }
+    ],
+    "samples": [
+      "s1"
+    ]
+  },
+  "contract_map": {
+    "mod.filter": {
+      "output_slots": {
+        "out": {
+          "type": "csv"
+        }
+      },
+      "input_slots": {
+        "data": {
+          "required": true
+        }
+      },
+      "script_path": "methods/filter/filter.py",
+      "env": "container:base"
+    },
+    "mod.plot": {
+      "output_slots": {
+        "out": {
+          "type": "csv"
+        }
+      },
+      "input_slots": {
+        "data": {
+          "required": true
+        }
+      },
+      "script_path": "methods/plot/plot.py",
+      "env": "container:base"
+    },
+    "mod.qc": {
+      "output_slots": {
+        "out": {
+          "type": "csv"
+        }
+      },
+      "input_slots": {
+        "data": {
+          "required": true
+        }
+      },
+      "script_path": "methods/qc/qc.py",
+      "env": "container:base"
+    },
+    "mod.merge": {
+      "output_slots": {
+        "out": {
+          "type": "csv"
+        }
+      },
+      "input_slots": {
+        "sources": {
+          "required": true
+        }
+      },
+      "script_path": "methods/merge/merge.py",
+      "env": "container:base"
+    },
+    "mod.join": {
+      "output_slots": {
+        "out": {
+          "type": "csv"
+        }
+      },
+      "input_slots": {
+        "data": {
+          "required": true
+        },
+        "other": {
+          "required": true
+        }
+      },
+      "script_path": "methods/join/join.py",
+      "env": "container:base"
+    },
+    "mod.annotate": {
+      "output_slots": {
+        "out": {
+          "type": "csv"
+        }
+      },
+      "input_slots": {
+        "reference": {
+          "required": false
+        },
+        "data": {
+          "required": true
+        }
+      },
+      "script_path": "methods/annotate/annotate.py",
+      "env": "container:base"
+    },
+    "mod.align": {
+      "output_slots": {
+        "out": {
+          "type": "csv"
+        }
+      },
+      "input_slots": {
+        "reads": {
+          "required": true
+        },
+        "index": {
+          "required": false
+        }
+      },
+      "script_path": "methods/align/align.py",
+      "env": "container:base"
+    },
+    "mod.quantify": {
+      "output_slots": {
+        "out": {
+          "type": "csv"
+        }
+      },
+      "input_slots": {
+        "raw": {
+          "required": true
+        },
+        "mask": {
+          "required": true
+        },
+        "model": {
+          "required": true
+        }
+      },
+      "script_path": "methods/quantify/quantify.py",
+      "env": "container:base"
+    }
+  },
+  "reference_outputs": {
+    "r1": {
+      "output_paths": {
+        "out": "/runs/7/out.csv"
+      },
+      "sample": "s1"
+    }
+  },
+  "expect": {
+    "links": [
+      {
+        "source": "r1",
+        "target": "j1",
+        "input": null,
+        "refused": "Node 'j1': the link from 'r1' does not name the input it feeds (mod.join's inputs: data, other). Name it: set \"target_slot\" on the link in the pipeline file, or connect the link to an input in the canvas."
+      }
+    ],
+    "errors": [
+      "Node 'j1': the link from 'r1' does not name the input it feeds (mod.join's inputs: data, other). Name it: set \"target_slot\" on the link in the pipeline file, or connect the link to an input in the canvas."
+    ]
+  },
+  "package": {
+    "answers": true
+  },
+  "client": {
+    "answers": true
+  }
+}

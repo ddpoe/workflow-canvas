@@ -198,8 +198,9 @@ def test_keep_going_run_settles_through_the_routes_and_resubmits_as_cache_hits(
     口 = Step(step_num=3, name="Read the first run's outcome",
              purpose="The pipeline completes with failures; the gate node is mixed "
                      "with the failing sample's error; the downstream node counts "
-                     "one completed and one cancelled row and reads completed; the "
-                     "engine's failure is the job's classified error")
+                     "one completed and one cancelled row and reads cancelled, by "
+                     "an upstream failure; the engine's failure is the job's "
+                     "classified error")
     assert first["overall_status"] == "completed_with_failures", first
     gate, after = first["node_states"]["gate"], first["node_states"]["after"]
     assert gate["status"] == "mixed", gate
@@ -207,14 +208,15 @@ def test_keep_going_run_settles_through_the_routes_and_resubmits_as_cache_hits(
     assert gate["error_sample"] == FAILING_SAMPLE, gate
     assert "refusing sample" in gate["error"], gate
     assert gate["error_run_id"] in gate["run_ids"], gate
-    assert after["status"] == "completed", after
+    assert after["status"] == "cancelled", after
+    assert after["cancel_reason"] == "upstream_failed", after
     assert after["tally"] == {"running": 0, "completed": 1, "failed": 0, "cancelled": 1}, after
     assert not gate["cache_hit"] and not after["cache_hit"], first
     assert first["error"]["kind"] == "unknown", first["error"]
 
     # The cancelled row is the engine's cancellation by the upstream failure,
-    # not a user cancel: it names the gate's failed run. The status route does
-    # not carry the cancellation cause, so the row says it.
+    # not a user cancel: it names the gate's failed run. The status route
+    # carries the reason and not the run that caused it, so the row says it.
     with get_session() as session:
         cancelled = session.exec(
             select(Run).where(Run.pipeline_id == first["job_id"],
@@ -229,19 +231,43 @@ def test_keep_going_run_settles_through_the_routes_and_resubmits_as_cache_hits(
     second = _poll_to_terminal(client, _submit(client))
 
     口 = Step(step_num=5, name="Read the cache hits",
-             purpose="The passing sample's work is reused from the first run on "
-                     "both nodes; the failing sample fails again and its downstream "
-                     "row is cancelled again, so the outcome is unchanged")
+             purpose="The failing sample fails again and its downstream row is "
+                     "cancelled again, so the outcome is unchanged; the run rows "
+                     "show the passing sample's work reused from the first run on "
+                     "both nodes; the status route carries no cache-hit mark for "
+                     "either node, since neither reads completed, and on the "
+                     "gate the failing sample ran")
     assert second["overall_status"] == "completed_with_failures", second
     gate2, after2 = second["node_states"]["gate"], second["node_states"]["after"]
     assert gate2["status"] == "mixed" and gate2["error_sample"] == FAILING_SAMPLE, gate2
-    assert after2["status"] == "completed", after2
+    assert after2["status"] == "cancelled", after2
+    assert after2["cancel_reason"] == "upstream_failed", after2
     assert after2["tally"]["cancelled"] == 1, after2
+
+    # The reuse is read from the run rows: the status route attaches the
+    # cache-hit mark only to a node that reads completed and none of whose
+    # rows ran. Here the gate reads mixed and its failing sample ran, and the
+    # downstream node reads cancelled.
     first_passing_gate_run = next(r for r in gate["run_ids"] if r != gate["error_run_id"])
-    assert gate2["cache_hit"] is True, gate2
-    assert gate2["original_run_id"] == first_passing_gate_run, (gate, gate2)
-    assert gate2["cache_key"], gate2
-    assert after2["cache_hit"] is True, after2
-    assert after2["original_run_id"] in after["run_ids"], (after, after2)
+    with get_session() as session:
+        first_completed = session.exec(
+            select(Run).where(Run.pipeline_id == first["job_id"],
+                              Run.status == "completed")
+        ).all()
+        reused = session.exec(
+            select(Run).where(Run.pipeline_id == second["job_id"],
+                              Run.cache_source_run_id.is_not(None))
+        ).all()
+    assert [r.sample for r in first_completed] == [PASSING_SAMPLE] * 2, first_completed
+    assert int(first_passing_gate_run) in {r.id for r in first_completed}, (gate, first_completed)
+    assert {r.sample for r in reused} == {PASSING_SAMPLE}, reused
+    assert sorted(r.cache_source_run_id for r in reused) == sorted(
+        r.id for r in first_completed
+    ), (first_completed, reused)
+    assert all(r.cache_key for r in reused), reused
+    for node in (gate2, after2):
+        assert not node.get("cache_hit"), node
+        assert node.get("original_run_id") is None, node
+        assert node.get("cache_key") is None, node
 
     _active_jobs.clear()

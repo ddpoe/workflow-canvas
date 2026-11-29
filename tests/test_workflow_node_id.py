@@ -138,7 +138,7 @@ def test_integer_string_ids_key_steps_on_the_document_id():
             {"id": "2", "type": "method", "env": "demo", "method": "filter",
              "module": "m", "params": {}},
         ],
-        "links": [{"source": "1", "target": "2"}],
+        "links": [{"source": "1", "target": "2", "target_slot": "data"}],
         "samples": ["s1"],
     }
 

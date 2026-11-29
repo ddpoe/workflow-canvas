@@ -581,14 +581,17 @@ def _cli_show_run(args) -> int:
     Execution's :func:`wfc.execution.run_detail` reads a recorded run or a
     draft step; ``--log stdout|stderr`` prints the whole log Execution's
     :func:`wfc.execution.run_log` reads instead, and ``--json`` the detail as
-    one object.
+    one object. Every path printed exists; an output or a log with none
+    prints ``-`` (``null`` under ``--json``), and a cache hit names the run
+    whose logs to read.
 
     Args:
         args: The parsed arguments (``run``, ``log``, ``as_json``).
 
     Returns:
         0 when the run was read; 1 when it names no run, there is no
-        project, or the asked-for log does not exist.
+        project, the asked-for log does not exist, or the run is a cache
+        hit and a log was asked for.
     """
     from . import cli_render as render
     from .execution import RunDetailError, run_detail, run_log
@@ -643,8 +646,11 @@ def _cli_check_pipeline(args) -> int:
     file as ``run-pipeline`` reads it and gives canvas Validate's verdict
     plus the load's; no Docker, nothing written. Each warning is a
     ``WARNING:`` line and each error (draft refusals among them) an
-    ``ERROR:`` line on stderr; stdout says whether it passes, or under
-    ``--json`` is the verdict with ``ok``.
+    ``ERROR:`` line on stderr. A node that runs a draft gets one line
+    there too: a ``WARNING:`` naming the newest registered version when
+    the method has one, else the line as it is (``draftNotices`` under
+    ``--json``). Stdout says whether it passes, or under ``--json`` is
+    the verdict with ``ok``.
 
     Args:
         args: The parsed arguments (``pipeline``, ``project_root``, ``as_json``).
@@ -792,7 +798,8 @@ def _launch(args, launch: Callable[[], None]) -> int:
 
     The two run verbs share it. A refused document (``PipelineDocumentError``)
     prints through ``document_refusal_lines``; a sample the preflight cannot
-    reach and a failed run are one ``ERROR:`` line each.
+    reach, a git tree that cannot be run from (the git readiness check's own
+    message and fix hint) and a failed run are one ``ERROR:`` line each.
 
     Args:
         args: The parsed arguments (``project_root`` read).
@@ -840,19 +847,24 @@ def _launch(args, launch: Callable[[], None]) -> int:
 
 
 def _cli_doctor(args) -> int:
-    """``wfc doctor``: the run-readiness checks, then the env-image rows.
+    """``wfc doctor``: the version row, the run-readiness checks, then the env-image rows.
 
     Args:
         args: The parsed arguments (``as_json``).
 
     Returns:
-        1 when any check fails (a warning does not), else 0.
+        1 when any check fails (a warning does not), else 0. The version
+        row never counts.
     """
     from . import cli_render as render
+    from .cli_notice import version_row
     from .demo.scaffold import demo_schema_check
     from .execution.readiness import default_project_dir, env_image_checks, run_all_checks
     from .preflight import render_health_table
 
+    # The installed version and whether a newer one is out: the update check
+    # runs here and is waited for. Never part of the exit code.
+    version = version_row(default_project_dir())
     results = run_all_checks(default_project_dir())
     # The env-image rows under their own heading: the registry and versions
     # rows only warn; the bind row fails when a step's container would see
@@ -866,9 +878,11 @@ def _cli_doctor(args) -> int:
     any_fail = any(r.status == "fail" for r in results + images)
     if args.as_json:
         render.print_json({"ok": not any_fail,
+                           "version": render.check_item(version),
                            "checks": [render.check_item(r) for r in results],
                            "env_images": [render.check_item(r) for r in images]})
     else:
+        print(render_health_table([version], heading="Version:"))
         print(render_health_table(results))
         print(render_health_table(images, heading="Env images:"))
     return 1 if any_fail else 0
@@ -2406,15 +2420,79 @@ def _utf8_streams() -> None:
 
 
 def cli_main(argv: list[str] | None = None) -> int:
-    """Parse ``argv`` and run the selected verb, returning its exit code."""
+    """Parse ``argv`` and run the selected verb, returning its exit code.
+
+    A long-running verb (:data:`REFRESHES_UPDATE_CHECK`) starts the
+    background update check before it runs. After a verb that returned,
+    whatever its exit code, the update line is printed when it is due
+    (:func:`_update_line`). A verb that raises or exits through
+    ``SystemExit`` prints none.
+    """
     _utf8_streams()
     parser = build_parser()
     argv = list(sys.argv[1:] if argv is None else argv)
     args = parser.parse_args(argv)
+    if args.command in REFRESHES_UPDATE_CHECK:
+        from .cli_notice import start_update_refresh
+        start_update_refresh()
+    code = _dispatch(parser, args)
+    _update_line(args)
+    return code
 
+
+#: The long-running commands that start the background update check when
+#: they begin: it asks PyPI at most once a day and the command never waits
+#: for it. Every other command only reads the cached answer.
+REFRESHES_UPDATE_CHECK = frozenset({"run-pipeline", "register-env", "try"})
+
+#: The commands that never print the update line: the verbs the engine runs
+#: (``run-step``, ``restore-sample``, ``fail_pipeline``), the other hidden
+#: verbs, ``canvas`` (it has its menu) and ``doctor`` (it has the row).
+NO_UPDATE_LINE = frozenset({
+    "run-step", "restore-sample", "fail_pipeline", "pipeline-summary", "seed",
+    "canvas", "doctor",
+})
+
+#: The parsed flags that make a command print for a program to read:
+#: ``--json`` on every verb that has it, and ``export --path``.
+_MACHINE_OUTPUT_FLAGS = ("as_json", "path_only")
+
+
+def _update_line(args: argparse.Namespace) -> None:
+    """Print the update line after a command that returned, when it may.
+
+    Nothing is printed for a command in :data:`NO_UPDATE_LINE`, one run
+    with a machine-output flag, or one whose stderr is not a terminal; the
+    notice's code is loaded only past those three. The rest of the rule (the
+    project's ``[updates]``, once a day for a version) is the notice's.
+
+    Args:
+        args: The parsed command line of the command that just returned.
+    """
+    if args.command in NO_UPDATE_LINE:
+        return
+    if any(getattr(args, flag, False) for flag in _MACHINE_OUTPUT_FLAGS):
+        return
+    from . import confirm
+    if not confirm.stderr_is_terminal():
+        return
+    from .cli_notice import print_update_line
+    print_update_line()
+
+
+def _dispatch(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
+    """Run the verb *args* selects and return its exit code.
+
+    Args:
+        parser: The ``wfc`` parser; a verb reports a flag conflict through it.
+        args: The parsed command line.
+
+    Returns:
+        The verb's exit code.
+    """
     if args.command == "fail_pipeline":
-        from .execution.lifecycle import fail_pipeline
-        fail_pipeline(pipeline_id=args.pipeline_id)
+        from .execution.lifecycle import fail_unless_cancelled
+        fail_unless_cancelled(args.pipeline_id)
         return 0
 
     elif args.command == "init":

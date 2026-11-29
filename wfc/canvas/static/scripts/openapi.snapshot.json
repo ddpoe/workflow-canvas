@@ -2206,6 +2206,17 @@
             ],
             "title": "Error Sample"
           },
+          "newest_started_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Newest Started Run Id"
+          },
           "original_run_id": {
             "anyOf": [
               {
@@ -2736,6 +2747,17 @@
             ],
             "title": "Sourcehandle"
           },
+          "source_slot": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Slot"
+          },
           "target": {
             "title": "Target",
             "type": "string"
@@ -2750,6 +2772,17 @@
               }
             ],
             "title": "Targethandle"
+          },
+          "target_slot": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Slot"
           }
         },
         "required": [

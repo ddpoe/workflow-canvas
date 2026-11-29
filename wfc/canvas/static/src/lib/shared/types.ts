@@ -185,9 +185,17 @@ export interface PipelineNode {
   run_id?: string;
 }
 
+/**
+ * A link of a pipeline document. `source_slot` names the output it leaves and
+ * `target_slot` the input it feeds; those are the keys the canvas writes. A
+ * document may spell the same two names `sourceHandle` and `targetHandle`,
+ * which the load reads (`graph/linkInput.ts::linkEndName`).
+ */
 export interface PipelineLink {
   source: string;
   target: string;
+  source_slot?: string;
+  target_slot?: string;
   sourceHandle?: string;
   targetHandle?: string;
 }

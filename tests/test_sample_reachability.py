@@ -289,6 +289,7 @@ def test_the_preflight_refuses_only_unreachable_samples(four_quadrants):
         assert preflight_sample_content(["never_registered"], session, project) == []
 
 
+@pytest.mark.usefixtures("quiet_update_check")  # doctor runs the update check
 @workflow(purpose="wfc doctor reports the four sample counts, fails only on "
                   "an unreachable sample, warns on a local-only one, and "
                   "stays ok through a cold start")

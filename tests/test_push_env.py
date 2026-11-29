@@ -23,6 +23,7 @@ import json
 import subprocess
 from pathlib import Path
 
+import pytest
 from axiom_annotations import Step, workflow
 
 from tests.fixtures.fakes import (
@@ -220,6 +221,7 @@ def _versions_project(git_project, monkeypatch, nodes: list[str]):
         root=git_project, monkeypatch=monkeypatch)
 
 
+@pytest.mark.usefixtures("quiet_update_check")
 @workflow(purpose="An env registered with --no-push and then pushed with "
                   "push-env keeps its identity byte for byte: the env "
                   "fingerprint, envs.json, the method version lists and "
@@ -326,6 +328,7 @@ def test_push_all_pushes_what_is_local_and_names_what_is_gone(
     assert f"\n  push: {gone}" not in out
 
 
+@pytest.mark.usefixtures("quiet_update_check")
 @workflow(purpose="With no registry base, the first push-env proposes "
                   "ghcr.io/<owner>/<repo> from an SSH GitHub remote, refuses "
                   "with no terminal and no --yes before anything is written, "
@@ -403,6 +406,7 @@ def test_the_first_push_sets_the_base_once(tmp_project, monkeypatch, capsys,
     assert len(docker.pushes) == 2
 
 
+@pytest.mark.usefixtures("quiet_update_check")
 @workflow(purpose="With no base and no GitHub remote, push-env refuses naming "
                   "--registry <url> before anything is pushed or written; "
                   "--registry then sets any base through the same "
@@ -466,6 +470,7 @@ def _held_except(project: Path, gone: str) -> set[str]:
             for env, record in envs.items() if env != gone}
 
 
+@pytest.mark.usefixtures("quiet_update_check")
 @workflow(purpose="A --registry naming another base asks to switch; confirmed, "
                   "it sets and commits the new base and pushes the named "
                   "env's image there, recording the new base; every other "
@@ -545,6 +550,7 @@ def test_a_switch_commits_the_new_base_and_each_record_keeps_its_own(
     assert json.loads(records["other"].read_text(encoding="utf-8"))["base"] == NEW_BASE
 
 
+@pytest.mark.usefixtures("quiet_update_check")
 @workflow(purpose="After a switch, doctor and share name each image recorded "
                   "at another base with that base, and push-env --all pushes "
                   "every such image to the new one: a local image from the "
@@ -606,6 +612,7 @@ def test_push_all_after_a_switch_pushes_local_and_pulled_images(
         records[env].relative_to(tmp_project).as_posix() for env in moved}
 
 
+@pytest.mark.usefixtures("quiet_update_check")
 @workflow(purpose="A pulled image whose content renders another env "
                   "fingerprint than its record's stops push-env before "
                   "anything is pushed, written or committed, naming the image")

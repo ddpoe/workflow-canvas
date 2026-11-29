@@ -113,6 +113,7 @@ def test_a_sample_row_with_no_content_hash_is_refused(tmp_project, capsys):
     assert "wfc register-sample --name legacy_s" in err, err
 
 
+@pytest.mark.usefixtures("quiet_update_check")
 @workflow(purpose="`wfc run-pipeline` delivers the malformed-record refusal as "
                   "the verb's own one-line message and a non-zero return, not "
                   "as an exception escaping to the top level")

@@ -36,7 +36,7 @@ from axiom_annotations import Step, task, workflow
 from sqlmodel import col, select
 
 from .. import layout
-from ..persistence import PipelineRun, Run, get_session, write_transaction
+from ..persistence import PipelineRun, Run, get_session, stored_time_utc, write_transaction
 from .lifecycle import PIPELINE_RUNNING, expected_targets, pipeline_status
 from .pipeline_record import (
     PipelineRecordError,
@@ -178,8 +178,7 @@ def pipeline_outcome(
         return status, None
     finished = [f for _, _, f in rows if f is not None]
     # Naive and aware times compare as UTC (a draft step's beside the rows').
-    return status, (max(finished, key=lambda f: f if f.tzinfo else f.replace(tzinfo=UTC))
-                    if finished else None)
+    return status, (max(finished, key=stored_time_utc) if finished else None)
 
 
 def _has_record(project_root: Path | str, pipeline_id: str) -> bool:
@@ -199,10 +198,19 @@ def _expected_count(project_root: Path | str,
     return len(expected.targets), len(expected.draft_targets)
 
 
-def _draft_step_run(step: dict) -> tuple[str, str | None, datetime | None]:
+def draft_step_run(step: dict) -> tuple[str, str | None, datetime | None]:
     """A draft step as ``pipeline_status`` reads a run: status, cancel reason, finish.
 
-    The finish is naive UTC, as the run rows' finish times come back.
+    The one reading of a draft step's status: the stored outcome and the
+    pipeline summary both count a step by it. A step with no status reads
+    as ``running``. The finish is naive UTC, as the run rows' finish times
+    come back.
+
+    Args:
+        step: The step's entry in its draft's ``draft-run.json``.
+
+    Returns:
+        ``(status, cancel_reason, finished_at)``.
     """
     finished: datetime | None = None
     stamp = step.get("finished_at")
@@ -281,7 +289,7 @@ def _store_outcomes(project_root: Path | str, pipeline_ids: list[str] | None,
                 pending = (max(recorded_count - len(runs), 0)
                            + max(draft_count - len(steps), 0))
             status, ended_at = pipeline_outcome(
-                [*runs, *(_draft_step_run(step) for step in steps)], pending)
+                [*runs, *(draft_step_run(step) for step in steps)], pending)
             row.status = status
             row.ended_at = ended_at
             if steps:

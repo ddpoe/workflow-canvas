@@ -16,8 +16,9 @@ For one project only:
   containers carrying this project's label that are not running (created
   and never started, exited or dead) when what made them is gone: a run or
   pipeline label whose run the caller says has ended, a creator label
-  (``wfc.creator``, the solve build's copy-out) whose process is gone or
-  reused, or the project label alone. An unreadable creator label counts as
+  (``wfc.creator``, on a container an earlier wfc created while registering
+  a conda env and never started) whose process is gone or reused, or the
+  project label alone. An unreadable creator label counts as
   alive.
 - **Orphaned env builds**: found from processes by
   :func:`wfc.environments.build_clients.orphaned_builds`.
@@ -154,8 +155,8 @@ class LeftoverContainer:
 class UnfinishedContainer:
     """A container of this project, not running, whose maker is gone.
 
-    Created and never started (a copy-out a crash or a closed terminal
-    left), or ended and never removed. Removed by a plain remove, never a
+    Created and never started (one an earlier wfc's conda registration
+    left on a crash or a closed terminal), or ended and never removed. Removed by a plain remove, never a
     forced one.
 
     Attributes:

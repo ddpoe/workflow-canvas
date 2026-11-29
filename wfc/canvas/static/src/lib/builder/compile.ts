@@ -173,7 +173,7 @@ export function compilePipelineToJSON(state: AuthoringState): PipelineJSON {
     } else if (n.data.nodeType === 'run_reference') {
       base.run_id = n.data.selectedRunId;
       // A reference node is the run it names. Each outgoing edge names the
-      // output it draws via sourceHandle, and the engine resolves per link
+      // output it draws via source_slot, and the engine resolves per link
       // from the run's recorded outputs.
     } else if (n.data.version === 'draft') {
       // A draft node runs its method's draft folder: the document names the
@@ -190,11 +190,13 @@ export function compilePipelineToJSON(state: AuthoringState): PipelineJSON {
     return base;
   });
 
+  // A document names a link's two ends by slot. The edge's own handle fields
+  // are the drawing library's and stay in memory.
   const pipelineLinks: PipelineLink[] = state.edges.map(e => ({
     source: e.source,
     target: e.target,
-    sourceHandle: e.sourceHandle ?? undefined,
-    targetHandle: e.targetHandle ?? undefined,
+    source_slot: e.sourceHandle ?? undefined,
+    target_slot: e.targetHandle ?? undefined,
   }));
 
   // ── Compile param_sets + explicit_combos ──────────────────────────────────

@@ -206,18 +206,20 @@ export const submitPipeline = fromPromise<SubmitOutput, SubmitInput>(
 
 // ── Run.status → nodeRunActor state mapping ────────────────────────────
 //
-// The richer-than-backend invariant lives here. The nodeRunActor knows
-// `cancelled.becauseUpstream` vs `cancelled.becauseUser`; the backend
-// only stores `cancelled`. Without a hint about *why*, treat plain
-// `cancelled` as `becauseUser` (the default cancellation cause when no
-// upstream info is present); when the polling service has detected an
-// upstream failure, it sends UPSTREAM_FAILED instead.
+// The richer-than-backend invariant lives here. The nodeRunActor has one
+// `cancelled` outcome per reason; the backend stores `cancelled` and the
+// status row's `cancel_reason` says which. Every cancelled row answers
+// an event, and only the reason `user` answers USER_STOP.
 
 export type RunStatusEvent =
   | { type: 'RUN_OK'; tally: RunTally; error_message?: string }
   | { type: 'RUN_FAILED'; error_message: string; error_traceback?: string }
-  | { type: 'UPSTREAM_FAILED'; upstreamNodeId: string; upstreamRunId: string }
+  | { type: 'UPSTREAM_FAILED'; upstreamNodeId?: string; upstreamRunId?: string }
   | { type: 'USER_STOP' }
+  | { type: 'NOT_RUN' }
+  | { type: 'INTERRUPTED' }
+  | { type: 'ENGINE_FAILED' }
+  | { type: 'CANCELLED'; cancelReason?: string }
   | { type: 'ORPHAN_DETECTED'; pipelineStderrTail?: string }
   | { type: 'CACHE_HIT'; cacheKey: string; originalRunId?: string }
   | { type: 'STALE'; dependencyChange?: string }
@@ -278,20 +280,31 @@ export function runStatusToNodeState(
         error_message: state.error ?? 'failed',
       };
     case 'cancelled':
-      // The row's reason says why: the user's stop, an upstream failure,
-      // or a target the pipeline ended before it started. The node
-      // machine has no outcome for the last, so that node is left as it
-      // is rather than read as stopped by the user.
-      if (state.cancel_reason === 'user') return { type: 'USER_STOP' };
-      if (state.cancel_reason === 'upstream_failed') {
-        return {
-          type: 'UPSTREAM_FAILED',
-          upstreamNodeId: state.upstream_node_id ?? '?',
-          upstreamRunId:
-            state.upstream_run_id ?? state.cancelled_due_to_run_id ?? '?',
-        };
+      // The row's reason says why, and each reason has its own outcome.
+      // Only `user` is the user's stop; a reason not listed here, or a
+      // row with none, is cancelled with the server's text kept.
+      switch (state.cancel_reason) {
+        case 'user':
+          return { type: 'USER_STOP' };
+        case 'upstream_failed':
+          // An id the row lacks stays absent: nothing stands in for it.
+          return {
+            type: 'UPSTREAM_FAILED',
+            upstreamNodeId: state.upstream_node_id ?? undefined,
+            upstreamRunId:
+              state.upstream_run_id ?? state.cancelled_due_to_run_id ?? undefined,
+          };
+        case 'not_run':
+          return { type: 'NOT_RUN' };
+        case 'interrupted':
+          return { type: 'INTERRUPTED' };
+        case 'engine_failed':
+          return { type: 'ENGINE_FAILED' };
+        default:
+          return state.cancel_reason
+            ? { type: 'CANCELLED', cancelReason: state.cancel_reason }
+            : { type: 'CANCELLED' };
       }
-      return null;
     default:
       return null;
   }
@@ -346,7 +359,7 @@ export function stateValueToRunStatus(value: NodeRunValue): RunStatus {
     }
   }
   // Nested: object {parent: child}. Only `cancelled` has substates in
-  // the current chart; both substates collapse to `cancelled` for the
+  // the current chart; every one collapses to `cancelled` for the
   // CSS layer.
   const key = Object.keys(value)[0];
   if (key === 'cancelled') return 'cancelled';
@@ -448,18 +461,21 @@ export const pollNodeStatus = fromCallback<{ type: string }, PollInput>(
             // Single-source invariant: the actor is authoritative;
             // `data.runStatus` is a denormalized view of it, written
             // FROM the actor, never bypassing it.
-            // First time we see a non-pending status, send HEARTBEAT
-            // with the first run_id so the child flips from queued to
-            // running. Subsequent ticks just update tally.
+            // First time we see a non-pending status, send HEARTBEAT so
+            // the child flips from queued to running. Subsequent ticks just
+            // update tally. The heartbeat names the run whose log the
+            // Output tab streams: the answer's newest started run, which
+            // is never a row that reused another run (it ran nothing and
+            // has no log), else the first of the run ids.
             // Cache-hit short-circuit.
-            // Skip HEARTBEAT entirely so the child never enters
-            // `running` and the streaming actor is never spawned.
-            // Treat the cache-hit row as already-handled for the
-            // heartbeat bookkeeping below.
-            if (s.cache_hit) {
-              heartbeatSent.add(nodeId);
-            }
+            // A row with the cache-hit mark sends no HEARTBEAT, so the
+            // child never enters `running` and the streaming actor is
+            // never spawned for it. The node is not counted as having had
+            // its heartbeat: the mark can arrive before the node's other
+            // samples have rows, and a later answer without the mark
+            // sends the heartbeat then.
             const firstNonPending =
+              !s.cache_hit &&
               !heartbeatSent.has(nodeId) &&
               (s.status === 'running' ||
                 s.status === 'completed' ||
@@ -471,7 +487,7 @@ export const pollNodeStatus = fromCallback<{ type: string }, PollInput>(
               sendBack({
                 type: 'NODE_HEARTBEAT',
                 nodeId,
-                runId: runIds[0],
+                runId: s.newest_started_run_id ?? runIds[0],
                 tally: s.tally,
               } as never);
             }
@@ -485,6 +501,10 @@ export const pollNodeStatus = fromCallback<{ type: string }, PollInput>(
 
             const evt = runStatusToNodeState(s);
             if (!evt) continue;
+            // A cancelled node keeps its newest run that started, when the
+            // answer names one, so the Inspector can show that run's output.
+            const startedRunId =
+              s.status === 'cancelled' ? (s.newest_started_run_id ?? undefined) : undefined;
             // Wrap node-event in a NODE_* event the parent dispatches.
             const eventForParent =
               evt.type === 'RUN_OK'
@@ -511,6 +531,14 @@ export const pollNodeStatus = fromCallback<{ type: string }, PollInput>(
                       }
                     : evt.type === 'USER_STOP'
                       ? { type: 'NODE_USER_STOP', nodeId }
+                      : evt.type === 'NOT_RUN'
+                        ? { type: 'NODE_NOT_RUN', nodeId }
+                      : evt.type === 'INTERRUPTED'
+                        ? { type: 'NODE_INTERRUPTED', nodeId }
+                      : evt.type === 'ENGINE_FAILED'
+                        ? { type: 'NODE_ENGINE_FAILED', nodeId }
+                      : evt.type === 'CANCELLED'
+                        ? { type: 'NODE_CANCELLED', nodeId, cancelReason: evt.cancelReason }
                       : evt.type === 'TALLY'
                         ? { type: 'NODE_TALLY', nodeId, tally: evt.tally }
                         : evt.type === 'HEARTBEAT'
@@ -538,6 +566,8 @@ export const pollNodeStatus = fromCallback<{ type: string }, PollInput>(
                 setTimeout(() => {
                   if (!stopped) sendBack(evtToSend as never);
                 }, 150);
+              } else if (startedRunId !== undefined) {
+                sendBack({ ...eventForParent, runId: startedRunId } as never);
               } else {
                 sendBack(eventForParent as never);
               }

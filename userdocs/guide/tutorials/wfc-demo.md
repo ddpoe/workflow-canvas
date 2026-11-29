@@ -1,4 +1,4 @@
-<!-- generated from pm_mvp::docs/consumer/tutorials/wfc-demo @ 792f2a830955; do not edit -->
+<!-- generated from pm_mvp::docs/consumer/tutorials/wfc-demo @ f124450aad48; do not edit -->
 
 # A Tour of the Demo
 
@@ -38,7 +38,7 @@ flowchart LR
 | **filter_cells** | keeps the cells with `quality` at or above `min_quality` (0.5) |
 | **label** | adds a `label` column: `above` or `below`, depending on whether `intensity` reaches `threshold` (150) |
 | **summarize** | reports the cell count and mean intensity for each label |
-| **plot** | draws the sample's intensity distribution: a smooth density curve over a faint histogram, shaded blue below the threshold and green above it |
+| **plot** | draws the sample's intensity distribution: a smooth density curve over a faint histogram, shaded blue below the threshold and green above it, for intensity |
 
 By hand, that is five scripts run three times each, in the right order, with the same settings every time, and a note somewhere of which settings made which figure. In this demo wfc does it: the five scripts are the steps of one pipeline, the three samples go in at one end, and every one of the 15 runs is recorded with the code, the settings and the software that produced it. Follow this demo to see how wfc answers this question, and how it would answer yours.
 
@@ -146,6 +146,8 @@ Now run the analysis from the top of this page: the five steps, on all three sam
 
    While the pipeline runs, each node's status line changes: queued, then running, then completed. The steps run in order, because each one needs the output of the step before it. The first run takes a minute or two; the video shows the wait sped up. [Check and Run a Pipeline](../how-to/check-and-run.md) covers checking a pipeline before you run it and following it while it runs.
 
+   Click a node while it runs and open the Inspector's **Output** tab: the step's script prints what it read, what it dropped and what it wrote.
+
 3. **Run it again**
 
    Press **Run** again without changing anything. No step runs: each node reads **completed** with a **cached** pill.
@@ -175,12 +177,12 @@ Now run the analysis from the top of this page: the five steps, on all three sam
 
 ## The Registry: Look at the Scripts
 
-The **Registry** tab lists everything registered in the project, on four sub-tabs: **Modules**, **Methods**, **Envs** and **Samples**. For the demo that is three modules, five methods, one environment and three samples. On **Methods**, click a method to see its inputs, outputs and parameters beside its script.
+The **Registry** tab lists everything registered in the project, on four sub-tabs: **Modules**, **Methods**, **Envs** and **Samples**. For the demo that is three modules, five methods, one environment and three samples. On **Methods**, click a method to see its inputs, outputs and parameters beside its script, and click a parameter to see its description.
 
 :::{figure} ../_images/registry-methods.png
-:alt: The Registry's Methods sub-tab with the demo's preprocess method open: its inputs, outputs and parameters on the left and its script on the right
+:alt: The Registry's Methods sub-tab with the demo's preprocess method open: its input and output on the left, its two parameters, drop_na and value_column, opened to show each one's type, default, description and whether it is required, and its script on the right
 
-The Registry's **Methods** sub-tab, with the demo's `preprocess` method open.
+The Registry's **Methods** sub-tab, with the demo's `preprocess` method open and its two parameters opened: each shows its type, its default and its description.
 :::
 
 Each demo script has comments that match its code to its inputs, parameters and outputs, so you can use one as a starting point for your own methods; see [Write a Method in Python](authoring-a-method-script.md).
@@ -200,12 +202,12 @@ A pipeline can only use what is registered here. To register your own:
 The **History** tab lists the project's runs. It opens on the **Descendants** view: one tree per sample, with a card for each run that executed, each step under the step that fed it. After the demo's first run that is five cards per sample.
 
 :::{figure} ../_images/history-descendants.png
-:alt: History's Descendants view after the demo's first run: under the sample ctrl_01, a tree of five run cards from preprocess down to plot and summarize
+:alt: History's Descendants view after the demo's first run, with labels: the heading ctrl_01 is marked as the sample, the preprocess card under it as a run, the filter_cells card under it as a run that used the output of the run above it (the arrow to its left joins them), and the treat_01 heading below as the next sample's tree
 
-The Descendants view after the demo's first run: a tree of runs for each sample.
+The Descendants view after the demo's first run. Each sample heads a tree; each card is one run, one step on that sample, under the run whose output it used.
 :::
 
-Steps that were reused from the cache are left out of this view; the **Lineages** view shows them. [Browse Past Runs in History](../how-to/browse-history.md) covers the three views and the filters.
+Steps that were reused from the cache are left out of this view; the **Lineages** view shows them. [Browse Past Runs in History](../how-to/browse-history.md) covers what is on a run card, the three views and the filters.
 
 The runs hold the answer to the question this page started with: do we see more cells above the cutoff in either treated sample than in the control?
 
@@ -312,12 +314,12 @@ With the default parameters, almost every control cell is labelled `below` and m
    Click `area`, press Enter to lock the row, and press **Run**. In History, click the newest `plot` card under `treat_02` and open the figure's preview on its **Artifacts** tab.
 
    :::{figure} ../_images/demo-plot-area-panel.png
-   :alt: The detail panel of treat_02's newest plot run on the Artifacts tab, with the figure's preview open: one wide peak of cell area around 250, with the blue and green bars overlapping
+   :alt: The detail panel of treat_02's newest plot run on the Artifacts tab, with the figure's preview open: one wide peak of cell area around 250, with the blue and green bars stacked
 
    The same sample, `treat_02`, drawn by `area` instead of `intensity`.
    :::
 
-   Compare it with the `treat_02` figure in the History section above. By intensity, the cells labelled `above` sit to the right of the cells labelled `below`. By area they form one peak, where the green bars (`above`) and the blue bars (`below`) overlap: the two groups differ in intensity but not in area. The legend counts 59 and 243 cells because `threshold` is still 200. The dashed line and the shading under the curve are placed for `intensity`; for another column, read the bars.
+   Compare it with the `treat_02` figure in the History section above. By intensity, the cells labelled `above` sit to the right of the cells labelled `below`. By area they form one peak, where the `below` bars (blue) and the `above` bars (green) stack on each other: the two groups differ in intensity but not in area. The legend counts 59 and 243 cells because `threshold` is still 200. `label` splits the cells by intensity, so with another column the figure draws no dashed line and no shading: the bars show which side each cell is on.
 
 3. **See what ran again**
 

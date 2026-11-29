@@ -38,6 +38,8 @@ from tests.fixtures.fakes import (
     stub_readiness_probes,
 )
 
+pytestmark = pytest.mark.usefixtures("quiet_update_check")
+
 BASE = "ghcr.io/lab/tools-project"
 IMAGE_ID = "sha256:" + "c" * 64
 SOURCE_LABEL = "org.opencontainers.image.source"

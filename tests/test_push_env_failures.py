@@ -10,6 +10,7 @@ stubbed at ``wfc.environments.docker``.
 
 from __future__ import annotations
 
+import pytest
 from axiom_annotations import Step, workflow
 
 from tests.fixtures.fakes import stub_docker_image_content, stub_docker_tag, stub_readiness_probes
@@ -55,6 +56,7 @@ def _failing_push(docker, fails_on: str):
     return push
 
 
+@pytest.mark.usefixtures("quiet_update_check")
 @workflow(purpose="A first push-env --all whose second push fails stops there: "
                   "the third image is never pushed, the first is recorded and "
                   "committed with the base, the failure names docker login "
@@ -85,6 +87,7 @@ def test_a_failed_push_stops_the_run_and_keeps_the_earlier_pushes(
     assert "permission_denied" in err and "`docker login ghcr.io`" in err
 
 
+@pytest.mark.usefixtures("quiet_update_check")
 def test_a_first_run_whose_pushes_all_fail_writes_no_base(
         tmp_project, monkeypatch, capsys, tmp_path_factory):
     """The base is written only once a push succeeded."""
@@ -99,6 +102,7 @@ def test_a_first_run_whose_pushes_all_fail_writes_no_base(
     assert _git(tmp_project, "rev-parse", "HEAD") == head
 
 
+@pytest.mark.usefixtures("quiet_update_check")
 def test_a_tag_docker_does_not_answer_names_docker_not_a_login(
         tmp_project, monkeypatch, capsys, tmp_path_factory):
     """The remedy is to check Docker, not `docker login`."""
@@ -113,6 +117,7 @@ def test_a_tag_docker_does_not_answer_names_docker_not_a_login(
     assert "docker login" not in err
 
 
+@pytest.mark.usefixtures("quiet_update_check")
 def test_a_base_that_cannot_be_written_is_reported_not_raised(
         tmp_project, monkeypatch, capsys, tmp_path_factory):
     """The config holds the registry as an inline table the text edit cannot
@@ -130,6 +135,7 @@ def test_a_base_that_cannot_be_written_is_reported_not_raised(
     assert "Traceback" not in err
 
 
+@pytest.mark.usefixtures("quiet_update_check")
 @workflow(purpose="A switch whose commit git refuses leaves the new base and "
                   "the push records written, and the failure names every file "
                   "to commit, the config with the records")
@@ -178,6 +184,7 @@ def test_a_never_pushed_demo_image_names_wfc_demo_to_recreate_it(tmp_path):
     assert "register-env" not in line
 
 
+@pytest.mark.usefixtures("quiet_update_check")
 def test_a_pushed_image_with_no_base_names_how_to_set_it(
         tmp_project, monkeypatch, tmp_path_factory):
     """Recorded as pushed but no [registry] url: the refusal names the fix."""

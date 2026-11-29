@@ -19,6 +19,7 @@ from __future__ import annotations
 from .dvc import (
     DVC_DIR_NAME,
     UPDATE_CHECK_FILENAME,
+    UPDATE_NOTICE_FILENAME,
     default_archive_url,
     dvc_cache_dir,
     dvc_cache_entry,
@@ -27,6 +28,7 @@ from .dvc import (
     dvc_dir,
     remote_path_from_url,
     update_check_path,
+    update_notice_path,
 )
 from .mounts import (
     CONTAINER_WORKDIR,
@@ -68,6 +70,8 @@ from .tree import (
     DRAFT_RUN_FILENAME,
     DRAFT_SESSION_DIR_NAME,
     DRAFTS_DIR_NAME,
+    ENGINE_START_LOCK_FILENAME,
+    ENGINE_STARTS_FILENAME,
     ENV_MANIFEST_FILENAME,
     GITATTRIBUTES_FILENAME,
     LOG_DIR_IGNORE_CONTENT,
@@ -121,6 +125,8 @@ from .tree import (
     draft_run_path,
     draft_session_dir,
     drafts_dir,
+    engine_start_lock_path,
+    engine_starts_path,
     env_build_dir,
     env_capture_dir,
     env_capture_relpath,
@@ -191,6 +197,7 @@ __all__ = [
     "RUN_SENTINEL_FILENAME", "RUN_ID_SIDECAR_FILENAME", "PIPELINE_DOC_FILENAME",
     "PIPELINE_EDITABLE_DOC_FILENAME", "PIPELINE_RECORD_FILENAME",
     "PIPELINE_RECORD_LOCK_FILENAME", "PIPELINE_CLOSE_OUT_LOCK_FILENAME",
+    "ENGINE_START_LOCK_FILENAME", "ENGINE_STARTS_FILENAME",
     # tree derivations
     "state_dir", "marker_path", "marker_relpath", "db_path", "db_relpath",
     "database_url", "artifact_store", "artifact_store_relpath",
@@ -209,6 +216,7 @@ __all__ = [
     "pipeline_run_dir", "pipeline_doc_path", "pipeline_editable_doc_path",
     "pipeline_outcomes_dir", "pipeline_run_logs_dir", "pipeline_record_path",
     "pipeline_record_lock_path", "pipeline_close_out_lock_path",
+    "engine_start_lock_path", "engine_starts_path",
     "samples_dir",
     "sample_dir", "restored_sample_path", "sample_ready_sentinel",
     "sample_ready_sentinel_relpath",
@@ -236,6 +244,7 @@ __all__ = [
     "DVC_DIR_NAME", "dvc_dir", "dvc_config_path", "dvc_cache_dir",
     "dvc_cache_files_dir", "dvc_cache_entry", "remote_path_from_url",
     "default_archive_url", "UPDATE_CHECK_FILENAME", "update_check_path",
+    "UPDATE_NOTICE_FILENAME", "update_notice_path",
     # mounts
     "WORK_MOUNT", "DVC_CACHE_MOUNT", "CONTAINER_WORKDIR", "Mount",
     "mount_table", "bind_spec", "translate_host_path",

@@ -27,6 +27,8 @@
     statusColor,
     formatRelativeTime,
     formatDuration,
+    cancelReasonText,
+    isKnownCancelReason,
   } from './historyUtils.js';
   import { moduleColor } from '../shared/moduleColor.svelte.js';
   import HelpMark from '../shared/HelpMark.svelte';
@@ -59,6 +61,17 @@
   /** The body: a 10% tint of the module colour, whatever the status. */
   function bgColor(run: WfcRun): string {
     return `color-mix(in srgb, ${moduleColor(run.module)} 10%, var(--bg-panel))`;
+  }
+
+  /**
+   * A cancelled card's meta line: why the run was cancelled, in the words
+   * History's rows and the Inspector use, after "cancelled". The sentence for
+   * a reason the canvas does not know, or for none recorded, already says
+   * "Cancelled" and stands alone.
+   */
+  function cancelledLine(run: WfcRun): string {
+    const why = cancelReasonText(run).text;
+    return isKnownCancelReason(run.cancelReason) ? `cancelled — ${why}` : why;
   }
 
   function handleCardClick(run: WfcRun) {
@@ -264,7 +277,7 @@
         {/if}
         <div class="card-line2">
           {#if run.status === 'cancelled'}
-            cancelled {'—'} upstream failed
+            {cancelledLine(run)}
           {:else if run.status === 'failed'}
             <!-- The card says it failed, not why; the link opens the log. -->
             {formatRelativeTime(run.timestamp)} {'·'} <button type="button" class="failed-link"

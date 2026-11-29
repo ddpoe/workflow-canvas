@@ -6,11 +6,14 @@
  * the pure compile functions.
  */
 import { get, writable, type Writable } from 'svelte/store';
-import { nodes, edges, pipelineName, clearRunState, resetNodeCounter, modules, pipelineVariables, newCanvasGeneration } from './stores.js';
+import { nodes, edges, pipelineName, clearRunState, resetNodeCounter, modules, pipelineVariables, newCanvasGeneration, showFlash } from './stores.js';
 import { dispatchRun, paramEditorAggregator } from '../machines/root.js';
 import { methodNode, inputSelectorNode, runReferenceNode } from './nodeData.js';
 import { layoutByDepth } from './layout.js';
-import type { PipelineJSON, CanvasNodeData, MethodDef } from '../shared/types.js';
+import {
+  linkEndName, linkTargetInput, leftOutNotice, type LeftOutLink as LeftOutLinkWords,
+} from '../graph/linkInput.js';
+import type { PipelineJSON, PipelineLink, CanvasNodeData, MethodDef } from '../shared/types.js';
 import type { Node, Edge } from '@xyflow/svelte';
 import type { BoundVariablesMap } from './compile.js';
 
@@ -158,12 +161,26 @@ function findMethodDef(moduleName: string, methodName: string): MethodDef | unde
     ?? mod?.drafts?.find(m => m.name === methodName);
 }
 
+/** A link a load left off the canvas, with the link as the document wrote it. */
+export type LeftOutLink = LeftOutLinkWords & { link: PipelineLink };
+
+/** What a load did beyond replacing the canvas. */
+export interface LoadedPipeline {
+  /** The links left off the canvas, in document order; empty for most loads. */
+  leftOut: LeftOutLink[];
+}
+
+/** How long the left-out notice stays: it is a few lines, and click dismisses it. */
+const LEFT_OUT_NOTICE_MS = 12000;
+
 /**
  * Replace the canvas with `pipeline`'s nodes and edges and clear the run
- * state. The returned promise settles once the pipeline machine has been
- * reset, so a caller may send it the next event (Watch in canvas).
+ * state. A link the link rule refuses is left off the canvas and named in an
+ * error flash. The returned promise settles once the pipeline machine has
+ * been reset, so a caller may send it the next event (Watch in canvas); it
+ * resolves to what the load left out.
  */
-export function loadPipeline(pipeline: PipelineJSON): Promise<void> {
+export function loadPipeline(pipeline: PipelineJSON): Promise<LoadedPipeline> {
   newCanvasGeneration();
   if (pipeline.name) pipelineName.set(pipeline.name);
   let maxId = 0;
@@ -181,6 +198,9 @@ export function loadPipeline(pipeline: PipelineJSON): Promise<void> {
   // A document that places no node (a synthesized lineage) is laid out by
   // depth; a placed node keeps the position the document gives it.
   const laidOut = layoutByDepth(pipeline.nodes, pipeline.links);
+  // Each method node the canvas holds a contract for: its method's name and
+  // declared inputs, which the link rule below reads.
+  const contractOf = new Map<string, { method: string; inputs: string[] }>();
   const newNodes: Node<CanvasNodeData>[] = pipeline.nodes.map(pn => {
     const numId = parseInt(pn.id.replace('node_', ''));
     if (!isNaN(numId) && numId > maxId) maxId = numId;
@@ -212,14 +232,15 @@ export function loadPipeline(pipeline: PipelineJSON): Promise<void> {
       // Method node — look up real slot definitions from the modules store,
       // falling back to one generic input and output when the method is not
       // in the registry. A pinned node draws its pinned version's contract.
-      const methodDef = findMethodDef(pn.module ?? '', pn.method) ?? {
+      const found = findMethodDef(pn.module ?? '', pn.method);
+      const methodDef = found ?? {
         name: pn.method,
         module: pn.module ?? '',
         inputs: [{ name: 'data', type: 'csv' }],
         outputs: [{ name: 'output', type: 'csv' }],
         params: [],
       };
-      return methodNode(pn.id, position, methodDef, {
+      const node = methodNode(pn.id, position, methodDef, {
         label: pn.method || pn.id,
         paramValues: pn.params ?? {},
         datasource: pipeline.samples?.[0],
@@ -229,20 +250,73 @@ export function loadPipeline(pipeline: PipelineJSON): Promise<void> {
         version: pn.version,
         folder: pn.folder,
       });
+      // The inputs the node was built with are its contract's: those of the
+      // version it runs. A method that was not found has no contract here.
+      if (found) {
+        contractOf.set(pn.id, {
+          method: pn.module ? `${pn.module}.${pn.method}` : pn.method,
+          inputs: node.data.inputs.map(s => s.name),
+        });
+      }
+      return node;
     }
   });
-  const newEdges: Edge[] = pipeline.links.map((ln, i) => ({
-    id: `e_${i}`,
-    type: 'deletable',
-    source: ln.source,
-    target: ln.target,
-    sourceHandle: ln.sourceHandle ?? null,
-    targetHandle: ln.targetHandle ?? null,
-  }));
+  // An edge carries the name of the input it feeds, so it is drawn there,
+  // the Inspector and the one-link-per-input rule see it there, and a save
+  // writes it. A link the rule refuses (it names no input into a method with
+  // several inputs or none, or it names an end twice and differently) gets
+  // no edge: nothing is drawn at an input nobody chose. A link into a system
+  // node, or into a method the canvas holds no contract for, is outside the
+  // rule and keeps the input the document names, if any.
+  const labelOf = new Map(newNodes.map(n => [n.id, n.data.label || n.id]));
+  const newEdges: Edge[] = [];
+  const leftOut: LeftOutLink[] = [];
+  pipeline.links.forEach((ln, i) => {
+    const leave = (rest: Pick<LeftOutLink, 'why' | 'method' | 'inputs' | 'names'>) => leftOut.push({
+      link: ln,
+      source: labelOf.get(ln.source) ?? ln.source,
+      target: labelOf.get(ln.target) ?? ln.target,
+      ...rest,
+    });
+    const output = linkEndName(ln, 'output');
+    if (output.twice) {
+      leave({ why: 'output-named-twice', names: output.twice });
+      return;
+    }
+    const named = linkEndName(ln, 'input');
+    if (named.twice) {
+      leave({ why: 'input-named-twice', names: named.twice });
+      return;
+    }
+    let targetHandle = named.name;
+    const contract = contractOf.get(ln.target);
+    if (contract) {
+      const answer = linkTargetInput(ln, contract.inputs);
+      if (answer.refused) {
+        leave({ why: answer.refused, method: contract.method, inputs: contract.inputs });
+        return;
+      }
+      targetHandle = answer.input;
+    }
+    newEdges.push({
+      id: `e_${i}`,
+      type: 'deletable',
+      source: ln.source,
+      target: ln.target,
+      sourceHandle: output.name,
+      targetHandle,
+    });
+  });
   resetNodeCounter(maxId);
   nodes.set(newNodes);
   edges.set(newEdges);
-  return clearRunState();
+  // The notice is raised once the load has settled, so it is the message
+  // that stays: a caller's own "Loaded …" flash, shown as this function
+  // returns, does not replace it.
+  return clearRunState().then(() => {
+    if (leftOut.length > 0) showFlash(leftOutNotice(leftOut), 'error', LEFT_OUT_NOTICE_MS);
+    return { leftOut };
+  });
 }
 
 // ---------- Load-in-Canvas gates (Actions 1, 2, 3) ----------

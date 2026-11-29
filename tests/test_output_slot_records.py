@@ -310,7 +310,7 @@ def test_input_record_and_lineage_carry_the_source_slot(git_project, monkeypatch
     ]
 
     口 = Step(step_num=4, name="Lineage wires the edge from 'model'",
-             purpose="The synthesized classifier-to-plotter edge's sourceHandle is "
+             purpose="The synthesized classifier-to-plotter edge's source_slot is "
                      "the slot the plotter consumed")
     document = synthesize_lineage_pipeline(records, str(plotter_id))
     node_for = {n["method"]: n["id"] for n in document["nodes"]
@@ -318,7 +318,7 @@ def test_input_record_and_lineage_carry_the_source_slot(git_project, monkeypatch
     edge = next(link for link in document["links"]
                 if link["source"] == node_for["classifier"]
                 and link["target"] == node_for["plotter"])
-    assert edge["sourceHandle"] == "model"
+    assert edge["source_slot"] == "model"
 
 
 # =============================================================================

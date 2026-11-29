@@ -285,6 +285,7 @@ def test_validate_explicit_list_accepts_linux_and_unrecognized_urls():
 # Tier 3: CLI dry-run writes Dockerfile without invoking docker
 # ---------------------------------------------------------------------------
 
+@pytest.mark.usefixtures("quiet_update_check")
 @workflow(
     purpose="On a host with no Docker, wfc register-env --dry-run writes "
             ".wfc/build/<name>/Dockerfile, prints the absolute path, exits 0, "
@@ -360,6 +361,7 @@ def test_dry_run_writes_dockerfile_no_docker_invoked(
     # with docker_runner mocked.
 
 
+@pytest.mark.usefixtures("quiet_update_check")
 @workflow(
     purpose="register-env Docker-down pre-gate reframes ONLY the daemon-down "
             "shape: with the daemon UP, a genuine docker build/run failure "

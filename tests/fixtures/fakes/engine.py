@@ -129,12 +129,55 @@ def stub_method_process(project, step, record: TargetRun, monkeypatch,
         yield
 
 
+def _is_git(cmd) -> bool:
+    """Whether *cmd* (a Popen argv or program) runs git."""
+    argv = cmd if isinstance(cmd, (list, tuple)) else [cmd]
+    return bool(argv) and Path(str(argv[0])).name.lower() in ("git", "git.exe")
+
+
+class _EnginePopen:
+    """A ``subprocess.Popen`` patch whose mock git never reaches.
+
+    ``run_pipeline`` asks the git readiness check before the launch, and that
+    check shells out to git; a stand-in for the engine process is not a
+    stand-in for git, so a git command goes to the real ``Popen`` and is
+    neither faked nor counted. Used as ``unittest.mock.patch`` is: entered
+    with ``with`` (``as popen`` gives the mock whose ``call_args`` carries the
+    engine launch), its ``kwargs`` holding what the mock was built with.
+
+    Args:
+        **kwargs: The mock's ``return_value`` or ``side_effect``.
+    """
+
+    def __init__(self, **kwargs):
+        self.kwargs = kwargs
+        self._mock = MagicMock(**kwargs)
+        self._patch = None
+
+    def __enter__(self):
+        real_popen = _sp.Popen
+        mock = self._mock
+
+        def popen(cmd, *args, **kwargs):
+            if _is_git(cmd):
+                return real_popen(cmd, *args, **kwargs)
+            return mock(cmd, *args, **kwargs)
+
+        self._patch = patch("subprocess.Popen", new=popen)
+        self._patch.start()
+        return mock
+
+    def __exit__(self, *exc_info):
+        self._patch.stop()
+        return False
+
+
 @fake(
     boundary="subprocess.Popen (the Snakemake spawn in run_pipeline) and "
              "wfc.orchestration.engine.generate_snakefile",
-    preserves="run_pipeline's own load, freeze, launch preparation and exit "
-              "handling around the spawn; the process reports the given exit "
-              "status",
+    preserves="run_pipeline's own load, git check, freeze, launch preparation "
+              "and exit handling around the spawn (a git command reaches the "
+              "real Popen); the process reports the given exit status",
     not_proven="Snakefile content or the engine's exit handling",
     backed_by="pm_mvp::tests.integration.test_containerized_pipeline_runs::"
               "test_two_node_container_pipeline_propagates_input_paths",
@@ -161,7 +204,7 @@ def mocked_snakemake(returncode: int):
     fake_proc.returncode = returncode
     return (
         patch("wfc.orchestration.engine.generate_snakefile", return_value="# fake"),
-        patch("subprocess.Popen", return_value=fake_proc),
+        _EnginePopen(return_value=fake_proc),
     )
 
 
@@ -170,7 +213,9 @@ def mocked_snakemake(returncode: int):
              "generation, the load, the freeze and launch preparation run "
              "for real",
     preserves="the argv and kwargs the launch passes (readable off the "
-              "patch's call_args), the exit status, and -- with "
+              "patch's call_args), the exit status, every git command (it "
+              "reaches the real Popen, uncounted, so the git check before the "
+              "launch reads the real repository), and -- with "
               "only_snakemake -- every non-snakemake command, which reaches "
               "the real Popen so a readiness probe can still shell out",
     not_proven="that the engine runs, or what it would have written",
@@ -211,7 +256,346 @@ def fake_engine_process(*, returncode: int = 0, launch=None,
             launch(argv, **kwargs)
         return proc
 
-    return patch("subprocess.Popen", side_effect=spawn)
+    if only_snakemake:
+        return patch("subprocess.Popen", side_effect=spawn)
+    # Everything but git is the fake's: the git readiness check run_pipeline
+    # asks before the launch reads the real repository.
+    return _EnginePopen(side_effect=spawn)
+
+
+class LockingEngine:
+    """What a :func:`fake_locking_engine` saw.
+
+    Attributes:
+        launches: The argv of each engine start.
+        start_lock_held: For each engine start, whether the project's
+            engine-start lock file existed at that moment.
+        locks_met: For each engine start, the names in the project's lock
+            folder at that moment, before the engine took its own lock.
+        engine_pid: The pid the started engine process reports.
+    """
+
+    def __init__(self, engine_pid: int):
+        self.launches: list[list[str]] = []
+        self.start_lock_held: list[bool] = []
+        self.locks_met: list[list[str]] = []
+        self.engine_pid = engine_pid
+
+
+def _ended_pid() -> int:
+    """The pid of a process that ran and has ended."""
+    done = _sp.Popen([sys.executable, "-c", "pass"])
+    done.wait()
+    return done.pid
+
+
+def _engine_lock_folder(root: Path | str) -> Path:
+    """The folder the engine keeps its lock files in."""
+    return Path(root) / ".snakemake" / "locks"
+
+
+@fake(
+    boundary="<project>/.snakemake/locks -- the lock files a running engine "
+             "holds in its working directory and a killed one leaves",
+    preserves="the files as the engine was seen to write them on Windows and "
+              "on Linux, and as Snakemake 9.19.0 numbers them "
+              "(snakemake/persistence/file.py, _write_locks): one file for "
+              "what the plan reads, `<n>.input.lock`, and one for what it "
+              "writes, `<m>.output.lock`, each kind numbered on its own with "
+              "the first number no file of that kind there carries, and no "
+              "file of a kind whose list is empty; one path per line, "
+              "relative to the project root with forward slashes, in the "
+              "platform's line ends; for a pipeline of wfc's, the sentinel "
+              "path of each of its targets (Layout's run_sentinel_relpath, "
+              "which carries the pipeline's id) and each sample's restore "
+              "marker, which carries none; for any other workflow, the paths "
+              "the test gives",
+    not_proven="that the engine writes these files, or these paths into them",
+    backed_by="pm_mvp::tests.integration.test_run_after_cancel::"
+              "test_a_run_after_a_cancelled_pipeline_starts_and_completes",
+)
+def leave_engine_lock(root: Path | str, pipeline_id: str | None = None, *,
+                      paths: list[str] | None = None,
+                      reads: list[str] | None = None,
+                      nodes: tuple[str, ...] = ("a", "b"),
+                      samples: tuple[str, ...] = ("S1", "S2"),
+                      restores: bool = True) -> list[Path]:
+    """Write the lock files an engine holds, as a killed one leaves them.
+
+    Args:
+        root: The project root, the engine's working directory.
+        pipeline_id: The wfc pipeline the engine runs; its lock files list
+            the pipeline's sentinel paths and the samples' restore markers.
+        paths: Instead of a pipeline, the paths the lock files list: a
+            workflow that is not wfc's.
+        reads: With ``paths``, what that workflow's plan reads when it is not
+            the same as what it writes; an empty list for a plan that reads
+            nothing, whose engine then writes no input file.
+        nodes: The pipeline's nodes.
+        samples: The pipeline's samples.
+        restores: Whether the plan restores the samples; the output file
+            then lists the restore markers too (the input file always does).
+
+    Returns:
+        The files written: the input file, then the output file.
+    """
+    from wfc import layout
+
+    if paths is not None:
+        writes = list(paths)
+        reads = writes if reads is None else list(reads)
+    else:
+        sentinels = [layout.run_sentinel_relpath(pipeline_id, n, s, "default")
+                     for n in nodes for s in samples]
+        markers = [layout.sample_ready_sentinel_relpath(s) for s in samples]
+        reads = sentinels + markers
+        writes = sentinels + (markers if restores else [])
+    folder = _engine_lock_folder(root)
+    folder.mkdir(parents=True, exist_ok=True)
+    written = []
+    for kind, lines in (("input", reads), ("output", writes)):
+        if not lines:
+            continue
+        number = 0
+        while (folder / f"{number}.{kind}.lock").exists():
+            number += 1
+        path = folder / f"{number}.{kind}.lock"
+        # Text mode, as the engine writes: the platform's line ends.
+        path.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+        written.append(path)
+    return written
+
+
+@fake(
+    boundary="subprocess.Popen -- the engine process; Snakefile writing, the "
+             "load, the freeze, launch preparation and everything wfc "
+             "decides about the engine's lock run for real",
+    preserves="the argv of every engine start, whether the project's "
+              "engine-start lock file existed at each, and the names in the "
+              "project's lock folder at each; with a pipeline to lock for, "
+              "the engine takes its lock files at its start "
+              "(leave_engine_lock) and gives them back when it is waited "
+              "on, unless it is killed; every non-snakemake command reaches "
+              "the real Popen; the engine process reports the pid of a "
+              "process that has ended unless the test names a live one",
+    not_proven="that the engine takes a lock, refuses one it meets, or "
+               "leaves its own when it is killed",
+    backed_by="pm_mvp::tests.integration.test_run_after_cancel::"
+              "test_a_run_after_a_cancelled_pipeline_starts_and_completes",
+)
+@contextmanager
+def fake_locking_engine(*, returncode: int = 0, launch=None, on_wait=None,
+                        locks_for: str | None = None, killed: bool = False,
+                        engine_pid: int | None = None):
+    """Patch ``subprocess.Popen`` with an engine that can hold its lock.
+
+    Args:
+        returncode: What the engine's ``wait()`` returns.
+        launch: Optional ``launch(argv, **popen_kwargs)`` hook run at each
+            engine start, after the engine took its lock.
+        on_wait: Optional no-argument hook run when the engine is waited
+            on, while it still holds its lock.
+        locks_for: The pipeline the engine runs; it then takes its lock
+            files at its start. None for an engine that takes no lock.
+        killed: Whether the engine is killed, so its lock files stay; an
+            engine that ends by itself gives them back.
+        engine_pid: The pid the engine process reports; by default the pid
+            of a process that has already ended, so the engine reads as gone
+            once it is on record.
+
+    Yields:
+        The :class:`LockingEngine` record.
+    """
+    from wfc import layout
+
+    seen = LockingEngine(engine_pid if engine_pid is not None else _ended_pid())
+    real_popen = _sp.Popen
+
+    def spawn(cmd, *args, **kwargs):
+        argv = list(cmd) if isinstance(cmd, (list, tuple)) else [cmd]
+        if not (argv[0] == "snakemake" or argv[1:3] == ["-m", "snakemake"]):
+            return real_popen(cmd, *args, **kwargs)
+        root = Path(kwargs["cwd"])
+        folder = _engine_lock_folder(root)
+        seen.start_lock_held.append(layout.engine_start_lock_path(root).exists())
+        seen.locks_met.append(
+            sorted(p.name for p in folder.iterdir()) if folder.is_dir() else [])
+        seen.launches.append(argv)
+        held = leave_engine_lock(root, locks_for) if locks_for is not None else []
+        if launch is not None:
+            launch(argv, **kwargs)
+
+        def wait(*_args, **_kwargs):
+            if on_wait is not None:
+                on_wait()
+            if not killed:
+                for path in held:
+                    path.unlink(missing_ok=True)
+                if held:
+                    try:
+                        folder.rmdir()
+                    except OSError:
+                        pass
+            return returncode
+
+        engine = MagicMock()
+        engine.wait.side_effect = wait
+        engine.returncode = returncode
+        engine.pid = seen.engine_pid
+        return engine
+
+    with patch("subprocess.Popen", side_effect=spawn):
+        yield seen
+
+
+class TableProcess:
+    """One process of a :func:`fake_process_table`.
+
+    Args:
+        pid: The process id.
+        argv: Its command line.
+        cwd: Its working directory, or None for one that cannot be read
+            (``cwd()`` raises ``psutil.AccessDenied``).
+        cmdline_denied: Whether its command line cannot be read
+            (``cmdline()`` raises ``psutil.AccessDenied``); its name, the
+            program of *argv*, still can.
+    """
+
+    def __init__(self, pid: int, argv: list[str], cwd: str | None, *,
+                 cmdline_denied: bool = False):
+        self.pid = pid
+        self._argv = list(argv)
+        self._cwd = cwd
+        self._cmdline_denied = cmdline_denied
+
+    def cmdline(self) -> list[str]:
+        import psutil
+
+        if self._cmdline_denied:
+            raise psutil.AccessDenied(self.pid)
+        return list(self._argv)
+
+    def name(self) -> str:
+        return Path(self._argv[0]).name if self._argv else ""
+
+    def cwd(self) -> str:
+        import psutil
+
+        if self._cwd is None:
+            raise psutil.AccessDenied(self.pid)
+        return self._cwd
+
+
+@fake(
+    boundary="wfc.execution.recovery._process_table -- the machine's process "
+             "table, as the engine-lock release reads it",
+    preserves="everything the release decides from it: which command lines "
+              "are the engine's, which names could be an engine's when the "
+              "command line cannot be read, the working-directory "
+              "comparison, and an unreadable working directory counting as "
+              "running",
+    not_proven="what psutil reports for a real Snakemake process on each "
+               "platform",
+    backed_by="pm_mvp::tests.integration.test_run_after_cancel::"
+              "test_a_run_after_a_cancelled_pipeline_starts_and_completes",
+)
+def fake_process_table(monkeypatch, processes=()) -> None:
+    """Replace the process table the engine-lock release reads.
+
+    Args:
+        monkeypatch: An active ``pytest.MonkeyPatch``.
+        processes: The :class:`TableProcess` entries; none by default, so a
+            Snakemake running elsewhere on the machine is never seen.
+    """
+    from wfc.execution import recovery
+
+    table = list(processes)
+    monkeypatch.setattr(recovery, "_process_table", lambda: list(table))
+
+
+@fake(
+    boundary="wfc.execution.engine_ledger.where_this_runs -- the mark of "
+             "where this process runs (the machine's own id and name, the "
+             "operating system, the process table's id, the boot time), as "
+             "an engine start records it and a release compares it",
+    preserves="everything read from the mark: the ledger entry written with "
+              "it, the reading of an entry's mark against this process's "
+              "(from here, from an earlier boot of this machine, from "
+              "elsewhere), and the machine name a left-alone line carries",
+    not_proven="that two real places (two machines, a Linux subsystem and "
+               "its Windows host, a container) report marks that differ, and "
+               "that a machine reports the same id after a restart",
+    backed_by="undrivable: one test process runs in one place; the marks of "
+              "this machine's Windows, its Linux subsystem and a container "
+              "were read by hand and differ",
+)
+def fake_runs_where(monkeypatch, *, machine: str = "this-machine",
+                    system: str = "ThisOS", booted: float = 1_000_000.0,
+                    machine_id: str | None = "this-machine-id",
+                    pid_namespace: str | None = None) -> None:
+    """Replace the mark of where this process runs.
+
+    Call it again with other values to stand somewhere else: an entry
+    written before the second call then reads as written elsewhere, or at
+    an earlier boot of this machine.
+
+    Args:
+        monkeypatch: An active ``pytest.MonkeyPatch``.
+        machine: The machine's name.
+        system: The operating system's name.
+        booted: The boot time, seconds since the epoch.
+        machine_id: The machine's own id; None for a machine that has none
+            wfc can read.
+        pid_namespace: The id of the process table the process lives in;
+            None where the system has one table.
+    """
+    from wfc.execution import engine_ledger
+
+    mark = engine_ledger.RunsWhere(machine=machine, system=system, booted=booted,
+                                   machine_id=machine_id,
+                                   pid_namespace=pid_namespace)
+    monkeypatch.setattr(engine_ledger, "where_this_runs", lambda: mark)
+
+
+@fake(
+    boundary="wfc.execution.engine_ledger.process_identity -- the creation "
+             "time an engine start puts on record, as the system reported it "
+             "at that moment",
+    preserves="the pid on record and everything read from the entry "
+              "afterwards: the release's comparison of the recorded creation "
+              "time, and of the time between boot and creation, with what "
+              "the process table reports now; a process whose creation time "
+              "cannot be read is recorded with none, as in production",
+    not_proven="that a system moves the creation times it reports when its "
+               "clock is corrected, or by how much",
+    backed_by="undrivable: a test cannot correct the machine's clock; a "
+              "Linux subsystem's boot time was read by hand 35 s apart with "
+              "no restart between the readings",
+)
+def shift_recorded_creation(monkeypatch, seconds: float) -> None:
+    """Record engine creation times *seconds* later than the system reports.
+
+    Together with a :func:`fake_runs_where` whose boot time is moved by the
+    same amount, an entry then reads as one written before the system's
+    clock was corrected: its boot time and its creation time both differ
+    from what is read now, the time between them does not.
+
+    Args:
+        monkeypatch: An active ``pytest.MonkeyPatch``; use its ``context()``
+            to record one entry this way.
+        seconds: What is added to each creation time put on record.
+    """
+    from wfc.execution import engine_ledger
+
+    real = engine_ledger.process_identity
+
+    def shifted(pid: int):
+        identity = real(pid)
+        if identity.created is None:
+            return identity
+        return type(identity)(pid=identity.pid, created=identity.created + seconds)
+
+    monkeypatch.setattr(engine_ledger, "process_identity", shifted)
 
 
 @fake(

@@ -547,22 +547,21 @@ def register_env(
     Past ``--dry-run``'s return (which opens no log) the registration is
     reported by :func:`wfc.environments.progress.registration_log`: each
     phase (the capture and each host call it makes, the staging, the build,
-    off linux-64 the solve build and its copy-out, the resolve, the record,
+    off linux-64 the solve build before it, the resolve, the record,
     the push, the commit) prints a start and an end line with its time on
     stderr, a heartbeat names a long phase off a terminal, and the lines,
     the commands wfc ran and the build's full output go to
     ``.wfc/logs/register-env/<name>-<UTC time>.log``. The log's path is
     printed at the end and added to every error. Ctrl-C during the capture
-    (whose command gets the same Ctrl-C), during the build (which
-    :func:`wfc.environments.docker.build` ends) or during the solve build's
-    copy-out (whose container :func:`wfc.environments.docker.copy_out`
-    removes) ends the verb with one plain line naming the log, exit 130,
-    nothing recorded and no captures written. Ctrl-C anywhere else ends as
-    any interrupt does.
+    (whose command gets the same Ctrl-C) or during a build (the solve build
+    or the image build, which :func:`wfc.environments.docker.build` ends)
+    ends the verb with one plain line naming the log, exit 130, nothing
+    recorded and no captures written. Ctrl-C anywhere else ends as any
+    interrupt does.
 
     Returns:
         0 on success (the image reference is printed); 1 on any refusal;
-        130 when Ctrl-C stopped the capture, the build or the copy-out.
+        130 when Ctrl-C stopped the capture or a build.
     """
     try:
         project_dir = get_project_root()
@@ -628,7 +627,7 @@ def register_env(
 
     # ---- From here on, phase lines and the log (--dry-run opens none) ----
     from . import progress
-    from .docker import BuildInterruptedError, CopyOutInterruptedError
+    from .docker import BuildInterruptedError
 
     with progress.registration_log(project_dir, name) as reporter:
 
@@ -703,14 +702,11 @@ def register_env(
         except _Refused as exc:
             return refuse(f"ERROR: {exc}")
         except BuildInterruptedError:
-            # Ctrl-C during the build: docker.build has ended the build
-            # before raising, and nothing is recorded or captured, since the
-            # record step comes after the build.
+            # Ctrl-C during a build (the solve build or the image build):
+            # docker.build has ended the build before raising, and nothing
+            # is recorded or captured, since the record step comes after
+            # the builds.
             return stopped("the image build")
-        except CopyOutInterruptedError:
-            # Ctrl-C during the solve build's copy-out: copy_out has removed
-            # its container before raising; the record step comes later.
-            return stopped("the copy-out")
 
         print(record.container)
         if dependants:
@@ -857,14 +853,42 @@ def _check_register_args(
             "--interpreter is the documented name)."
         )
 
-    if dry_run and inferred_backend is not None:
-        raise _Refused(
-            "--dry-run does not support live-env capture "
-            "(positional typed specs). Use "
-            "--from <path> --backend pixi|conda|uv --dry-run."
-        )
+    if dry_run and inferred_backend is not None and spec is not None:
+        raise _Refused(_live_dry_run_advice(spec, inferred_backend))
 
     return resolved_backend, inferred_backend is not None, interpreter_path or python_path
+
+
+def _live_dry_run_advice(spec: str, backend: str) -> str:
+    """Say why ``--dry-run`` cannot render an installed env, and what to do.
+
+    The advice is one the user can follow on their own host: a pixi env has
+    a ``pixi.lock`` on every host; a conda env on linux-64 can write its
+    explicit list; a conda env on Windows or macOS has no Linux package list
+    until the registration's solve.
+
+    Args:
+        spec: The positional typed spec (``conda:<env>``, ``pixi:...``).
+        backend: The backend the spec names.
+
+    Returns:
+        The refusal text.
+    """
+    from .host import IMAGE_CONDA_PLATFORM, host_conda_platform
+
+    if backend != "conda":
+        return (f"--dry-run cannot read an installed {backend} env. Name its "
+                f"pixi.lock instead: --from <path to pixi.lock> --backend "
+                f"{backend} --dry-run.")
+    if host_conda_platform() != IMAGE_CONDA_PLATFORM:
+        return ("--dry-run cannot show an installed conda env's recipe on "
+                "this host: it is known only after the Linux solve. Register "
+                "it without --dry-run and follow the phases; the log keeps "
+                "every step.")
+    env = spec.split(":", 1)[1]
+    return (f"--dry-run cannot read an installed conda env. Save its explicit "
+            f"list (conda list --explicit --md5 --name {env} > {env}.txt), "
+            f"then pass --from {env}.txt --backend conda --dry-run.")
 
 
 def _stage_source(
@@ -1066,11 +1090,16 @@ def _stage_live_env_source(live_spec: str, project_dir: Path) -> dict:
     the image. Its payload is instead the solve payload of
     :func:`wfc.environments.introspect.solve_capture_source`: each requested
     package pinned to its installed version, the ``pypi``-channel pip set,
-    and the host's own capture for the captures folder's ``host/``.
+    and the host's own capture for the captures folder's ``host/``. A cloned
+    env on that path is refused
+    (:func:`wfc.environments.introspect.clone_refusal`) once its requested
+    packages are read, before the other conda calls and any build; where the
+    env's own list is staged, a clone is captured as any env is.
 
     Raises:
         ValueError: If the env spec is unknown, the env cannot be
-            resolved, or the captured-content read fails.
+            resolved, the captured-content read fails, or the env is a
+            clone that would have to be solved for linux-64.
         FileNotFoundError: If a required source file (pixi.lock,
             pixi.toml) is missing from the resolved env's project dir.
     """
@@ -1087,6 +1116,7 @@ def _stage_live_env_source(live_spec: str, project_dir: Path) -> dict:
     )
     from .introspect import (
         PIP_MISSING_SENTINEL,
+        clone_refusal,
         conda_env_export_from_history,
         conda_list_explicit,
         conda_list_json,
@@ -1128,9 +1158,22 @@ def _stage_live_env_source(live_spec: str, project_dir: Path) -> dict:
         # The env's own packages cannot install into the linux-64 image:
         # solve for linux-64 from what the user asked for, pinned to the
         # versions installed here, and keep the host's capture for host/.
+        from_history = conda_env_export_from_history(env_prefix)
+        # A clone's history asks for another platform's exact builds, which
+        # no linux-64 solve can satisfy: refuse it here, before any build.
+        foreign = sorted(explicit_list_foreign_platforms(explicit_list))
+        cloned = clone_refusal(
+            env_name=env_name,
+            env_path=env_prefix,
+            from_history=from_history,
+            platform=(host_platform if host_platform != IMAGE_CONDA_PLATFORM
+                      or not foreign else foreign[0]),
+        )
+        if cloned is not None:
+            raise ValueError(cloned)
         return solve_capture_source(
             explicit_list=explicit_list,
-            from_history=conda_env_export_from_history(env_prefix),
+            from_history=from_history,
             installed=conda_list_json(env_prefix),
             pip_freeze=pip_freeze,
             host_platform=host_platform,

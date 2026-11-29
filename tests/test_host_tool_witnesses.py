@@ -240,6 +240,7 @@ def _absent_dvc_at_doctor_table(tmp_path, monkeypatch):
         "              -> Re-install dependencies with `poetry install`.")
 
 
+@pytest.mark.usefixtures("quiet_update_check")  # the doctor leg runs the update check
 @pytest.mark.parametrize("drive", [
     pytest.param(_stopped_daemon_at_run_step, id="stopped-daemon",
                  marks=requires_docker_cli),

@@ -14,6 +14,7 @@ import os
 from contextlib import contextmanager
 from pathlib import Path
 
+import pytest
 import yaml
 from axiom_annotations import Step, workflow
 
@@ -90,6 +91,7 @@ def _refusals(stderr: str) -> list[str]:
     return [line.removeprefix("ERROR: ") for line in lines if line.startswith("ERROR: ")]
 
 
+@pytest.mark.usefixtures("quiet_update_check")
 @workflow(purpose="Case 1: a draft's method.yaml edited with no Update is read "
                   "again by a canvas run, wfc run-pipeline and wfc try, each of "
                   "which runs with the new contract and stores it on the "

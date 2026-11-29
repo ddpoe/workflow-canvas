@@ -6,11 +6,17 @@ cases. This module covers the rules they leave: a running row outranks a
 failed node; pending outputs with nothing in flight or failed read
 ``pending``; an ended thread with an error and a node still pending reads
 failed, or cancelled after a user cancel; a cancelled node names the failed
-run behind it and that run's node; and two nodes of one method each project
-from their own rows.
+run behind it and that run's node; a node with cancelled rows of several
+reasons reports one by a fixed order; and two nodes of one method each
+project from their own rows.
 """
 
 from __future__ import annotations
+
+from itertools import permutations
+
+import pytest
+from axiom_annotations import workflow
 
 from wfc.canvas.run_state import (
     OutputRecord,
@@ -19,6 +25,13 @@ from wfc.canvas.run_state import (
     project_node_states,
     settle_unstarted_nodes,
     tally_nodes,
+)
+from wfc.persistence import (
+    CANCEL_REASON_ENGINE_FAILED,
+    CANCEL_REASON_INTERRUPTED,
+    CANCEL_REASON_NOT_RUN,
+    CANCEL_REASON_UPSTREAM_FAILED,
+    CANCEL_REASON_USER,
 )
 
 
@@ -46,6 +59,44 @@ def test_a_running_row_outranks_failures_and_pending_outputs_read_pending():
         "pending", 1, 0,
     )
     assert derive_overall_status(node_states, thread_alive=True, error=None) == "running"
+
+
+@pytest.mark.parametrize("statuses, shown, cached_mark, reason", [
+    (["completed", "completed"], "completed", True, None),
+    (["completed", "cancelled"], "cancelled", False, CANCEL_REASON_USER),
+    (["cancelled", "cancelled"], "cancelled", False, CANCEL_REASON_USER),
+    (["completed", "failed"], "mixed", False, None),
+    (["cancelled", "failed"], "failed", False, None),
+    (["completed", "cancelled", "failed"], "mixed", False, None),
+    (["completed", "cancelled", "running"], "running", False, None),
+], ids=lambda v: "+".join(v) if isinstance(v, list) else None)
+def test_what_a_node_shows_for_each_mix_of_its_samples(statuses, shown,
+                                                       cached_mark, reason):
+    """A cancelled sample outranks completed ones; a failed or a running one
+    outranks it; the cancel reason goes with a node that reads cancelled and
+    the cache-hit mark with one that reads completed. The first sample's
+    completed row is a cache hit in every mix that has one."""
+    runs = [_run(i, "n", status, sample=f"s{i}",
+                 cache_source_run_id=7 if status == "completed" else None,
+                 cancel_reason=CANCEL_REASON_USER if status == "cancelled" else None)
+            for i, status in enumerate(statuses, start=1)]
+    step_map = {"n": "method"}
+
+    before = derive_overall_status(
+        settle_unstarted_nodes(step_map, {"n": {"status": "x", "tally": {
+            s: statuses.count(s) for s in set(statuses)},
+            "cancel_reason_tally": {CANCEL_REASON_USER: statuses.count("cancelled")}
+            if "cancelled" in statuses else {}}}, thread_alive=False, error=None),
+        thread_alive=False, error=None)
+    state = project_node_states(step_map, tally_nodes(runs, []))["n"]
+
+    assert state["status"] == shown
+    assert bool(state.get("cache_hit")) is cached_mark
+    assert ("original_run_id" in state) is cached_mark
+    assert state.get("cancel_reason") == reason
+    # The pipeline's word comes from the rows, whatever word the node shows.
+    assert derive_overall_status({"n": state}, thread_alive=False,
+                                 error=None) == before
 
 
 def test_a_dead_thread_with_an_error_fails_a_pipeline_with_a_node_still_pending():
@@ -147,6 +198,39 @@ def test_a_node_s_engine_side_cancels_reach_the_pipeline_rule():
     assert overall(stopped) == "cancelled"
     assert overall(engine_failed) == "failed"
     assert overall(partly_done) == "completed_with_failures"
+
+
+@workflow(purpose="A node whose rows were cancelled for different reasons "
+                  "reports one reason, the first present of upstream failure, "
+                  "the user's stop, engine failed, interrupted, not run, "
+                  "whatever order the rows were written in; a reason outside "
+                  "those five is reported only when no known one is present")
+def test_a_node_reports_one_cancel_reason_by_the_fixed_order():
+    order = [CANCEL_REASON_UPSTREAM_FAILED, CANCEL_REASON_USER,
+             CANCEL_REASON_ENGINE_FAILED, CANCEL_REASON_INTERRUPTED,
+             CANCEL_REASON_NOT_RUN]
+    step_map = {"n_tail": "tail"}
+
+    def reported(reasons):
+        runs = [_run(len(reasons) - i, "n_tail", "cancelled", cancel_reason=reason)
+                for i, reason in enumerate(reasons)]
+        state = project_node_states(step_map, tally_nodes(runs, []))["n_tail"]
+        return state.get("cancel_reason")
+
+    # All five, written in every order, answer the first of the order.
+    assert {reported(rows) for rows in permutations(order)} == {order[0]}
+    # Each reason wins over every later one, whichever row is newer, and
+    # however many rows the later one has.
+    for rank, winner in enumerate(order):
+        for loser in order[rank + 1:]:
+            assert reported([winner, loser]) == winner
+            assert reported([loser, loser, winner]) == winner
+    # A reason outside the five loses to the last of them, and stands alone
+    # when it is all the node's rows carry; a row with no reason adds none.
+    assert reported(["paused", CANCEL_REASON_NOT_RUN]) == CANCEL_REASON_NOT_RUN
+    assert reported([CANCEL_REASON_NOT_RUN, "paused"]) == CANCEL_REASON_NOT_RUN
+    assert reported(["paused", None]) == "paused"
+    assert reported([None]) is None
 
 
 def test_two_nodes_of_one_method_each_project_from_their_own_rows():

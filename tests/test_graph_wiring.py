@@ -5,16 +5,25 @@ source slot, referenced run id) that the claim and materialize phases
 consume — answered once, pure, from the document alone.
 """
 
+import pytest
 from axiom_annotations import workflow
 
-from wfc.graph import InboundLink, document_node, inbound_wiring
+from wfc.graph import (
+    InboundLink,
+    UncheckedLinkError,
+    checked_inbound_wiring,
+    document_node,
+    inbound_wiring,
+)
 
 
 @workflow(
     purpose="From a literal document with no run and no database, the accessor "
             "returns the per-slot wiring claim and materialize consume: a "
             "two-parent fan-in with source slots, a reference-only root (run id "
-            "reported, an empty run id reported not decided), a selector root, "
+            "reported, an empty run id reported not decided), a selector root "
+            "whose link names no input (read as the only declared input, as "
+            "no input otherwise, and refused by the run path's form), "
             "and the same wiring in a document that writes its ids as numbers"
 )
 def test_inbound_wiring_answers_the_document_topology():
@@ -60,8 +69,9 @@ def test_inbound_wiring_answers_the_document_topology():
         ("run_reference", "extra", ""),
     ]
 
-    # Selector root: an input_selector source reports its kind; a link naming
-    # no target slot defaults to 'data'.
+    # Selector root: an input_selector source reports its kind. A link naming
+    # no target slot feeds the node's input when exactly one is declared, and
+    # no input otherwise: read with none declared, or with several.
     selected = {
         "nodes": [
             {"id": "sel", "type": "input_selector"},
@@ -70,7 +80,19 @@ def test_inbound_wiring_answers_the_document_topology():
         "links": [{"source": "sel", "target": "c"}],
     }
     (wire,) = inbound_wiring(selected, "c")
-    assert (wire.source_kind, wire.target_slot, wire.source_id) == ("input_selector", "data", "sel")
+    assert (wire.source_kind, wire.target_slot, wire.source_id) == ("input_selector", None, "sel")
+    (wire,) = inbound_wiring(selected, "c", ["table"])
+    assert wire.target_slot == "table"
+    (wire,) = inbound_wiring(selected, "c", ["data", "table"])
+    assert wire.target_slot is None
+
+    # The run path's form of the same question refuses the link it cannot
+    # read, naming it, and answers a link that names its input.
+    with pytest.raises(UncheckedLinkError, match="Node 'c': the link from 'sel' "
+                                                 "does not name the input it feeds"):
+        checked_inbound_wiring(selected, "c")
+    assert [w.target_slot for w in checked_inbound_wiring(fan_in, "c")] == [
+        "sources", "sources"]
 
     # A document that writes its ids as numbers: each node's identity is its
     # id read as a string, so the consumer is named '2' and its source comes

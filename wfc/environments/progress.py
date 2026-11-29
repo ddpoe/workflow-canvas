@@ -5,7 +5,7 @@ a large build), so it says what it is doing. :func:`registration_log` opens a
 :class:`Reporter` for one registration; while it is open:
 
 - each phase (the capture and each of its host calls, the staging, the
-  build, the solve build and its copy-out off linux-64, the resolve, the
+  build, the solve build before it off linux-64, the resolve, the
   record, the push, the commit) prints a start line and an end line with
   its time on stderr, on a terminal and off one;
 - off a terminal, a heartbeat line names the running phase whenever

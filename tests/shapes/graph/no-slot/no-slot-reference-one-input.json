@@ -1,0 +1,188 @@
+{
+  "id": "no-slot-reference-one-input",
+  "case": "no-slot-link",
+  "note": "qc declares one input, table: a run reference's link naming no slot feeds table.",
+  "document": {
+    "name": "no-slot-reference-one-input",
+    "nodes": [
+      {
+        "id": "r1",
+        "type": "run_reference",
+        "method": "",
+        "module": "",
+        "params": {},
+        "run_id": "7"
+      },
+      {
+        "id": "q1",
+        "type": "method",
+        "method": "qc",
+        "module": "mod",
+        "params": {}
+      }
+    ],
+    "links": [
+      {
+        "source": "r1",
+        "target": "q1",
+        "sourceHandle": "out"
+      }
+    ],
+    "samples": [
+      "s1"
+    ]
+  },
+  "contract_map": {
+    "mod.filter": {
+      "output_slots": {
+        "out": {
+          "type": "csv"
+        }
+      },
+      "input_slots": {
+        "data": {
+          "required": true
+        }
+      },
+      "script_path": "methods/filter/filter.py",
+      "env": "container:base"
+    },
+    "mod.plot": {
+      "output_slots": {
+        "out": {
+          "type": "csv"
+        }
+      },
+      "input_slots": {
+        "data": {
+          "required": true
+        }
+      },
+      "script_path": "methods/plot/plot.py",
+      "env": "container:base"
+    },
+    "mod.qc": {
+      "output_slots": {
+        "out": {
+          "type": "csv"
+        }
+      },
+      "input_slots": {
+        "table": {
+          "required": true
+        }
+      },
+      "script_path": "methods/qc/qc.py",
+      "env": "container:base"
+    },
+    "mod.merge": {
+      "output_slots": {
+        "out": {
+          "type": "csv"
+        }
+      },
+      "input_slots": {
+        "sources": {
+          "required": true
+        }
+      },
+      "script_path": "methods/merge/merge.py",
+      "env": "container:base"
+    },
+    "mod.join": {
+      "output_slots": {
+        "out": {
+          "type": "csv"
+        }
+      },
+      "input_slots": {
+        "data": {
+          "required": true
+        },
+        "other": {
+          "required": true
+        }
+      },
+      "script_path": "methods/join/join.py",
+      "env": "container:base"
+    },
+    "mod.annotate": {
+      "output_slots": {
+        "out": {
+          "type": "csv"
+        }
+      },
+      "input_slots": {
+        "reference": {
+          "required": false
+        },
+        "data": {
+          "required": true
+        }
+      },
+      "script_path": "methods/annotate/annotate.py",
+      "env": "container:base"
+    },
+    "mod.align": {
+      "output_slots": {
+        "out": {
+          "type": "csv"
+        }
+      },
+      "input_slots": {
+        "reads": {
+          "required": true
+        },
+        "index": {
+          "required": false
+        }
+      },
+      "script_path": "methods/align/align.py",
+      "env": "container:base"
+    },
+    "mod.quantify": {
+      "output_slots": {
+        "out": {
+          "type": "csv"
+        }
+      },
+      "input_slots": {
+        "raw": {
+          "required": true
+        },
+        "mask": {
+          "required": true
+        },
+        "model": {
+          "required": true
+        }
+      },
+      "script_path": "methods/quantify/quantify.py",
+      "env": "container:base"
+    }
+  },
+  "reference_outputs": {
+    "r1": {
+      "output_paths": {
+        "out": "/runs/7/out.csv"
+      },
+      "sample": "s1"
+    }
+  },
+  "expect": {
+    "links": [
+      {
+        "source": "r1",
+        "target": "q1",
+        "input": "table"
+      }
+    ],
+    "errors": []
+  },
+  "package": {
+    "answers": true
+  },
+  "client": {
+    "answers": true
+  }
+}

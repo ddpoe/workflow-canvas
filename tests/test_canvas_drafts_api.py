@@ -229,16 +229,20 @@ def test_a_changed_method_yaml_runs_without_update(tmp_project, monkeypatch):
     assert pointer.snapshot["method.yaml"][1] == path.stat().st_mtime_ns
 
     口 = Step(step_num=4, name="A document the contract read now no longer matches",
-             purpose="The input the link feeds is renamed: a 409 draft_refused "
-                     "whose refusal names node mid and the input nothing feeds")
+             purpose="The input the link names is renamed: a 409 draft_refused "
+                     "whose refusals name node mid, the input the link names "
+                     "that is no longer declared, and the input nothing feeds")
+    assert [link["target_slot"] for link in document["links"]] == ["data"]
     contract["inputs"] = {"renamed": contract["inputs"].pop("data")}
     _touch(path, yaml.safe_dump(contract, sort_keys=False))
     resp = client.post("/api/workflow/run", json=document)
     assert resp.status_code == 409, resp.text
     refusals = resp.json()["detail"]["refusals"]
     assert {(r["nodeId"], r["kind"]) for r in refusals} == {("mid", "draft_mismatch")}
-    assert any(r["message"].startswith("Node 'mid'") and "'renamed'" in r["message"]
-               for r in refusals), refusals
+    messages = [r["message"] for r in refusals]
+    assert all(m.startswith("Node 'mid'") for m in messages), messages
+    assert any("'data'" in m and "does not declare" in m for m in messages), messages
+    assert any("'renamed'" in m for m in messages), messages
 
 
 @workflow(purpose="Case 5, the canvas half: Remove draft and Delete outputs answer a "
@@ -405,6 +409,55 @@ def test_a_draft_run_reads_through_history_status_and_export(tmp_project, monkey
     assert cleared["count"] == 2 and "outputs deleted" in cleared["text"]
     assert [(d["draft"], d["reason"]) for d in cleared["drafts"]] == [
         (f"{mid.module}.{mid.method_name}", "outputs_deleted")]
+
+
+def test_the_run_panel_lists_a_stored_link_naming_no_input_under_an_empty_slot_name(
+        tmp_project, monkeypatch):
+    """A draft step whose stored document's sample link names no input.
+
+    The panel answers, and lists the sample feeding the step with an empty
+    slot name: the reader holds no contract, so it shows the link as stored.
+
+    Declared fixture deviation: the pipeline's stored document is rewritten
+    after the run to drop the link's ``target_slot``. Every door writes the
+    name today, so only a document stored by an earlier wfc has this shape.
+    """
+    import json
+
+    from tests.fixtures.fakes.docker import (
+        stub_docker_image_content,
+        stub_docker_image_inspect,
+    )
+    from tests.fixtures.fakes.server_state import bind_provider
+    from tests.harness import Scenario, node, selector, wire
+    from tests.harness.drivers import run_scenario
+    from tests.harness.project import STUB_DIGEST
+    from tests.harness.scenario import SELECTOR_ID
+    from wfc.canvas.wfc_provider import WfcProvider
+    from wfc.execution.draft import spell_draft_ref
+
+    scenario = Scenario(
+        nodes=[selector(), node("mid", inputs=[wire(SELECTOR_ID)])],
+        samples=["s1"], pipeline_id="draft-alone", name="draft_alone",
+        drafts=("mid",))
+    mid = scenario.node_by_id("mid")
+    stub_docker_image_inspect(monkeypatch, f"sha256:{STUB_DIGEST}")
+    stub_docker_image_content(monkeypatch)
+    run_scenario(scenario, root=tmp_project, monkeypatch=monkeypatch)
+    stored = layout.pipeline_doc_path(tmp_project, "draft-alone")
+    document = json.loads(stored.read_text(encoding="utf-8"))
+    (link,) = [lnk for lnk in document["links"] if lnk["target"] == "mid"]
+    assert link.pop("target_slot") == "data"
+    stored.write_text(json.dumps(document), encoding="utf-8")
+
+    client = canvas_client(tmp_project, monkeypatch)
+    bind_provider(monkeypatch, WfcProvider(str(tmp_project)))
+    ref = spell_draft_ref(mid.module, mid.method_name, "mid", "s1")
+    panel = client.get("/api/wfc/draft-step", params={"ref": ref})
+
+    assert panel.status_code == 200, panel.text
+    assert [(i["slot"], i["source"], i["sample"]) for i in panel.json()["inputs"]] == [
+        ("", "sample", "s1")]
 
 
 def test_a_two_draft_cleared_reason_is_read_per_draft():

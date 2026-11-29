@@ -1,8 +1,9 @@
 """Structural validation: the sparse canvas document against a contract map.
 
 The core of the canvas's validate endpoint, as a function of two values:
-the document the canvas exports (``sourceHandle`` / ``targetHandle`` on its
-links) and Registration's contract map keyed ``module.method``. The
+the document the canvas exports (its links' ends named by slot through
+``links_named_by_slot``) and Registration's contract map keyed
+``module.method``. The
 endpoint fetches the map and calls this; tests and in-process callers call
 it directly. It answers ``{valid, errors, warnings}`` and never raises on
 a shape question.
@@ -22,6 +23,7 @@ from ..contracts import (
     version_entry,
     version_refusal,
 )
+from .link_names import link_name_errors, links_named_by_slot
 from .variables import param_sets_refusal
 
 
@@ -29,19 +31,97 @@ def _node_type(node: dict) -> str:
     return node.get("type") or "method"
 
 
-def input_file_counts(nodes: list[dict], links: list[dict], *, slot_key: str,
-                      default_slot: str) -> dict[tuple[str, str], int]:
+def _named_target_slot(link: Mapping[str, Any]) -> str | None:
+    """The input slot a link names, or None when it names none.
+
+    Args:
+        link: One link of a pipeline document, its ends named by slot.
+
+    Returns:
+        The link's ``target_slot``, or None when it carries none.
+    """
+    named = link.get("target_slot")
+    return str(named) if named else None
+
+
+def _only_declared_input(declared_inputs: Iterable[str] | None) -> str | None:
+    """A method's declared input when it declares exactly one, else None.
+
+    Every declared input counts, required or not.
+
+    Args:
+        declared_inputs: The method's declared input names, or None when no
+            contract is at hand.
+
+    Returns:
+        The one name, or None for no inputs, several, or no contract.
+    """
+    names = [str(name) for name in declared_inputs or ()]
+    return names[0] if len(names) == 1 else None
+
+
+def link_target_slot(link: Mapping[str, Any],
+                     declared_inputs: Iterable[str] | None = None) -> str | None:
+    """The input slot a link feeds: the one reading every reader of a link asks.
+
+    A link names its fed slot as ``target_slot``. A link naming none feeds
+    the target method's input when the method declares exactly one
+    (``_only_declared_input``). Any other link naming none feeds no input:
+    the answer is None, and ``nameless_link_errors`` refuses it.
+
+    Args:
+        link: One link of a pipeline document, its ends named by slot
+            (``links_named_by_slot``).
+        declared_inputs: The target method's declared input names. A reader
+            that holds no contract passes none.
+
+    Returns:
+        The fed slot's name, or None for a link that names no slot into a
+        method that does not declare exactly one input, or read with no
+        contract.
+    """
+    return _named_target_slot(link) or _only_declared_input(declared_inputs)
+
+
+def link_inputs(nodes: list[dict], links: list[dict],
+                contract_map: Mapping[str, Any] | None) -> list[str | None]:
+    """The input each link of a document feeds, by its target's contract.
+
+    ``link_target_slot`` asked once per link, with the declared inputs of
+    the version the link's target node runs (``declared_input_slots``): a
+    draft node is read against its draft's contract, a pinned node against
+    its pinned version's.
+
+    Args:
+        nodes: The document's nodes, system nodes included.
+        links: The document's links, their ends named by slot.
+        contract_map: Registration's contract map keyed ``module.method``;
+            ``None`` or ``{}`` reads every link with no declared inputs.
+
+    Returns:
+        One input name per link, in the links' order; None for a link that
+        feeds no input (``link_target_slot``).
+    """
+    declared = declared_input_slots(nodes, contract_map or {})
+    return [link_target_slot(lnk, declared.get(str(lnk.get("target"))))
+            for lnk in links]
+
+
+def input_file_counts(nodes: list[dict], links: list[dict],
+                      contract_map: Mapping[str, Any] | None = None,
+                      ) -> dict[tuple[str, str], int]:
     """How many files reach each fed input slot, by the document's links.
 
     A link carries one file, except a link out of a fan-in selector
     (``fan_mode="in"``), which bundles every sample it selects into the slot.
+    The slot a link feeds is ``link_inputs``' reading; a link that feeds no
+    input is not counted.
 
     Args:
         nodes: The document's nodes, system nodes included.
-        links: The document's links.
-        slot_key: The link key naming the fed slot (``targetHandle`` in the
-            sparse canvas document, ``target_slot`` in the enriched one).
-        default_slot: The slot a link naming none feeds.
+        links: The document's links, their ends named by slot.
+        contract_map: Registration's contract map, for the input a link
+            naming no slot feeds.
 
     Returns:
         ``{(target node id, slot): file count}``.
@@ -52,13 +132,16 @@ def input_file_counts(nodes: list[dict], links: list[dict], *, slot_key: str,
         if _node_type(n) == "input_selector" and (n.get("fan_mode") or "out") == "in"
     }
     counts: dict[tuple[str, str], int] = {}
-    for lnk in links:
-        key = (str(lnk.get("target")), str(lnk.get(slot_key) or default_slot))
+    for lnk, slot in zip(links, link_inputs(nodes, links, contract_map)):
+        if slot is None:
+            continue
+        key = (str(lnk.get("target")), slot)
         counts[key] = counts.get(key, 0) + bundles.get(str(lnk.get("source")), 1)
     return counts
 
 
-def declared_input_slots(nodes: list[dict], contract_map: dict) -> dict[str, dict]:
+def declared_input_slots(nodes: list[dict],
+                         contract_map: Mapping[str, Any]) -> dict[str, dict]:
     """Each method node's declared inputs, from its version's contract.
 
     Args:
@@ -129,8 +212,11 @@ def unwired_input_errors(nodes: list[dict], links: list[dict], contract_map: dic
     Every input a method node's version declares must be wired by a link
     into that node, unless it says ``required: false`` (Contracts'
     ``input_is_optional``: an input with no ``required`` key is required).
-    A link wires the input its ``target_slot`` / ``targetHandle`` names; a
-    link naming none wires ``data``, as the run path reads it. Links from
+    A link wires the input its ``target_slot`` names; a link naming none
+    wires the method's input when it declares exactly one
+    (``link_inputs``). A node with a link that feeds no input is not
+    reported here: ``nameless_link_errors`` refuses that link, and it may
+    be meant for any of the node's inputs. Links from
     selectors, methods and run references all count. A draft node is read
     against its draft's contract. A node whose method the map does not
     hold, whose version it cannot run, or whose contract has no
@@ -140,8 +226,7 @@ def unwired_input_errors(nodes: list[dict], links: list[dict], contract_map: dic
 
     Args:
         nodes: The document's nodes; only method nodes are read.
-        links: The document's links, in either form (the sparse canvas
-            handles or the enriched slot keys).
+        links: The document's links, their ends named by slot.
         contract_map: Registration's contract map keyed ``module.method``.
         fed_outside: Per node id, the inputs fed from outside the document
             (``wfc try``'s parent entries); only the try passes any.
@@ -151,15 +236,18 @@ def unwired_input_errors(nodes: list[dict], links: list[dict], contract_map: dic
         method, the input, the declared inputs and the fix.
     """
     wired: dict[str, set[str]] = {}
-    for lnk in links:
-        slot = lnk.get("target_slot") or lnk.get("targetHandle") or "data"
-        wired.setdefault(str(lnk.get("target")), set()).add(str(slot))
+    nameless: set[str] = set()
+    for lnk, slot in zip(links, link_inputs(nodes, links, contract_map)):
+        if slot is None:
+            nameless.add(str(lnk.get("target")))
+            continue
+        wired.setdefault(str(lnk.get("target")), set()).add(slot)
     outside = fed_outside or {}
 
     errors: list[str] = []
     for node_id, (label, contract) in _node_contracts(nodes, contract_map).items():
         inputs = contract.get("input_slots")
-        if not isinstance(inputs, dict):
+        if not isinstance(inputs, dict) or node_id in nameless:
             continue
         fed = wired.get(node_id, set()) | set(outside.get(node_id) or ())
         for name, spec in inputs.items():
@@ -178,8 +266,8 @@ def link_slot_errors(nodes: list[dict], links: list[dict],
                      contract_map: dict) -> list[str]:
     """The link-slot rule, written once for both moments.
 
-    A link that names a slot -- ``source_slot`` / ``sourceHandle`` on its
-    source end, ``target_slot`` / ``targetHandle`` on its target end -- must
+    A link that names a slot -- ``source_slot`` on its source end,
+    ``target_slot`` on its target end -- must
     name one the node's version declares: an output of the source method,
     an input of the target method. A draft node is read against its draft's
     contract (``versions["draft"]``). A link end naming no slot is not
@@ -191,8 +279,7 @@ def link_slot_errors(nodes: list[dict], links: list[dict],
 
     Args:
         nodes: The document's nodes; only method nodes are read.
-        links: The document's links, in either form (the sparse canvas
-            handles or the enriched slot keys).
+        links: The document's links, their ends named by slot.
         contract_map: Registration's contract map keyed ``module.method``.
 
     Returns:
@@ -202,8 +289,8 @@ def link_slot_errors(nodes: list[dict], links: list[dict],
     errors: list[str] = []
     for lnk in links:
         source, target = str(lnk.get("source")), str(lnk.get("target"))
-        source_slot = lnk.get("source_slot") or lnk.get("sourceHandle")
-        target_slot = lnk.get("target_slot") or lnk.get("targetHandle")
+        source_slot = lnk.get("source_slot")
+        target_slot = _named_target_slot(lnk)
         if source_slot and source in contracts:
             label, contract = contracts[source]
             outputs = contract.get("output_slots")
@@ -224,6 +311,59 @@ def link_slot_errors(nodes: list[dict], links: list[dict],
                     f"inputs: {_slot_list(inputs)}). Link a declared input, "
                     f"or declare '{target_slot}' in the method's method.yaml."
                 )
+    return errors
+
+
+def nameless_link_errors(nodes: list[dict], links: list[dict],
+                         contract_map: dict) -> list[str]:
+    """The nameless-link rule, written once for both moments.
+
+    A link into a method node names the input it feeds (``target_slot``),
+    unless the node's version declares exactly one input, which the link
+    then feeds (``link_target_slot``). A link naming none into a method
+    that declares several inputs is refused, and so is one into a method
+    that declares none (an empty ``input_slots``, or no ``input_slots``
+    key): one message per link. A draft node is read against its draft's
+    contract. A link into a selector or a reference is not read, and a
+    node whose method the map does not hold, or whose version it cannot
+    run, is left to the rules that refuse those. Structural validation and
+    the load's legality stage both call this, so either moment refuses the
+    same link with the same message.
+
+    Args:
+        nodes: The document's nodes; only method nodes are read.
+        links: The document's links, their ends named by slot.
+        contract_map: Registration's contract map keyed ``module.method``.
+
+    Returns:
+        One message per refused link, naming the target node, the source
+        node, the method and its inputs (or that it declares none), and
+        the fix.
+    """
+    contracts = _node_contracts(nodes, contract_map)
+    errors: list[str] = []
+    for lnk in links:
+        source, target = str(lnk.get("source")), str(lnk.get("target"))
+        if target not in contracts:
+            continue
+        label, contract = contracts[target]
+        inputs = contract.get("input_slots")
+        inputs = inputs if isinstance(inputs, dict) else {}
+        if link_target_slot(lnk, inputs) is not None:
+            continue
+        if inputs:
+            errors.append(
+                f"Node '{target}': the link from '{source}' does not name the "
+                f"input it feeds ({label}'s inputs: {', '.join(inputs)}). Name "
+                f"it: set \"target_slot\" on the link in the pipeline file, or "
+                f"connect the link to an input in the canvas."
+            )
+        else:
+            errors.append(
+                f"Node '{target}': the link from '{source}' does not name the "
+                f"input it feeds, and {label} declares no inputs. Remove the "
+                f"link, or declare the input in the method's method.yaml."
+            )
     return errors
 
 
@@ -349,7 +489,9 @@ def fan_in_upstream_errors(
 
 
 @task(purpose="Validate a sparse pipeline document against a contract map: "
-              "unknown methods, links to undeclared slots, a required input "
+              "unknown methods, a link end named twice and differently, "
+              "links to undeclared slots, a link naming no input into a "
+              "method that does not declare exactly one, a required input "
               "nothing is connected to (refused, as the load refuses it), a "
               "param_sets that is not a mapping, one edge per slot (reference "
               "fan-in exempt), fan-in shapes, one per-sample selector per "
@@ -360,12 +502,14 @@ def validate_structure(document: dict, contract_map: dict, *,
     """Validate a pipeline graph's structure against a contract map.
 
     A required input nothing is connected to is an error
-    (``unwired_input_errors``), in the words the load refuses it with.
+    (``unwired_input_errors``), in the words the load refuses it with. The
+    document's link ends are named by slot first (``links_named_by_slot``),
+    so every rule below reads ``source_slot`` and ``target_slot``.
 
     Args:
         document: The sparse canvas document -- ``nodes`` (``id``, ``type``,
             ``method``, ``module``, ``samples``, ``fan_mode``) and ``links``
-            (``source``, ``target``, ``sourceHandle``, ``targetHandle``).
+            (``source``, ``target``, ``source_slot``, ``target_slot``).
         contract_map: ``{"<module>.<method>": {"input_slots": ..., ...}}``
             for every registered method (``wfc.registration.load_contract_map``).
         fed_outside: Per node id, the inputs fed from outside the document
@@ -377,6 +521,7 @@ def validate_structure(document: dict, contract_map: dict, *,
     errors: list[str] = []
     warnings: list[str] = []
 
+    document = links_named_by_slot(document)
     nodes: list[dict] = list(document.get("nodes") or [])
     links: list[dict] = list(document.get("links") or [])
 
@@ -412,9 +557,13 @@ def validate_structure(document: dict, contract_map: dict, *,
                 errors.append(refusal)
                 continue
 
-    # A link naming a slot its node's version does not declare -- the rule
-    # the load refuses it by for `wfc run-pipeline` (one rule, both moments).
+    # A link end named twice and differently, a link naming a slot its
+    # node's version does not declare, then a link naming no input into a
+    # method that does not declare exactly one -- the rules the load refuses
+    # them by for `wfc run-pipeline` (one rule, both moments).
+    errors.extend(link_name_errors(links))
     errors.extend(link_slot_errors(nodes, links, contract_map))
+    errors.extend(nameless_link_errors(nodes, links, contract_map))
 
     # A required input nothing is connected to -- refused here and at the
     # load in the same words, before anything runs.
@@ -435,8 +584,10 @@ def validate_structure(document: dict, contract_map: dict, *,
         str(n.get("id")) for n in nodes if _node_type(n) == "run_reference"
     }
     slot_edges: dict[tuple, list[str]] = {}
-    for lnk in links:
-        slot_key = (str(lnk.get("target")), str(lnk.get("targetHandle") or ""))
+    for lnk, slot in zip(links, link_inputs(nodes, links, contract_map)):
+        if slot is None:
+            continue
+        slot_key = (str(lnk.get("target")), slot)
         slot_edges.setdefault(slot_key, []).append(str(lnk.get("source")))
     edge_refused: set[tuple] = set()
     for (tgt, slot), sources in slot_edges.items():
@@ -444,9 +595,8 @@ def validate_structure(document: dict, contract_map: dict, *,
             continue
         if len(sources) > 1:
             edge_refused.add((tgt, slot))
-            slot_label = slot or "(default)"
             errors.append(
-                f"Input slot '{slot_label}' on node '{tgt}' has "
+                f"Input slot '{slot}' on node '{tgt}' has "
                 f"{len(sources)} incoming edges; only one edge per slot is "
                 f"supported. Sources: {', '.join(sources)}."
             )
@@ -456,8 +606,7 @@ def validate_structure(document: dict, contract_map: dict, *,
     # load refuses it for `wfc run-pipeline` (the one rule, both moments).
     # A slot the one-edge rule already refused is not named twice.
     counts = {
-        key: n for key, n in input_file_counts(
-            nodes, links, slot_key="targetHandle", default_slot="").items()
+        key: n for key, n in input_file_counts(nodes, links, contract_map).items()
         if key not in edge_refused
     }
     errors.extend(single_input_errors(counts, declared_input_slots(nodes, contract_map)))

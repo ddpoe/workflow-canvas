@@ -51,6 +51,7 @@ def _inside(project_dir: Path, monkeypatch) -> None:
     reset_engine()
 
 
+@pytest.mark.usefixtures("quiet_update_check")
 @workflow(purpose="run-pipeline --project-root A, started from inside project B, "
                   "records its pipeline and its rows in A's database and none in "
                   "B's, and the engine's steps are handed project A")

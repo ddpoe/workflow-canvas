@@ -21,6 +21,8 @@ from tests.fixtures.fakes import (
 
 from axiom_annotations import workflow, Step
 
+pytestmark = pytest.mark.usefixtures("quiet_update_check")
+
 
 @workflow(
     purpose="On a host with no Docker, wfc register-env on an existing env "

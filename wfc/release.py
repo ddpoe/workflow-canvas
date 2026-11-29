@@ -22,6 +22,9 @@ Public functions:
   update_offer(v, check, pre)        The cached offer, read without the network.
   update_check_due(v, check, pre)    Whether the next check would send a request.
   check_for_update(v, check, pre)    The once-a-day check, run in the caller's thread.
+  update_status(v, check, pre)       That check, answered as one of four states.
+  update_notice_due(v, check, pre)   The version the terminal's line is due for, or None.
+  record_update_notice(version)      Record that the line was printed today.
   start_update_check(v, check, pre)  The check on a daemon thread, unless one is running.
   poll_update(v, check, pre)         The cached offer at once; the check started when due.
   wait_for_update_check(timeout)     Wait for a running check to end.
@@ -46,6 +49,10 @@ Design notes:
     passes Layout's per-user ``update_check_path``, under ``~/.wfc/``):
     with ``check`` off it sends nothing and neither reads nor writes the
     file.
+  - The terminal's update line keeps the day and version it last named in
+    a file of its own (Layout's ``update_notice_path``), since the check
+    replaces its answer whole. Whether a line is due is read from the two
+    files alone; that answer never sends a request.
 """
 
 from __future__ import annotations
@@ -62,6 +69,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime
 from pathlib import Path
 
 from axiom_annotations import task
@@ -446,19 +454,27 @@ def _http_get(url: str, *, timeout: float, headers: dict[str, str]) -> tuple[int
         return exc.code, b""
 
 
-def _get(url: str, installed: str) -> bytes | None:
-    """GET *url* as ``wfc/<installed>``: the body of a 200, else None, never raising."""
+def _fetch(url: str, installed: str, source: str) -> tuple[bytes | None, str | None]:
+    """GET *url* as ``wfc/<installed>``: ``(body, None)`` for a 200, else ``(None, why)``.
+
+    *source* names who was asked in the reason (``PyPI``). Never raises.
+    """
     try:
         status, body = _http_get(url, timeout=REQUEST_TIMEOUT_S,
                                  headers={"User-Agent": f"wfc/{installed}"})
     except Exception as exc:  # noqa: BLE001 -- offline is not an error
         logger.debug("The update check could not read %s (%s: %s).",
                      url, type(exc).__name__, exc)
-        return None
+        return None, f"{source} could not be reached"
     if status != 200:
         logger.debug("The update check read %s and got HTTP %s.", url, status)
-        return None
-    return body
+        return None, f"{source} answered HTTP {status}"
+    return body, None
+
+
+def _get(url: str, installed: str) -> bytes | None:
+    """GET *url* as ``wfc/<installed>``: the body of a 200, else None, never raising."""
+    return _fetch(url, installed, "the server")[0]
 
 
 @task(purpose="The raw CHANGELOG.md on the main branch of the repository the "
@@ -581,12 +597,12 @@ def _read_cache(path: Path) -> dict | None:
 
 
 def _write_cache(path: Path, data: dict) -> None:
-    """Replace the cached answer at *path*; a failed write is left unwritten, never raised."""
+    """Replace the JSON file at *path*; a failed write is left unwritten, never raised."""
     for attempt in range(_WRITE_ATTEMPTS):
         temp: str | None = None
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            handle, temp = tempfile.mkstemp(prefix=".update-check-", suffix=".json",
+            handle, temp = tempfile.mkstemp(prefix=f".{path.stem}-", suffix=".json",
                                             dir=path.parent)
             with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as stream:
                 json.dump(data, stream)
@@ -728,20 +744,34 @@ def check_for_update(installed: str | None, *, check: bool, prereleases: bool | 
     if not check:
         return None
     moment = time.time() if now is None else now
+    cache, _failure = _run_check(installed, prereleases, path, moment)
+    return _offer_from(cache, installed, prereleases)
+
+
+def _run_check(installed: str | None, prereleases: bool | None, path: Path,
+               moment: float) -> tuple[dict | None, str | None]:
+    """Run the check at *moment*: the answer now cached, and why PyPI's was not read.
+
+    Returns:
+        ``(cache, failure)``: *cache* is the answer the file holds after the
+        check (None with none), *failure* a short reason when PyPI was asked
+        and its answer could not be used, else None. A failed changelog
+        request is no failure: the offer stands without its notes.
+    """
     cache = _read_cache(path)
     need = _needed(cache, installed, prereleases, moment)
     # _needed asks nothing unless the installed version parses.
     if need is None or installed is None:
-        return _offer_from(cache, installed, prereleases)
+        return cache, None
     changed = False
     if need == "pypi":
-        body = _get(PYPI_JSON_URL, installed)
+        body, failure = _fetch(PYPI_JSON_URL, installed, "PyPI")
         try:
             releases = _published_releases(json.loads(body)) if body is not None else None
         except (UnicodeDecodeError, ValueError):
             releases = None
         if releases is None:
-            return _offer_from(cache, installed, prereleases)
+            return cache, failure or "PyPI's answer could not be read"
         cache = {"checked_at": moment, "releases": releases,
                  "changelog": cache["changelog"] if cache else None}
         changed = True
@@ -765,7 +795,125 @@ def check_for_update(installed: str | None, *, check: bool, prereleases: bool | 
             changed = True
     if changed and cache is not None:
         _write_cache(path, cache)
-    return _offer_from(cache, installed, prereleases)
+    return cache, None
+
+
+@task(purpose="Run the update check in the caller's thread and say where the "
+              "installed version stands: a newer one is out, up to date, the "
+              "check is off, or the check could not be made and why")
+def update_status(installed: str | None, *, check: bool, prereleases: bool | None,
+                  path: Path, now: float | None = None) -> dict:
+    """Run the once-a-day check and answer one of four states.
+
+    The check is :func:`check_for_update`'s: PyPI is asked only when the
+    cached answer is missing or a day old, each request takes at most 3 s,
+    and nothing is raised. Unlike it, a request that failed is told apart
+    from an answer with nothing newer. A failed request with a cached answer
+    that makes an offer reports that offer.
+
+    Args:
+        installed: The installed wfc version.
+        check: ``[updates] check``. False sends nothing, neither reads nor
+            writes the cached answer, and answers the ``off`` state.
+        prereleases: ``[updates] prereleases`` (None follows the install).
+        path: The file keeping the check's answer, read and replaced here.
+        now: The time the check runs at; the clock by default.
+
+    Returns:
+        One of ``{"state": "newer", "version", "command"}`` (the offered
+        version and the pip command that installs it), ``{"state":
+        "current"}``, ``{"state": "off"}`` and ``{"state": "unknown",
+        "reason"}`` (a short reason: PyPI could not be reached, answered an
+        error or something unreadable, or the installed version is not
+        known).
+    """
+    if not check:
+        return {"state": "off"}
+    if _as_version(installed) is None:
+        return {"state": "unknown", "reason": "the installed version is not known"}
+    moment = time.time() if now is None else now
+    cache, failure = _run_check(installed, prereleases, path, moment)
+    offer = _offer_from(cache, installed, prereleases)
+    if offer is not None:
+        return {"state": "newer", "version": offer["version"], "command": offer["command"]}
+    if failure is not None:
+        return {"state": "unknown", "reason": failure}
+    return {"state": "current"}
+
+
+def _notice_day(moment: float) -> str:
+    """The calendar day of *moment* on the user's own clock, as ``YYYY-MM-DD``."""
+    return datetime.fromtimestamp(moment).date().isoformat()
+
+
+def _read_notice(path: Path) -> dict | None:
+    """The recorded line at *path* (``version`` and ``day``), or None without a usable one."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    if (not isinstance(data, dict) or not isinstance(data.get("version"), str)
+            or not isinstance(data.get("day"), str)):
+        return None
+    return {"version": data["version"], "day": data["day"]}
+
+
+@task(purpose="Whether the terminal's update line is due now: the cached "
+              "answer offers a version newer than the installed one and no "
+              "line was recorded for that version today; reads two files, "
+              "sends nothing")
+def update_notice_due(installed: str | None, *, check: bool, prereleases: bool | None,
+                      path: Path, notice_path: Path,
+                      now: float | None = None) -> str | None:
+    """Return the version the terminal's line should name now, or None.
+
+    Reads the check's cached answer and the record of the last line printed.
+    It never runs the check and never sends a request, however old the
+    cached answer is.
+
+    Args:
+        installed: The installed wfc version.
+        check: ``[updates] check``; False answers None without reading a file.
+        prereleases: ``[updates] prereleases`` (None follows the install).
+        path: The file keeping the check's answer.
+        notice_path: The file keeping the day and version of the last line.
+        now: The time to judge the day at; the clock by default.
+
+    Returns:
+        The offered version when a line is due: the cached answer offers one
+        newer than *installed*, and no line was recorded for that version on
+        this calendar day (the user's own clock). Otherwise None.
+    """
+    if not check:
+        return None
+    offer = _offer_from(_read_cache(path), installed, prereleases)
+    if offer is None:
+        return None
+    moment = time.time() if now is None else now
+    shown = _read_notice(notice_path)
+    if (shown is not None and _as_version(shown["version"]) == _as_version(offer["version"])
+            and shown["day"] == _notice_day(moment)):
+        return None
+    return offer["version"]
+
+
+@task(purpose="Record that the terminal's update line was printed for a "
+              "version today; a write that fails is left unwritten")
+def record_update_notice(version: str, *, notice_path: Path,
+                         now: float | None = None) -> None:
+    """Record the day and version of the update line just printed.
+
+    A home that cannot be written leaves nothing recorded and raises
+    nothing, so the line is due again the next time.
+
+    Args:
+        version: The version the line named.
+        notice_path: The file keeping the day and version of the last line,
+            replaced here; its directory is created when missing.
+        now: The time the line was printed at; the clock by default.
+    """
+    moment = time.time() if now is None else now
+    _write_cache(notice_path, {"version": version, "day": _notice_day(moment)})
 
 
 def _check_quietly(installed: str | None, prereleases: bool | None, path: Path) -> None:
@@ -829,9 +977,12 @@ def poll_update(installed: str | None, *, check: bool, prereleases: bool | None,
     """
     if not check:
         return None
+    # Read the cached answer before starting a check, so a check that ends at
+    # once is still served from the next ask on, never this one.
+    offer = update_offer(installed, check=True, prereleases=prereleases, path=path)
     if update_check_due(installed, check=True, prereleases=prereleases, path=path):
         start_update_check(installed, check=True, prereleases=prereleases, path=path)
-    return update_offer(installed, check=True, prereleases=prereleases, path=path)
+    return offer
 
 
 def wait_for_update_check(timeout: float) -> bool:

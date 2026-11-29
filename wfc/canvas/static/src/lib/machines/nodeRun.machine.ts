@@ -3,8 +3,10 @@
  *
  * Implements a richer-than-backend chart. The chart distinguishes user-meaningful
  * outcomes that the backend `Run.status` enum collapses (`cancelled`
- * is one column in the DB but two states here: `cancelled.becauseUpstream`
- * and `cancelled.becauseUser`).
+ * is one column in the DB but one state per reason here:
+ * `cancelled.becauseUpstream`, `cancelled.becauseUser`,
+ * `cancelled.notRun`, `cancelled.interrupted`, `cancelled.engineFailed`,
+ * and `cancelled.unknownReason` for a reason the canvas does not know).
  *
  * Lifetime: one per canvas node. Spawned by `pipelineRunActor` on
  * entry to `preflight`/`polling`; torn down when the node is deleted
@@ -36,6 +38,9 @@ export interface NodeRunContext {
   // Cancellation cause payload (becauseUpstream branch only).
   upstreamNodeId?: string;
   upstreamRunId?: string;
+  // The server's reason text (cancelled.unknownReason only); unset when
+  // the cancelled row records no reason.
+  cancelReason?: string;
   // Orphaned payload — pipeline-level stderr tail.
   pipelineStderrTail?: string;
   // Mid-run tally (running). The latest tally received from polling.
@@ -63,8 +68,17 @@ export type NodeRunEvent =
   // succeeded path (`status: 'completed'`) leaves it undefined.
   | { type: 'RUN_OK'; tally: RunTally; error_message?: string }
   | { type: 'RUN_FAILED'; error_message: string; error_traceback?: string }
-  | { type: 'UPSTREAM_FAILED'; upstreamNodeId: string; upstreamRunId: string }
-  | { type: 'USER_STOP' }
+  // Every cancel event may carry `runId`: the node's newest run that
+  // started, which the node keeps as its run. Absent when none started.
+  | { type: 'UPSTREAM_FAILED'; upstreamNodeId?: string; upstreamRunId?: string; runId?: string }
+  | { type: 'USER_STOP'; runId?: string }
+  // The other reasons a cancelled status row carries. CANCELLED is a
+  // reason the canvas does not know (`cancelReason` is the server's
+  // text) or a row with no reason.
+  | { type: 'NOT_RUN'; runId?: string }
+  | { type: 'INTERRUPTED'; runId?: string }
+  | { type: 'ENGINE_FAILED'; runId?: string }
+  | { type: 'CANCELLED'; cancelReason?: string; runId?: string }
   | { type: 'ORPHAN_DETECTED'; pipelineStderrTail?: string }
   | { type: 'CACHE_HIT'; cacheKey: string; originalRunId?: string }
   | { type: 'STALE'; dependencyChange?: string }
@@ -143,6 +157,13 @@ export function makeNodeRunMachine(defaultNodeId: string = 'unknown') {
             }),
           },
           USER_STOP: { target: 'cancelled.becauseUser' },
+          NOT_RUN: { target: 'cancelled.notRun' },
+          INTERRUPTED: { target: 'cancelled.interrupted' },
+          ENGINE_FAILED: { target: 'cancelled.engineFailed' },
+          CANCELLED: {
+            target: 'cancelled.unknownReason',
+            actions: assign({ cancelReason: ({ event }) => event.cancelReason }),
+          },
           STALE: {
             target: 'stale',
             actions: assign({
@@ -177,6 +198,13 @@ export function makeNodeRunMachine(defaultNodeId: string = 'unknown') {
             }),
           },
           USER_STOP: { target: 'cancelled.becauseUser' },
+          NOT_RUN: { target: 'cancelled.notRun' },
+          INTERRUPTED: { target: 'cancelled.interrupted' },
+          ENGINE_FAILED: { target: 'cancelled.engineFailed' },
+          CANCELLED: {
+            target: 'cancelled.unknownReason',
+            actions: assign({ cancelReason: ({ event }) => event.cancelReason }),
+          },
           CACHE_HIT: {
             target: 'cached',
             actions: assign({
@@ -239,6 +267,13 @@ export function makeNodeRunMachine(defaultNodeId: string = 'unknown') {
             }),
           },
           USER_STOP: { target: 'cancelled.becauseUser' },
+          NOT_RUN: { target: 'cancelled.notRun' },
+          INTERRUPTED: { target: 'cancelled.interrupted' },
+          ENGINE_FAILED: { target: 'cancelled.engineFailed' },
+          CANCELLED: {
+            target: 'cancelled.unknownReason',
+            actions: assign({ cancelReason: ({ event }) => event.cancelReason }),
+          },
           ORPHAN_DETECTED: {
             target: 'orphaned',
             actions: assign({
@@ -271,19 +306,73 @@ export function makeNodeRunMachine(defaultNodeId: string = 'unknown') {
       cancelled: {
         // xstate v5 requires `initial` on every compound state, even
         // if every transition targets a specific substate explicitly
-        // (no path enters bare `cancelled`). becauseUser is the
-        // defensive default.
-        initial: 'becauseUser',
+        // (no path enters bare `cancelled`). The default names no
+        // reason: only USER_STOP reads as the user's stop.
+        initial: 'unknownReason',
+        // The cancel event names the node's newest run that started; the
+        // node keeps it as its run, so its output can be shown. An event
+        // that names none leaves the run the node already had.
+        entry: assign({
+          runId: ({ event, context }) =>
+            event.type !== 'HEARTBEAT' && 'runId' in event && event.runId
+              ? event.runId
+              : context.runId,
+        }),
         states: {
           becauseUpstream: { type: 'final' },
           becauseUser: { type: 'final' },
+          // The pipeline ended before the node started.
+          notRun: { type: 'final' },
+          // The server stopped before the node started.
+          interrupted: { type: 'final' },
+          // The engine failed before the node ran.
+          engineFailed: { type: 'final' },
+          // A reason the canvas does not know, kept in `cancelReason`,
+          // or a row that records none.
+          unknownReason: { type: 'final' },
         },
       },
       orphaned: {
         type: 'final',
       },
+      // The node's outcome when nothing later arrives, but not final: the
+      // server marks a cache hit as soon as the rows a node has so far are
+      // all completed, so a node with several samples can read cached
+      // before its other samples have rows. A later running, failed or
+      // cancelled answer is taken, as `queued` takes it. No log stream is
+      // opened here: there is none for a reused run.
       cached: {
-        type: 'final',
+        on: {
+          HEARTBEAT: {
+            target: 'running',
+            actions: assign({
+              runId: ({ event }) => event.runId,
+              tally: ({ event, context }) => event.tally ?? context.tally,
+            }),
+          },
+          RUN_FAILED: {
+            target: 'failed',
+            actions: assign({
+              error_message: ({ event }) => event.error_message,
+              error_traceback: ({ event }) => event.error_traceback,
+            }),
+          },
+          UPSTREAM_FAILED: {
+            target: 'cancelled.becauseUpstream',
+            actions: assign({
+              upstreamNodeId: ({ event }) => event.upstreamNodeId,
+              upstreamRunId: ({ event }) => event.upstreamRunId,
+            }),
+          },
+          USER_STOP: { target: 'cancelled.becauseUser' },
+          NOT_RUN: { target: 'cancelled.notRun' },
+          INTERRUPTED: { target: 'cancelled.interrupted' },
+          ENGINE_FAILED: { target: 'cancelled.engineFailed' },
+          CANCELLED: {
+            target: 'cancelled.unknownReason',
+            actions: assign({ cancelReason: ({ event }) => event.cancelReason }),
+          },
+        },
       },
       stale: {
         type: 'final',

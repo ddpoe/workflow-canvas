@@ -1,4 +1,4 @@
-<!-- generated from pm_mvp::docs/consumer/reference/cli-project @ 2f47efa3d45e; do not edit -->
+<!-- generated from pm_mvp::docs/consumer/reference/cli-project @ c4e620b6c28f; do not edit -->
 
 # Project Commands
 
@@ -42,7 +42,7 @@ The project database `.wfc/wfc.db` is not tracked in git. Back up the `.wfc/` di
 
 ### wfc doctor
 
-Check whether the project is ready to run. `wfc doctor` prints a health table with one row per check:
+Check whether the project is ready to run. `wfc doctor` first prints a `Version:` line: `0.8.1 (up to date)`, `0.8.1 — 0.8.2 is out: pip install -U <package>`, `0.8.1 (update check is off)`, or, when PyPI cannot be reached, `0.8.1 (could not check: <reason>)`. That line is information only: a failed check never changes doctor's exit code. `--json` carries it as `version`. `[updates] check = false` turns the request off. It then prints a health table with one row per check:
 
 - **git**: git is installed, the project is a repository with a commit, and the working tree is clean.
 - **dvc**: an archive is configured, set up in DVC, and reachable.
@@ -50,7 +50,7 @@ Check whether the project is ready to run. `wfc doctor` prints a health table wi
 - **samples**: every registered sample's content is still in the local cache or the archive.
 - **views**: wfc can link files to its cache instead of copying them. It warns when the filesystem forces copies, which take twice the disk space.
 
-Each check reports `ok`, `warn` or `fail`, with a fix hint under any row that is not `ok`. `wfc doctor` exits 1 if any check fails (a `warn` does not), so it works as a pre-run check in scripts and CI. It takes no arguments.
+Each check reports `ok`, `warn` or `fail`, with a fix hint under any row that is not `ok`. `wfc doctor` exits 1 if any check fails (a `warn` does not), so it works as a pre-run check in scripts and CI. It takes one option, `--json`, which prints the same checks, the version row included, as JSON.
 
 A second table, **Env images**, follows the first. Its rows only warn, never fail:
 

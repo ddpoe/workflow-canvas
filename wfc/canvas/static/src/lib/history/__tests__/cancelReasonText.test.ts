@@ -8,7 +8,7 @@ import { describe, it, expect } from 'vitest';
 import { cancelReasonText } from '../historyUtils';
 import type { CancelReason } from '../historyApi';
 
-const cancelled = (cancelReason: CancelReason) => ({
+const cancelled = (cancelReason: CancelReason | string | null) => ({
   cancelReason,
   cancelledDueToRunId: null,
   cancelledDueToMethod: null,
@@ -28,5 +28,19 @@ describe('cancelReasonText for the engine-side reasons', () => {
       text: 'Not run: the engine failed',
       cause: null,
     });
+  });
+});
+
+describe('cancelReasonText for a reason outside the five', () => {
+  it('gives the server\'s reason after "Cancelled"', () => {
+    expect(cancelReasonText(cancelled('quota_exceeded'))).toEqual({
+      text: 'Cancelled: quota_exceeded',
+      cause: null,
+    });
+  });
+
+  it('says only "Cancelled" when the row records no reason', () => {
+    expect(cancelReasonText(cancelled(null))).toEqual({ text: 'Cancelled', cause: null });
+    expect(cancelReasonText(cancelled(''))).toEqual({ text: 'Cancelled', cause: null });
   });
 });

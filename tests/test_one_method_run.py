@@ -63,7 +63,7 @@ def test_a_one_method_run_saves_its_document_and_never_overwrites(tmp_project,
     assert saved.path == path and not saved.reused and seen == [saved]
     assert json.loads(path.read_text(encoding="utf-8")) == saved.document
     assert [n["type"] for n in saved.document["nodes"]] == ["input_selector", "method"]
-    assert saved.document["links"][0]["targetHandle"] == "data"
+    assert saved.document["links"][0]["target_slot"] == "data"
     assert len(launches) == 1
 
     口 = Step(step_num=2, name="Run it again",

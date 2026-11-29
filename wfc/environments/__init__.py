@@ -68,8 +68,8 @@ container command lines that run from them.
 - ``containers``: the containers wfc starts: their labels
   (:func:`container_labels`: :data:`PROJECT_LABEL`, a short hash of the
   project root from :func:`project_label`, then :data:`PIPELINE_LABEL` and
-  :data:`RUN_LABEL` for a step; the copy-out's project and creator labels,
-  :func:`wfc.environments.containers.copy_out_labels`), and listing and stopping them by label
+  :data:`RUN_LABEL` for a step; the creator label an earlier wfc put on a
+  container it never started), and listing and stopping them by label
   (:func:`list_containers`, :func:`stop_containers`, bounded and
   best-effort: a :class:`ContainerStop`).
 - ``build_clients``: the env builds whose client still runs with no wfc

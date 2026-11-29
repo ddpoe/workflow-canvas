@@ -335,6 +335,27 @@ def pipeline_draft_steps(pipeline_id: str,
     return draft_steps_by_pipeline(root).get(pipeline_id, [])
 
 
+def pipeline_draft_refs(pipeline_id: str,
+                        root: Path | str | None = None) -> list[tuple[str, dict]]:
+    """The draft steps a pipeline still has, each with its draft string.
+
+    Args:
+        pipeline_id: The pipeline.
+        root: The project root; the resolved one when omitted.
+
+    Returns:
+        ``[(draft string, step entry), ...]``, the string as
+        :func:`spell_draft_ref` spells it, in :func:`pipeline_draft_steps`'
+        order; empty once they are cleared.
+    """
+    root = Path(root) if root is not None else get_project_root()
+    return [(spell_draft_ref(module, method, str(step.get("node_id")),
+                             str(step.get("sample"))), step)
+            for module, method, record in _all_draft_runs(root)
+            if str(record.get("pipeline_id")) == pipeline_id
+            for step in _record_steps(record)]
+
+
 #: The key of a draft step's entry that names the process running the step.
 DRAFT_STEP_PROCESS_KEY = "process"
 
@@ -479,8 +500,12 @@ class DraftInProgressError(DraftRefError):
     """A draft's draft run is still in progress in another pipeline (d-12)."""
 
 
-def _pipeline_running(pipeline_id: str, record: dict) -> bool:
-    """Whether the pipeline a draft run belongs to is still running.
+#: What a dead draft run's running steps are told when a launch replaces it.
+DEAD_DRAFT_RUN_MESSAGE = "The process running this step ended before the step did"
+
+
+def _marked_running(pipeline_id: str, record: dict) -> bool:
+    """Whether the stored state still reads as a draft run's pipeline running.
 
     Its ``pipeline_runs`` row says so while it runs; a draft run with no row
     (none was written) is running while one of its steps is.
@@ -495,12 +520,65 @@ def _pipeline_running(pipeline_id: str, record: dict) -> bool:
     return any(s.get("status") == "running" for s in _record_steps(record))
 
 
+def _left_by_dead_processes(pipeline_id: str, record: dict, root: Path) -> bool:
+    """Whether a draft run marked running was left so by processes that have ended.
+
+    The rule the leftovers search reads a dead try by
+    (:class:`wfc.execution.readiness.RunLiveness`): the pipeline has no
+    pipeline record, it has a running draft step, and each of its running
+    draft steps, in every draft's record, names a process that is gone or
+    whose pid was reused (:func:`wfc.execution.recovery.process_ended`).
+
+    A pipeline with a pipeline record is never one: alive, its owner is
+    running it; crashed, it is ``wfc cancel``'s to close. A running step
+    that records no process, or one that cannot be read, is still running.
+    A record that cannot be read counts as a record.
+
+    Args:
+        pipeline_id: The draft run's pipeline.
+        record: The draft run's record, as the caller read it.
+        root: The project root.
+    """
+    from .pipeline_record import PipelineRecordError, read_pipeline_record
+    from .recovery import process_ended
+
+    try:
+        if read_pipeline_record(root, pipeline_id) is not None:
+            return False
+    except PipelineRecordError:
+        return False
+    steps = _record_steps(record)
+    own = (record.get("module"), record.get("method"))
+    for module, method, other in _all_draft_runs(root):
+        if other.get("pipeline_id") == pipeline_id and (module, method) != own:
+            steps.extend(_record_steps(other))
+    running = [s for s in steps if s.get("status") == "running"]
+    return bool(running) and all(process_ended(draft_step_process(s)) for s in running)
+
+
+def _pipeline_running(pipeline_id: str, record: dict, root: Path) -> bool:
+    """Whether the pipeline a draft run belongs to is still running.
+
+    A draft run is in progress when the stored state reads as running
+    (:func:`_marked_running`) and it was not left so by processes that have
+    ended (:func:`_left_by_dead_processes`). :func:`record_draft_step` asks
+    the same two questions one at a time, because it must know which of
+    them answered.
+    """
+    return (_marked_running(pipeline_id, record)
+            and not _left_by_dead_processes(pipeline_id, record, root))
+
+
 def draft_run_in_progress(module: str, method: str, root: Path | str | None = None, *,
                           pipeline_id: str | None = None) -> str | None:
     """Why a draft cannot start a draft run now: its latest one is still in progress.
 
     Replacing a draft run's folder while its steps write into it would leave
-    neither run readable (d-12).
+    neither run readable, so a draft runs in one pipeline at a time. A draft
+    run left running by a process that
+    has ended (a killed ``wfc try``) is not in progress; this reads only,
+    and the launch that replaces that run closes it
+    (:func:`record_draft_step`).
 
     Args:
         module: The draft's module.
@@ -517,7 +595,7 @@ def draft_run_in_progress(module: str, method: str, root: Path | str | None = No
     if record is None:
         return None
     running_id = str(record.get("pipeline_id"))
-    if running_id == pipeline_id or not _pipeline_running(running_id, record):
+    if running_id == pipeline_id or not _pipeline_running(running_id, record, root):
         return None
     return _in_progress_text(module, method, record)
 
@@ -531,9 +609,13 @@ def _in_progress_text(module: str, method: str, record: dict) -> str:
 
 @task(purpose="Write one draft step's entry into its owning draft's "
               "draft-run.json, replacing the stored draft run first when it "
-              "is another pipeline's: refused while that one is in progress "
-              "(d-12); on replacement the cleared reason is written and the "
-              "status helper called for the pipelines it cleared",
+              "is another pipeline's: refused while that one is in progress, "
+              "since a draft runs in one pipeline at a time; a run left "
+              "running by processes that have ended (a "
+              "killed wfc try) is replaced, its running draft steps in the "
+              "other drafts' records ended as cancelled; on replacement the "
+              "cleared reason is written and the status helper called for "
+              "the pipelines it cleared",
       inputs="the owning draft, the pipeline, the step's entry",
       outputs="draft-run.json with the step's entry; on replacement the old "
               "record and result folders are gone, and so are the later "
@@ -544,6 +626,15 @@ def record_draft_step(module: str, method: str, *, pipeline_id: str,
                       pipeline_name: str | None, step: dict,
                       root: Path | None = None) -> bool:
     """Record a draft step, starting a new draft run when the pipeline differs.
+
+    This write is what closes a dead draft run (one marked running whose
+    processes have ended, :func:`_left_by_dead_processes`): its entries in
+    this draft go with the replaced record, its running steps in any other
+    draft's record end as ``cancelled`` with the user's cancel reason (the
+    reason an interrupted try records, under which the pipeline's stored
+    status reads ``cancelled``), and its stored status is settled by the
+    status helper. Two launches replacing one dead run are serialised by
+    the store lock: the second finds the first's record.
 
     Args:
         module: The owning draft's module.
@@ -565,13 +656,17 @@ def record_draft_step(module: str, method: str, *, pipeline_id: str,
     root = Path(root) if root is not None else get_project_root()
     path = layout.draft_run_path(root, module, method)
     replaced: dict | None = None
+    dead_run: str | None = None
     with _store_lock(path):
         record = _read_record(path, strict=True)
         if record is None or record.get("pipeline_id") != pipeline_id:
             if record is not None:
                 old_id = str(record.get("pipeline_id"))
-                if _pipeline_running(old_id, record):
-                    raise DraftInProgressError(_in_progress_text(module, method, record))
+                if _marked_running(old_id, record):
+                    if not _left_by_dead_processes(old_id, record, root):
+                        raise DraftInProgressError(
+                            _in_progress_text(module, method, record))
+                    dead_run = old_id
                 replaced = record
             _clear_results(module, method, root)
             pointer = read_draft(module, method, root)
@@ -588,6 +683,19 @@ def record_draft_step(module: str, method: str, *, pipeline_id: str,
     if replaced is not None:
         from .draft_clearing import settle_replacement
 
+        if dead_run is not None:
+            from ..persistence import CANCEL_REASON_USER
+
+            # This draft's entries went with its record. The dead run's
+            # running steps in the other drafts' records end here, outside
+            # this draft's lock (each record is locked in turn); the status
+            # helper then reads them in settle_replacement. No production
+            # launch leaves this state today (a dead run with no pipeline
+            # record and running steps in two drafts' records), so this
+            # call finds no other record to end; it is kept for that state.
+            end_running_draft_steps(dead_run, status="cancelled",
+                                    message=DEAD_DRAFT_RUN_MESSAGE,
+                                    cancel_reason=CANCEL_REASON_USER, root=root)
         settle_replacement(module, method, replaced, record, root)
     return replaced is not None
 
@@ -886,15 +994,16 @@ def _parent_entries(document: dict, node_id: str, owners: dict[str, str],
     here (the sample and ``--ref-input`` feed those slots).
 
     Raises:
-        ValueError: A recorded upstream's sidecar is refused.
+        ValueError: A recorded upstream's sidecar is refused, or a link
+            into the step names no input (Graph's ``UncheckedLinkError``).
     """
-    from ..graph import document_node, inbound_wiring
+    from ..graph import checked_inbound_wiring, document_node
     from .claim import check_sidecar_run
     from .parents import spell_parent_entry
 
     root = get_project_root()
     entries: list[str] = []
-    for wire in inbound_wiring(document, node_id):
+    for wire in checked_inbound_wiring(document, node_id):
         if wire.source_kind in ("run_reference", "input_selector"):
             continue
         source = str(wire.raw_source_id)
@@ -1187,6 +1296,40 @@ class DraftLaunchRefusedError(PipelineDocumentError):
         super().__init__("\n".join(r.message for r in self.refusals))
 
 
+def draft_helper_refusals(module: str, method: str, root: Path) -> list[str]:
+    """Why a draft's declared helpers keep it from running: one line per helper outside its folder.
+
+    A draft step runs from a copy of its method folder alone, so a helper
+    its ``method.yaml`` lists from outside that folder would not be there.
+    Registration says which helpers those are; the launch's preflight and
+    the read-only verdict both give these lines.
+
+    Args:
+        module: The draft's module.
+        method: The draft's method.
+        root: The project root.
+
+    Returns:
+        One refusal per such helper, naming the file, the method folder and
+        the fix; empty when every declared helper is inside the folder.
+
+    Raises:
+        ValueError: The draft's pointer file is not one wfc wrote.
+    """
+    from ..registration import draft_helpers_outside, read_draft
+
+    outside = draft_helpers_outside(module, method, root)
+    if not outside:
+        return []
+    pointer = read_draft(module, method, root)
+    assert pointer is not None  # no draft lists no helper
+    return [f"{qualified_draft(module, method)}'s draft lists the helper {helper}, "
+            f"which is outside its method folder {pointer.folder}. A draft runs "
+            f"from a copy of its folder alone. Copy the helper into the method "
+            f"folder and list the copy under `helpers:`."
+            for helper in outside]
+
+
 def _draft_refusals(node_id: str, module: str, method: str, reread: Any, root: Path,
                     pipeline_id: str | None = None) -> list[DraftNodeRefusal]:
     """Why one re-read draft cannot run now, its env image made runnable when it can.
@@ -1201,7 +1344,8 @@ def _draft_refusals(node_id: str, module: str, method: str, reread: Any, root: P
 
     Returns:
         Each reason: a ✗ of the Registration check (naming the check), a
-        draft run still in progress, no selected script, an env that is
+        declared helper outside the method folder, a draft run still in
+        progress, no selected script, an env that is
         not registered or cannot be made runnable.
     """
     from ..environments import EnvNotRunnableError, ensure_runnable
@@ -1220,6 +1364,7 @@ def _draft_refusals(node_id: str, module: str, method: str, reread: Any, root: P
         found.append(invalid(f"{qualified}'s draft fails the Registration check: "
                              f"{'; '.join(reread.check.failures)}",
                              tuple(reread.check.failures)))
+    found.extend(invalid(line) for line in draft_helper_refusals(module, method, root))
     busy = draft_run_in_progress(module, method, root, pipeline_id=pipeline_id)
     if busy is not None:
         record = read_draft_run(module, method, root) or {}
@@ -1251,10 +1396,14 @@ def _draft_refusals(node_id: str, module: str, method: str, reread: Any, root: P
 @task(purpose="The draft preflight every run door calls before anything is "
               "written: read each draft node's draft again (Registration's "
               "writing re-read, which stores the contract on the pointer), "
-              "refuse any ✗ of its Registration check naming the check, check "
+              "refuse any ✗ of its Registration check naming the check, refuse "
+              "a declared helper outside the draft's method folder, check "
               "each draft node's params, param_sets variants, links and "
               "unwired required inputs against the contract read now, refuse a draft whose draft run is still "
-              "in progress (d-12), and make each draft's env image runnable",
+              "in progress in another pipeline (one left running by a process that has "
+              "ended is not, and is left as it is for the launch's first "
+              "draft-step write to close), and make each draft's env image "
+              "runnable",
       inputs="the pipeline document (substituted), project root, the pipeline "
              "about to launch",
       outputs="nothing, or DraftLaunchRefusedError naming every reason",
@@ -1285,7 +1434,12 @@ def preflight_drafts(document: dict, root: Path | str | None = None, *,
     Raises:
         DraftLaunchRefusedError: Every reason any draft cannot run.
     """
-    from ..graph import is_draft_node, link_slot_errors, unwired_input_errors
+    from ..graph import (
+        is_draft_node,
+        link_slot_errors,
+        nameless_link_errors,
+        unwired_input_errors,
+    )
     from ..registration import DraftNotFoundError, DraftRefusedError, draft_run_refusal, reread_draft
     from .validation import draft_param_refusals
 
@@ -1317,7 +1471,8 @@ def preflight_drafts(document: dict, root: Path | str | None = None, *,
                                              f"node '{node_id}': {why}", (why,)))
             continue
         口 = Step(step_num=1.2, name="The check, the run in progress and the env",
-                 purpose="Any ✗ refuses naming the check; a draft run still in "
+                 purpose="Any ✗ refuses naming the check; a declared helper "
+                         "outside the method folder, a draft run still in "
                          "progress elsewhere, no selected script, or an env "
                          "that cannot be made runnable refuses too")
         found = _draft_refusals(node_id, *key, reread, root, pipeline_id)
@@ -1332,7 +1487,8 @@ def preflight_drafts(document: dict, root: Path | str | None = None, *,
     口 = Step(step_num=2, name="Params, variants and links against the contract read now",
              purpose="Each draft node's params and each of its param_sets "
                      "variants through the validator's draft check, Graph's "
-                     "link-slot rule over the draft nodes' link ends, and "
+                     "link-slot rule over the draft nodes' link ends, its "
+                     "nameless-link rule over the links into them, and "
                      "Graph's unwired-required-input rule over their inputs",
              critical="Nothing is dropped or adjusted; each refusal names the "
                       "node and the field")
@@ -1349,10 +1505,15 @@ def preflight_drafts(document: dict, root: Path | str | None = None, *,
         if contract is not None:
             refusals.extend(mismatches(node, draft_param_refusals(
                 node, param_sets.get(str(node.get("id"))), contract)))
-    links = list(document.get("links") or [])
+    # The document may be the submitted one: its link ends are named by
+    # slot before the two link rules read them.
+    from ..graph import links_named_by_slot
+    links = list(links_named_by_slot(document).get("links") or [])
     # Each rule runs per node, so every line is the node's it names.
     for node in nodes:
         refusals.extend(mismatches(node, link_slot_errors([node], links, slots)))
+    for node in nodes:
+        refusals.extend(mismatches(node, nameless_link_errors([node], links, slots)))
     for node in nodes:
         refusals.extend(mismatches(node, unwired_input_errors(
             [node], links, slots, fed_outside=fed_outside)))

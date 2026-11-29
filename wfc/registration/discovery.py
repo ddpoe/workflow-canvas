@@ -183,6 +183,47 @@ def snapshot_selected_script(snapshot_dir: Path, method_name: str) -> Path | Non
         return None
 
 
+def _declared_helper_path(method_root: Path, decl: str) -> Path:
+    """Where one ``helpers:`` entry points: symlinks resolved, ``..`` followed.
+
+    Args:
+        method_root: The method directory, resolved.
+        decl: The entry as ``method.yaml`` writes it.
+
+    Returns:
+        The helper's resolved absolute path.
+    """
+    return (method_root / decl).resolve()
+
+
+def helpers_outside_folder(method_dir: Path, helpers: object) -> list[Path]:
+    """The declared helpers that lie outside the method's own directory.
+
+    Reads each entry as :func:`_resolve_declared_helpers` does and judges
+    nothing else: an entry registration refuses (an absolute path, a file
+    that is not there) is its refusal to make, and is skipped here when it
+    is not a relative path string.
+
+    Args:
+        method_dir: The method directory.
+        helpers: ``method.yaml``'s ``helpers:`` value (a list of paths, or
+            anything else, which declares none).
+
+    Returns:
+        The resolved path of each helper outside ``method_dir``, in
+        declaration order.
+    """
+    method_root = method_dir.resolve()
+    outside: list[Path] = []
+    for decl in helpers if isinstance(helpers, list) else []:
+        if not isinstance(decl, str) or Path(decl).is_absolute():
+            continue
+        helper = _declared_helper_path(method_root, decl)
+        if not helper.is_relative_to(method_root):
+            outside.append(helper)
+    return outside
+
+
 def _resolve_declared_helpers(
     method_dir: Path,
     project_dir: Path,
@@ -197,8 +238,8 @@ def _resolve_declared_helpers(
     not. A helper outside the method's directory (``../shared/x.py``) must
     resolve inside *project_dir*: its snapshot location mirrors its
     project-relative path, and that path is part of the code fingerprint.
-    Each helper must exist, carry a recognized script extension, and not
-    duplicate the main script.
+    Each helper must exist, be a file (of any type), and not duplicate the
+    main script.
 
     Args:
         method_dir: Resolved method directory.
@@ -226,7 +267,7 @@ def _resolve_declared_helpers(
                 f"method.yaml `helpers:` entry {decl!r} is an absolute path — "
                 f"helpers must be paths relative to the method's directory."
             )
-        helper = (method_root / decl).resolve()
+        helper = _declared_helper_path(method_root, decl)
         if not (helper.is_relative_to(method_root)
                 or helper.is_relative_to(project_dir)):
             raise ValueError(

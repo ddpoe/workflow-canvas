@@ -14,11 +14,14 @@ from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from axiom_annotations import Step, workflow
 
 from tests.fixtures.draft_project import built_draft_project
 from wfc.cli import cli_main
 from wfc.execution.draft import DRAFT_REF_FORM, spell_draft_ref
+
+pytestmark = pytest.mark.usefixtures("quiet_update_check")
 
 _FRESH_SCRIPT = '''\
 import json, os
@@ -243,6 +246,106 @@ def test_a_refused_try_writes_nothing_and_replaces_nothing(
     assert _pipeline_rows() == rows
     assert read_draft_run(module, "fresh", tmp_project) == before
     assert output.is_file()
+
+
+_ALONE_SCRIPT = '''\
+import json, os
+from pathlib import Path
+
+data = json.loads(os.environ["WFC_INPUT_PATHS"])["data"][0]
+Path(os.environ["WFC_RUN_DIR"], "result.csv").write_text(
+    Path(data).read_text(encoding="utf-8"), encoding="utf-8")
+'''
+
+
+def _alone_yaml(env: str, helper: str, script: str = "") -> str:
+    slot = "    type: .csv\n    required: true\n"
+    return (f"inputs:\n  data:\n{slot}outputs:\n  result:\n{slot}"
+            f"{script}helpers:\n  - {helper}\n"
+            f"executor: local\nenv: {env}\ngpus: false\n")
+
+
+@workflow(purpose="Case 6: a draft whose helpers: lists a file outside its method "
+                  "folder is refused by `wfc try` and by check-pipeline in one "
+                  "text naming the file and the fix, with no draft run, row or "
+                  "code copy written; with the helper copied into the folder "
+                  "the try runs")
+def test_a_draft_listing_a_helper_outside_its_folder_is_refused_until_it_is_copied_in(
+        tmp_project, monkeypatch, capsys, tmp_path):
+    from wfc import layout
+    from wfc.execution.draft import read_draft_run
+    from wfc.execution.validation import check_pipeline
+    from wfc.registration import add_draft, remove_draft
+
+    scenario, module, _up_run, _mid_ref = built_draft_project(tmp_project, monkeypatch)
+    # Inside the project, where registering with this helper is legal: the
+    # Registration check passes, and only the draft's own rule refuses.
+    sources = tmp_project / "work"
+    folder = sources / "alone"
+    folder.mkdir(parents=True)
+    (folder / "alone.py").write_text(_ALONE_SCRIPT, encoding="utf-8")
+    (folder / "method.yaml").write_text(
+        _alone_yaml(scenario.env_name, "../shared/x.py"), encoding="utf-8")
+    helper = sources / "shared" / "x.py"
+    helper.parent.mkdir()
+    helper.write_text("LOOKUP = 1\n", encoding="utf-8")
+    argv = ["try", str(folder), "--module", module, "--sample", "s1"]
+    rows, pipelines = _db_rows(), _pipeline_rows()
+    capsys.readouterr()
+
+    口 = Step(step_num=1, name="Try the folder",
+             purpose="Refused before the draft step's first record, naming the "
+                     "helper and the copy that fixes it")
+    with _launch(tmp_project, scenario, monkeypatch):
+        rc = cli_main(argv)
+    err = capsys.readouterr().err
+    assert rc == 1
+    refusal = (f"{module}.alone's draft lists the helper {helper.resolve()}, which "
+               f"is outside its method folder {folder.resolve()}. A draft runs "
+               f"from a copy of its folder alone. Copy the helper into the method "
+               f"folder and list the copy under `helpers:`.")
+    assert refusal in err, err
+
+    口 = Step(step_num=2, name="Nothing was written",
+             purpose="No draft run, no code copy, no run or pipeline row")
+    assert read_draft_run(module, "alone", tmp_project) is None
+    draft_dir = layout.draft_dir(tmp_project, module, "alone")
+    assert not draft_dir.exists() or [p.name for p in draft_dir.iterdir()] == ["draft.json"]
+    assert _db_rows() == rows and _pipeline_rows() == pipelines
+
+    口 = Step(step_num=3, name="check-pipeline gives the same refusal",
+             purpose="The folder added as the module's draft, and a document "
+                     "whose node runs it: draft_invalid in the try's words")
+    add_draft(module, folder, tmp_project)
+    document = {
+        "name": "alone", "samples": ["s1"],
+        "nodes": [{"id": "sel", "type": "input_selector", "fan_mode": "out",
+                   "samples": ["s1"]},
+                  {"id": "alone", "type": "method", "module": module,
+                   "method": "alone", "version": "draft", "params": {}}],
+        "links": [{"source": "sel", "target": "alone", "target_slot": "data"}],
+    }
+    path = tmp_path / "alone.json"
+    path.write_text(json.dumps(document), encoding="utf-8")
+    verdict = check_pipeline(path, tmp_project)
+    assert verdict["valid"] is False
+    assert verdict["errors"] == [f"Node 'alone' ({module}.alone): {refusal}"], verdict
+    assert [(r["kind"], r["reasons"]) for r in verdict["draftRefusals"]] == [
+        ("draft_invalid", [refusal])]
+    assert read_draft_run(module, "alone", tmp_project) is None
+    remove_draft(module, "alone", tmp_project)
+
+    口 = Step(step_num=4, name="Copy the helper in and try again",
+             purpose="The copy listed under helpers: the try runs (a second "
+                     "script in the folder, so method.yaml names the main one)")
+    (folder / "x.py").write_text(helper.read_text(encoding="utf-8"), encoding="utf-8")
+    (folder / "method.yaml").write_text(
+        _alone_yaml(scenario.env_name, "x.py", "script: alone.py\n"), encoding="utf-8")
+    with _launch(tmp_project, scenario, monkeypatch):
+        rc = cli_main(argv)
+    assert rc == 0, capsys.readouterr().err
+    step = read_draft_run(module, "alone", tmp_project)["steps"]["alone"]["s1"]
+    assert step["status"] == "completed"
 
 
 @workflow(purpose="Cases 25 and 8: `wfc runs` lists each draft step with its full "

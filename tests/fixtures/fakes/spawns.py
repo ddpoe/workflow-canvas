@@ -36,7 +36,34 @@ class Spawns:
     """The argv of each spawn, by program: ``docker build`` and git."""
 
     docker_builds: list[list[str]] = field(default_factory=list)
+    #: The environment each ``docker build`` client was started with, in
+    #: the order of :attr:`docker_builds`.
+    docker_build_envs: list[dict] = field(default_factory=list)
     git: list[list[str]] = field(default_factory=list)
+
+
+#: The ``--output`` value prefix of a build that writes a stage to the host.
+_LOCAL_OUTPUT = "type=local,dest="
+
+
+def _write_local_output(argv: list[str], files: dict[str, str]) -> None:
+    """Write *files* into the folder a ``--output type=local`` build names.
+
+    Args:
+        argv: The ``docker build`` argv.
+        files: ``{file name: text}`` the build's stage holds.
+    """
+    from pathlib import Path
+
+    if "--output" not in argv:
+        return
+    value = argv[argv.index("--output") + 1]
+    if not value.startswith(_LOCAL_OUTPUT):
+        return
+    dest = Path(value[len(_LOCAL_OUTPUT):])
+    dest.mkdir(parents=True, exist_ok=True)
+    for name, text in files.items():
+        (dest / name).write_text(text, encoding="utf-8", newline="\n")
 
 
 @fake(
@@ -50,12 +77,16 @@ class Spawns:
               "test_generated_pixi_dockerfile_builds_and_records_live_interpreter",
 )
 def record_spawns(monkeypatch, *, build_output: tuple[str, ...] = (
-        "#1 [1/2] FROM base", "#2 DONE 0.1s")) -> Spawns:
+        "#1 [1/2] FROM base", "#2 DONE 0.1s"),
+        local_output: dict[str, str] | None = None) -> Spawns:
     """Record every spawn; answer ``docker build`` with a canned client.
 
     Args:
         monkeypatch: An active ``pytest.MonkeyPatch``.
         build_output: The lines each build streams.
+        local_output: ``{file name: text}`` a build asked for a local output
+            (``--output type=local,dest=<dir>``) writes into its folder, as
+            the real build writes its stage's files; ``None`` writes none.
 
     Returns:
         The :class:`Spawns`, filled as the test runs.
@@ -66,6 +97,8 @@ def record_spawns(monkeypatch, *, build_output: tuple[str, ...] = (
         argv = [str(a) for a in cmd]
         if argv[:2] == ["docker", "build"]:
             spawns.docker_builds.append(argv)
+            spawns.docker_build_envs.append(dict(kwargs.get("env") or {}))
+            _write_local_output(argv, local_output or {})
             return _BuildClient(list(build_output))
         if argv[:1] == ["git"]:
             spawns.git.append(argv)

@@ -41,7 +41,7 @@ from sqlmodel import Session, col, select
 
 from .. import layout
 from ..contracts import input_is_optional
-from ..graph import document_node, inbound_wiring
+from ..graph import UncheckedLinkError, checked_inbound_wiring, document_node
 from ..identity import KEY_RECIPE
 from ..persistence import (
     BUSY_TIMEOUT_SECONDS,
@@ -2165,14 +2165,21 @@ def run_claim(
     # it to tell an unwired slot from one wired but not delivered.
     reference_parents: list[str] = []
     wired: dict[str, str] = {}
+    wires: list = []
     if pipeline_data is not None:
-        for wire in inbound_wiring(pipeline_data, node_id):
+        # Every link names its input in a prepared document; one that does
+        # not reached this step unchecked and is refused by name.
+        try:
+            wires = checked_inbound_wiring(pipeline_data, node_id)
+        except UncheckedLinkError as exc:
+            return _refuse(str(exc))
+        for wire in wires:
             wired.setdefault(wire.target_slot, wire.raw_source_id)
     if parent_run_ids is None:
         parent_run_ids = []
         sentinel_root = get_project_root()
         if pipeline_data is not None:
-            for wire in inbound_wiring(pipeline_data, node_id):
+            for wire in wires:
                 slot = wire.target_slot
 
                 # Graph answered the wiring (kind, canonical id, slots, the

@@ -14,7 +14,7 @@ from __future__ import annotations
 import pytest
 
 from wfc.execution.materialize import classify_input_sources
-from wfc.graph import load_pipeline
+from wfc.graph import UncheckedLinkError, load_pipeline
 
 
 def _pipeline(nodes, links):
@@ -38,7 +38,7 @@ def _document(*, selector: bool, method_parent: bool, reference: bool,
         links.append({"source": "up", "target": "n1", "target_slot": "mask"})
         nodes.append({"id": "sel0", "type": "input_selector",
                       "samples": ["s1"]})
-        links.append({"source": "sel0", "target": "up"})
+        links.append({"source": "sel0", "target": "up", "target_slot": "raw"})
     if reference:
         nodes.append({"id": "ref1", "type": "run_reference", "run_id": "7"})
         links.append({"source": "ref1", "target": "n1", "target_slot": "model"})
@@ -65,9 +65,6 @@ DECISION_TABLE = [
     pytest.param(dict(selector=True, method_parent=False, reference=False,
                       fan_mode="in"),
                  [], None, "raw", id="fan-in-selector-feeds-its-slot"),
-    pytest.param(dict(selector=True, method_parent=False, reference=False,
-                      slot=None),
-                 [], None, "data", id="unslotted-selector-link-feeds-data"),
 ]
 
 
@@ -78,6 +75,18 @@ def test_selector_slot_follows_the_selector_edge_alone(kinds, parents, refs,
     references neither grant it nor suppress it."""
     cls = classify_input_sources(_document(**kinds), "n1", parents, refs)
     assert cls["selector_slot"] == expected
+
+
+def test_a_selector_link_naming_no_input_is_refused_naming_the_link():
+    """The classifier holds no contract: a selector link that names no input
+    gives it nothing to fill, and it says which link."""
+    document = _document(selector=True, method_parent=False, reference=False,
+                         slot=None)
+    with pytest.raises(UncheckedLinkError) as refused:
+        classify_input_sources(document, "n1", [], None)
+    assert str(refused.value).startswith(
+        "Node 'n1': the link from 'sel1' does not name the input it feeds, "
+        "and nothing here says which input that is.")
 
 
 @pytest.mark.parametrize("parents, expected", [

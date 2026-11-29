@@ -88,7 +88,7 @@ def _head_links(pipe):
     """Each link out of an input selector, as ``(selector id, target, slot)``."""
     head_ids = {n["id"] for n in _heads(pipe)}
     return [
-        (ln["source"], ln["target"], ln["targetHandle"])
+        (ln["source"], ln["target"], ln.get("target_slot"))
         for ln in pipe["links"]
         if ln["source"] in head_ids
     ]
@@ -215,8 +215,11 @@ def test_recorded_sample_reads_are_wired_from_one_head_per_sample():
         ("s2", node_for["load"], None),
     ])
     # The recorded root is fed once: no legacy head link beside its slot.
-    assert [ln["targetHandle"] for ln in pipe["links"]
+    assert [ln["target_slot"] for ln in pipe["links"]
             if ln["target"] == node_for["segment"]] == ["dapi_image"]
+    # Every link names its ends by the slot keys alone.
+    assert not any("sourceHandle" in ln or "targetHandle" in ln
+                   for ln in pipe["links"])
     # Three input edges plus three head links.
     assert len(pipe["links"]) == 6
 

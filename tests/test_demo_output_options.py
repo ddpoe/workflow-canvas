@@ -61,11 +61,11 @@ def test_demo_group_by_lists_the_label_column_beside_the_sample_columns(
                 ["params_schema"]["group_by"])
     link = next(lk for lk in pipeline["links"]
                 if lk["target"] == summarize["id"]
-                and lk["targetHandle"] == group_by["options_from"])
+                and lk["target_slot"] == group_by["options_from"])
     upstream = nodes[link["source"]]
     resp = canvas_client.post(
         f"/api/contracts/{upstream['module']}.{upstream['method']}/output_options",
-        json={"slot": link["sourceHandle"], "param_sets": [upstream["params"]]})
+        json={"slot": link["source_slot"], "param_sets": [upstream["params"]]})
 
     assert palette.status_code == 200, palette.text
     assert group_by["options_from"] == "data"

@@ -34,11 +34,11 @@ const DEMO_PIPELINE = {
     { id: 'node_6', type: 'method', method: '__demo__plot', module: '__demo__plotting', params: { value_column: 'intensity', bins: 20, smoothing: 1.0 }, position: { x: 1080, y: 340 } },
   ],
   links: [
-    { source: 'node_1', target: 'node_2', sourceHandle: 'output', targetHandle: 'data' },
-    { source: 'node_2', target: 'node_3', sourceHandle: 'clean', targetHandle: 'data' },
-    { source: 'node_3', target: 'node_4', sourceHandle: 'filtered', targetHandle: 'data' },
-    { source: 'node_4', target: 'node_5', sourceHandle: 'labeled', targetHandle: 'data' },
-    { source: 'node_4', target: 'node_6', sourceHandle: 'labeled', targetHandle: 'data' },
+    { source: 'node_1', target: 'node_2', source_slot: 'output', target_slot: 'data' },
+    { source: 'node_2', target: 'node_3', source_slot: 'clean', target_slot: 'data' },
+    { source: 'node_3', target: 'node_4', source_slot: 'filtered', target_slot: 'data' },
+    { source: 'node_4', target: 'node_5', source_slot: 'labeled', target_slot: 'data' },
+    { source: 'node_4', target: 'node_6', source_slot: 'labeled', target_slot: 'data' },
   ],
   samples: ['__demo__ctrl_01', '__demo__treat_01', '__demo__treat_02'],
 };

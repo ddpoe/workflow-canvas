@@ -1099,7 +1099,7 @@ def run_liveness(project_dir: Path | str) -> RunLiveness:
     from ..persistence.engine import OVERRIDE_ENV_VAR
     from .draft import list_draft_steps
     from .pipeline_record import list_pipeline_records
-    from .recovery import HeartbeatSampler, ProcessState, Verdict, probe_process
+    from .recovery import HeartbeatSampler, Verdict, process_ended
 
     proj = Path(project_dir)
     looked_at = time.monotonic()
@@ -1142,8 +1142,7 @@ def run_liveness(project_dir: Path | str) -> RunLiveness:
                         ids.add(step.pipeline_id)
                         if step.status == "running":
                             key = (step.pipeline_id, step.run)
-                            if probe_process(step.process) in (ProcessState.GONE,
-                                                               ProcessState.REUSED):
+                            if process_ended(step.process):
                                 dead.add(key)
                             else:
                                 drafts.add(key)

@@ -83,9 +83,11 @@ def _dry_run(capsys) -> str:
 
 @workflow(purpose="A runs row still running keeps its container off the "
                   "prune-envs list, with no pipeline record and with a record "
-                  "naming a live owner; once Execution closes the row out "
+                  "naming a live owner; Execution's close-out of the row "
                   "(failed with no record, cancelled for the user with one) "
-                  "the same container, its labels unchanged, is listed")
+                  "stops the pipeline's container itself, and a container "
+                  "with the same labels that outlived the close-out is then "
+                  "listed")
 @pytest.mark.parametrize("case", ["no record", "live owner"])
 def test_a_running_row_keeps_its_container_off_the_list_until_it_is_closed_out(
         tmp_project, monkeypatch, capsys, case):
@@ -109,15 +111,20 @@ def test_a_running_row_keeps_its_container_off_the_list_until_it_is_closed_out(
 
     口 = Step(step_num=3, name="Execution closes the row out",
              purpose="Failed as interrupted with no record; cancelled for the "
-                     "user with one (the record is removed)")
+                     "user with one (the record is removed); the close-out "
+                     "stops the pipeline's container")
     close_out_pipeline(tmp_project, pid, user_cancelled=case == "live owner")
     assert _row_status(row) == ("cancelled" if case == "live owner" else "failed")
+    assert daemon.killed == [container] and container not in daemon.running
 
-    口 = Step(step_num=4, name="The same container is listed",
-             purpose="Its labels name an ended run; the dry run lists it and stops nothing")
+    口 = Step(step_num=4, name="A container that outlived the close-out is listed",
+             purpose="Its labels, the same as the stopped one's, name an ended "
+                     "run; the dry run lists it and stops nothing")
+    outlived = daemon.start(container_labels(tmp_project, pipeline_id=pid,
+                                             run_id=str(row)), name="step-a")
     out = _dry_run(capsys)
     assert f"step-a (pipeline {pid}, run {row})" in out, out
-    assert daemon.killed == [] and container in daemon.running
+    assert daemon.killed == [container] and outlived in daemon.running
 
 
 def _draft_entry(root, module: str, method: str, *, process) -> str:

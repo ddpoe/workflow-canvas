@@ -44,6 +44,15 @@ export const graftToastState = writable<GraftToastRequest | null>(null);
  */
 export const centerOnNodeRequest = writable<string | null>(null);
 
+/**
+ * Fit-the-whole-pipeline request store. A load from History (Open in Canvas,
+ * Watch in Canvas, Open lineage in Canvas) sets it once the pipeline is on
+ * the canvas. The load happens while the Builder is hidden, where nothing
+ * can be measured, so App.svelte keeps the request until the Builder is the
+ * view shown, then fits every node into the canvas and resets the store.
+ */
+export const fitPipelineRequest = writable<boolean>(false);
+
 /** A request to open a node's Inspector at one of its parameters. */
 export interface InspectParamRequest {
   nodeId: string;

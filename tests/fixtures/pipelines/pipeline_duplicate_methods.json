@@ -46,11 +46,13 @@
   "links": [
     {
       "source": "filter_rep2",
-      "target": "qc_rep2"
+      "target": "qc_rep2",
+      "target_slot": "data"
     },
     {
       "source": "filter_rep3",
-      "target": "qc_rep3"
+      "target": "qc_rep3",
+      "target_slot": "data"
     }
   ],
   "samples": [

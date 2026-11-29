@@ -22,6 +22,7 @@ from pathlib import Path
 from axiom_annotations import task
 
 from .. import layout
+from ..persistence import stored_time_utc
 
 #: The version list file's format version.
 VERSION_LIST_FORMAT = 1
@@ -89,12 +90,7 @@ class VersionEntry:
     @property
     def registered_datetime(self) -> datetime:
         """The registration time as an aware UTC datetime."""
-        return as_utc(datetime.fromisoformat(self.registered_at))
-
-
-def as_utc(value: datetime) -> datetime:
-    """Return *value* as an aware UTC datetime (SQLite hands back naive ones)."""
-    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+        return stored_time_utc(datetime.fromisoformat(self.registered_at))
 
 
 def read_version_list(root: Path, module: str, method: str) -> list[VersionEntry] | None:

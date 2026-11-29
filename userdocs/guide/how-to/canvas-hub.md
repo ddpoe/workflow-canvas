@@ -1,4 +1,4 @@
-<!-- generated from pm_mvp::docs/consumer/how-to/canvas-hub @ 5e6de85cb607; do not edit -->
+<!-- generated from pm_mvp::docs/consumer/how-to/canvas-hub @ 0c1e95d7b141; do not edit -->
 
 # Use the Canvas
 
@@ -19,7 +19,7 @@ It serves at `http://127.0.0.1:8500`. Use `--port` to serve on another port. The
 These pages cover each tab:
 
 - [Check and Run a Pipeline](check-and-run.md): check what will run, run it, and follow it in the Builder.
-- [Browse Past Runs in History](browse-history.md): find past runs and bring one back into the Builder.
+- [Browse Past Runs in History](browse-history.md): what a run card shows and what each view is for, find past runs and bring one back into the Builder.
 - [Look at a Run's Results](run-details.md): a run's parameters, metrics, logs and output files.
 - [Browse and Register in the Registry](browse-the-registry.md): the project's modules, methods, environments and samples.
 - [Draft in the Canvas](draft-in-the-canvas.md): make, check and run a method's draft before you register it.

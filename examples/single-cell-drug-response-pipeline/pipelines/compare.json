@@ -24,12 +24,12 @@
     {
       "source": "plate1_bootstrap",
       "target": "compare_plates",
-      "targetHandle": "bootstraps"
+      "target_slot": "bootstraps"
     },
     {
       "source": "plate2_bootstrap",
       "target": "compare_plates",
-      "targetHandle": "bootstraps"
+      "target_slot": "bootstraps"
     }
   ]
 }

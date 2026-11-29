@@ -60,6 +60,10 @@ class PipelineNode(BaseModel):
 class PipelineLink(BaseModel):
     source: str
     target: str
+    # Each end is named by its slot key; the handle keys are the other
+    # spelling of the same two names (Graph's ``links_named_by_slot``).
+    source_slot: str | None = None
+    target_slot: str | None = None
     sourceHandle: str | None = None
     targetHandle: str | None = None
 

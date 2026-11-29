@@ -206,7 +206,7 @@ def _predict_row(document, step, sample, variant, params, predicted) -> CacheSta
     upstream target at the same sample and variant (where the sidecar would
     be); a ``run_reference`` is the run it names.
     """
-    from ..graph import carries_sample_bundle, document_node, inbound_wiring
+    from ..graph import carries_sample_bundle, checked_inbound_wiring, document_node
     from ..identity import UpstreamRunIdentity
     from ..registration import verify_registered_snapshot
     from .claim import (
@@ -235,7 +235,7 @@ def _predict_row(document, step, sample, variant, params, predicted) -> CacheSta
         upstream_rows: list[CacheStatusRow] = []
         entries: list[ParentEntry] = []       # both channels, for the slot rules
         reference_entries: list[ParentEntry] = []
-        for wire in inbound_wiring(document, node_id):
+        for wire in checked_inbound_wiring(document, node_id):
             wired.setdefault(wire.target_slot, wire.raw_source_id)
             if wire.source_kind == "run_reference":
                 if not wire.run_id:

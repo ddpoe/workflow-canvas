@@ -30,7 +30,14 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import col, select
 
 from .. import layout
-from ..persistence import Method, MethodContract, MethodVersion, Module, get_session
+from ..persistence import (
+    Method,
+    MethodContract,
+    MethodVersion,
+    Module,
+    get_session,
+    stored_time_utc,
+)
 from ..persistence import project_root as get_project_root
 from ..version import (
     HeadMovedError,
@@ -45,7 +52,6 @@ from ..version import (
 from .advice import issues_url
 from .method_version import (
     VersionEntry,
-    as_utc,
     newest_entry,
     read_version_list,
     snapshot_code_fingerprint,
@@ -168,7 +174,7 @@ def _matches(row: MethodVersion, entry: VersionEntry) -> bool:
     return (row.code_fingerprint == entry.code_fingerprint
             and row.env_fingerprint == entry.env_fingerprint
             and row.recorded_at is not None
-            and as_utc(row.recorded_at) == entry.registered_datetime)
+            and stored_time_utc(row.recorded_at) == entry.registered_datetime)
 
 
 def _contract_from_tree(root: Path, entry: VersionEntry) -> dict | None:

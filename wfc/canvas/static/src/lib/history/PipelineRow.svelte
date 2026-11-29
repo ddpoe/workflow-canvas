@@ -27,6 +27,7 @@
     canvasPipelineId,
   } from '../builder/pipeline.js';
   import { showFlash } from '../builder/stores.js';
+  import { fitPipelineRequest } from '../shared/uiState.js';
   import {
     formatRelativeTime,
     formatTimestamp,
@@ -95,14 +96,19 @@
     if (!(await confirmReplaceIfDirty(pipelineLabel))) return;
     try {
       const json = await fetchPipelineDocument(row.pipelineId);
-      loadPipeline(json);
+      const loading = loadPipeline(json);
       // Action 1: take on the loaded pipeline's identity — subsequent
       // gates (Toolbar import, RunDetailPanel actions) will scope the
       // running-block to this id.  pipeline.json itself carries
       // no pipeline_id field; the directory name (= row.pipelineId
       // prop) is the authoritative source.
       canvasPipelineId.set(row.pipelineId);
-      showFlash(`Loaded ${pipelineLabel} into canvas`, 'success');
+      // The load's own notice about links it left out stays up in place of this one.
+      const loaded = await loading;
+      // The pipeline is on the canvas: bring all of it into view. A load
+      // that failed asks for no fit.
+      fitPipelineRequest.set(true);
+      if (loaded.leftOut.length === 0) showFlash(`Loaded ${pipelineLabel} into canvas`, 'success');
     } catch (err) {
       const code = err instanceof Error ? err.message : String(err);
       if (code === 'PIPELINE_DOCUMENT_NOT_FOUND') {

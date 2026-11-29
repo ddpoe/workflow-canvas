@@ -146,6 +146,7 @@ def test_every_reader_refuses_an_older_manifest_naming_each_env(
     assert path.read_bytes() == before
 
 
+@pytest.mark.usefixtures("quiet_update_check")
 @workflow(
     purpose="On a version-2 env manifest, wfc register-env <name> --force for "
             "one byo env (Docker faked) succeeds and writes version 3: that "

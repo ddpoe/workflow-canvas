@@ -78,6 +78,33 @@ def test_several_files_into_a_single_input_refused_at_both_moments():
     assert [s.node_id for s in pipeline.steps] == ["m1"]
 
 
+@pytest.mark.parametrize("slot_key", ["target_slot", "targetHandle", None])
+@workflow(purpose="A reference fan-in into a single input gets one verdict "
+                  "from structural validation and from the load, in the same "
+                  "words, whether the links write the slot as target_slot, as "
+                  "targetHandle or leave it out for the method's only input")
+def test_a_reference_fan_in_is_refused_alike_however_the_slot_is_written(slot_key):
+    document = _reference_doc()
+    document["nodes"][2]["env"] = "e"
+    document["samples"] = ["S1"]
+    for link in document["links"]:
+        del link["targetHandle"]
+        if slot_key:
+            link[slot_key] = "data"
+    outputs = {ref: {"output_paths": {"out": f"/runs/{ref}/out.csv"},
+                     "sample": "S1", "method": "m"} for ref in ("r1", "r2")}
+    expected = ("Input 'data' on node 'm1' takes one file, but 2 files reach it "
+                "(several links, or a selector that bundles its samples). "
+                "Declare `multiple: true` on the input in method.yaml if the "
+                "method collects several files, or wire one file into it.")
+
+    assert validate_structure(document, _contract_map(None))["errors"] == [expected]
+    with pytest.raises(ValueError) as refused:
+        load_pipeline(document, contract_map=_contract_map(None),
+                      reference_outputs=outputs)
+    assert str(refused.value) == expected
+
+
 def test_multiple_must_be_a_boolean(tmp_path):
     (tmp_path / "method.yaml").write_text(
         "inputs:\n  data:\n    type: .csv\n    multiple: several\n"

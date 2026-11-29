@@ -1,4 +1,4 @@
-<!-- generated from pm_mvp::docs/consumer/how-to/check-and-run @ 53cb63e80b0e; do not edit -->
+<!-- generated from pm_mvp::docs/consumer/how-to/check-and-run @ 27ddf7cd7271; do not edit -->
 
 # Check and Run a Pipeline
 
@@ -24,6 +24,8 @@ A cached row links to the run it reuses. Any edit clears the statuses until you 
 ## Validate
 
 **Validate** checks the graph against the registered methods and lists any problems, such as an unknown method or a method node with nothing feeding it. A valid graph shows "Workflow is valid!".
+
+In the terminal, `wfc check-pipeline` and `wfc run-pipeline` print one line for each node that runs a draft, as a warning when the method has a registered version (`...; newest registered version is vN`).
 
 To name a pipeline, save it to a file or load one, see [Name, Save and Load a Pipeline](wire-a-pipeline.md#name-save-and-load-a-pipeline).
 

@@ -135,6 +135,73 @@ def test_check_pipeline_gives_canvas_validates_verdict(kind, cli, tmp_project,
     assert error_lines(result.stderr) == [f"ERROR: {e}" for e in canvas["errors"]]
 
 
+def _link(source: str, target: str, key: str | None, slot: str = "data") -> dict:
+    """A link whose fed slot is written under ``key``, or left out for None."""
+    link = {"source": source, "target": target}
+    if key:
+        link[key] = slot
+    return link
+
+
+def _fan_document(target: dict, key: str | None, second_slot: str = "data") -> dict:
+    """Two ``fit`` steps feeding one node: ``fitA`` at ``data``, ``fitB`` at ``second_slot``."""
+    def fit(node_id: str) -> dict:
+        return {"id": node_id, "type": "method", "module": M, "method": "fit",
+                "params": {"count": 2}}
+    return {
+        "name": "slots", "samples": ["S1"],
+        "nodes": [{"id": "sel", "type": "input_selector", "fan_mode": "out",
+                   "samples": ["S1"]}, fit("fitA"), fit("fitB"), target],
+        "links": [_link("sel", "fitA", key), _link("sel", "fitB", key),
+                  _link("fitA", target["id"], key),
+                  _link("fitB", target["id"], key, second_slot)],
+    }
+
+
+@pytest.mark.usefixtures("quiet_update_check")
+@workflow(purpose="A link gets one verdict from check-pipeline and run-pipeline "
+                  "whichever key names its slot: two links into two slots pass "
+                  "the check and launch whether written as targetHandle or "
+                  "target_slot; two links into one slot, written as target_slot, "
+                  "as targetHandle or with the slot left out, are refused by "
+                  "each verb in one set of words")
+def test_a_links_slot_key_does_not_change_either_verbs_verdict(cli, tmp_project,
+                                                              monkeypatch, tmp_path):
+    _register_project(tmp_project, monkeypatch)
+    pair = {"id": "pair", "type": "method", "module": M, "method": "pair",
+            "params": {}}
+    last_fit = {"id": "fitC", "type": "method", "module": M, "method": "fit",
+                "params": {"count": 2}}
+
+    for key in ("targetHandle", "target_slot"):
+        path = write_document(tmp_path, f"two-slots-{key}",
+                              _fan_document(pair, key, second_slot="ref"))
+        checked = cli("check-pipeline", "--pipeline", path, "--json")
+        assert checked.returncode == 0, (key, checked.stderr)
+        assert json.loads(checked.stdout)["valid"] is True
+        result, launches = launching(cli, "run-pipeline", "--pipeline", path)
+        assert result.returncode == 0, (key, result.stderr)
+        assert len(launches) == 1, key
+
+    checks, runs = {}, {}
+    for key in ("targetHandle", "target_slot", None):
+        path = write_document(tmp_path, f"one-slot-{key}", _fan_document(last_fit, key))
+        checked = cli("check-pipeline", "--pipeline", path, "--json")
+        assert checked.returncode == 1, (key, checked.stdout)
+        checks[key] = json.loads(checked.stdout)["errors"]
+        result, launches = launching(cli, "run-pipeline", "--pipeline", path)
+        assert result.returncode != 0 and not launches, (key, result.stderr)
+        runs[key] = error_lines(result.stderr)
+    assert checks["targetHandle"] == [
+        "Input slot 'data' on node 'fitC' has 2 incoming edges; only one edge "
+        "per slot is supported. Sources: fitA, fitB."]
+    assert checks["target_slot"] == checks[None] == checks["targetHandle"]
+    assert len(runs["targetHandle"]) == 1
+    assert "Input 'data' on node 'fitC' takes one file" in runs["targetHandle"][0]
+    assert runs["target_slot"] == runs[None] == runs["targetHandle"]
+
+
+@pytest.mark.usefixtures("quiet_update_check")
 @workflow(purpose="Case 6: a document check-pipeline passes is one run-pipeline "
                   "accepts: check-pipeline exits 0 and canvas Validate agrees, "
                   "then run-pipeline launches the engine once and exits 0")

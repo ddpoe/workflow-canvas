@@ -548,7 +548,7 @@ def resolve_input(run_id: int, slot: str | None = None) -> str | None:
     Outcomes, reported on stderr:
       CACHE       -- archived and complete in the local DVC cache; return
                      its path (a directory's checkout).
-      ARCHIVE     -- pre-archive and its run-archive file exists; return it.
+      RUN-FOLDER  -- pre-archive and its run-archive file exists; return it.
       REMOTE-PULL -- pushed, not local; pulled, then return its path.
       FAIL        -- missing or the pull did not materialize it (raises
                      InputUnavailableError), or the checkout failed (None).
@@ -648,7 +648,7 @@ def resolve_input(run_id: int, slot: str | None = None) -> str | None:
         if not ro.content_hash:
             path = run_archive_path(ro, project_dir)
             if output_location(ro, project_dir) == OUTPUT_LOCAL:
-                print(f"resolve_input: ARCHIVE (run {run_id})", file=sys.stderr)
+                print(f"resolve_input: RUN-FOLDER (run {run_id})", file=sys.stderr)
                 return str(path)
             if _is_marked_changed(ro):
                 reason = (

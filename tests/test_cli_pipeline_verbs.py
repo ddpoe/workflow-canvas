@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 
+import pytest
 from axiom_annotations import Step, workflow
 
 from tests.conftest import stub_readiness_probes
@@ -39,6 +40,7 @@ from wfc import layout
 
 
 
+@pytest.mark.usefixtures("quiet_update_check")
 @workflow(purpose="Case 7, CLI half: for each loader refusal kind (missing file, "
                   "bad JSON, a non-object, an unregistered method, a Graph "
                   "refusal, a non-mapping param_sets, an undeclared variable, an "
@@ -224,6 +226,7 @@ def test_run_method_prints_a_refused_param_before_saving(cli, tmp_project,
     assert launches == [] and "Traceback" not in result.stderr
 
 
+@pytest.mark.usefixtures("quiet_update_check")
 @workflow(purpose="Case 3, CLI line: run-pipeline over a document whose draft the "
                   "draft preflight refuses (its method.yaml names an env that is "
                   "not registered: a fail of the Registration check) exits 1 with "
@@ -268,6 +271,83 @@ def test_run_pipeline_prints_the_draft_preflight_s_refusal(cli, tmp_project,
     assert any(re.match(r"  node 'mid': .*Registration check.*no-such-env", line)
                for line in lines[1:]), result.stderr
     assert launches == []
+
+
+def _git(root, *argv) -> None:
+    """Run one git command in *root* as the user would, with an identity."""
+    import subprocess
+
+    subprocess.run(["git", "-c", "user.email=wfc@wfc", "-c", "user.name=wfc", *argv],
+                   cwd=root, check=True, capture_output=True)
+
+
+@pytest.mark.usefixtures("quiet_update_check")
+@workflow(purpose="run-pipeline on a project whose tracked files have "
+                  "uncommitted changes is refused before the launch, exit 1, in "
+                  "one ERROR: line carrying the git check's own message and fix "
+                  "hint (the words wfc doctor and the canvas use), and writes "
+                  "nothing: no run row, no pipeline entry, no pipeline folder, no "
+                  "engine launch; an untracked file does not block; once the "
+                  "change is committed the same command runs")
+def test_run_pipeline_refuses_a_dirty_tree_before_launch_and_writes_nothing(
+        cli, tmp_project, monkeypatch, tmp_path):
+    from sqlalchemy import text
+
+    from tests.fixtures.fakes import restore_readiness_probe
+    from wfc.execution.readiness import check_git
+    from wfc.persistence import get_session
+
+    def recorded() -> tuple:
+        pipelines = layout.pipelines_dir(project.root)
+        with get_session() as session:
+            return (session.exec(text("select count(*) from pipeline_runs")).one()[0],
+                    session.exec(text("select count(*) from runs")).one()[0],
+                    sorted(p.name for p in pipelines.iterdir())
+                    if pipelines.is_dir() else [])
+
+    口 = Step(step_num=1, name="A registered project, the git check left real",
+             purpose="Production registration through the harness, which commits "
+                     "the tree; Docker is said to be up, git is asked for real")
+    project = docker_up_project(tmp_project, monkeypatch,
+                                node("fit", inputs=[wire(SELECTOR_ID)]))
+    restore_readiness_probe(monkeypatch, "git")
+    path = write_document(tmp_path, "good", fit_document())
+    notes = project.root / "notes.txt"
+    notes.write_text("first\n", encoding="utf-8")
+    _git(project.root, "add", "notes.txt")
+    _git(project.root, "commit", "-m", "notes")
+    before = recorded()
+
+    口 = Step(step_num=2, name="An untracked file does not block",
+             purpose="The pipeline runs with a file git does not track beside it")
+    (project.root / "scratch.txt").write_text("untracked\n", encoding="utf-8")
+    result, launches = launching(cli, "run-pipeline", "--pipeline", path)
+    assert result.returncode == 0, result.stderr
+    assert len(launches) == 1
+    ran = recorded()
+    assert ran != before
+
+    口 = Step(step_num=3, name="Change a tracked file and run",
+             purpose="Exit 1; the one ERROR: line is the git check's message and "
+                     "fix hint; no traceback; nothing launched or recorded")
+    notes.write_text("second\n", encoding="utf-8")
+    check = check_git(project.root)
+    assert check.status == "fail"
+    result, launches = launching(cli, "run-pipeline", "--pipeline", path)
+    assert result.returncode == 1, result.stderr
+    assert error_lines(result.stderr) == [f"ERROR: {check.message} {check.fix_hint}"], \
+        result.stderr
+    assert "uncommitted changes to tracked files" in result.stderr
+    assert "Traceback" not in result.stderr + result.stdout
+    assert launches == []
+    assert recorded() == ran
+
+    口 = Step(step_num=4, name="Commit, and it runs",
+             purpose="The same command launches the engine once")
+    _git(project.root, "commit", "-am", "second")
+    result, launches = launching(cli, "run-pipeline", "--pipeline", path)
+    assert result.returncode == 0, result.stderr
+    assert len(launches) == 1 and recorded() != ran
 
 
 def test_run_method_and_run_pipeline_argument_rules(cli, tmp_project, monkeypatch):

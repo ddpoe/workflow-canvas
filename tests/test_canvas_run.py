@@ -1211,6 +1211,74 @@ def test_status_endpoint_surfaces_structured_error(client):
 
 
 # =============================================================================
+# The editable copy names every link end by its slot
+# =============================================================================
+
+
+def _link_keys(document: dict) -> set[str]:
+    """Every key the document's links carry."""
+    return {key for link in document["links"] for key in link}
+
+
+def test_a_submission_with_handle_keys_records_an_editable_copy_with_slot_keys(client):
+    """The canvas posts ``sourceHandle`` / ``targetHandle``; the record says slots.
+
+    The editable copy is the submitted form with its link ends renamed and
+    nothing else changed.
+    """
+    captured: dict = {}
+
+    def fake_run_pipeline(**kwargs):
+        captured.update(kwargs)
+        return 0
+
+    payload = _make_pipeline_input()
+    assert {"sourceHandle", "targetHandle"} <= _link_keys(payload)
+    with stub_pipeline_submission(run_pipeline=fake_run_pipeline):
+        resp = client.post("/api/workflow/run", json=payload)
+        assert resp.status_code == 200, resp.text
+        _active_jobs[resp.json()["job_id"]]["thread"].join(timeout=5)
+
+    editable = json.loads(
+        (Path(captured["pipeline_path"]).parent / "pipeline.editable.json")
+        .read_text(encoding="utf-8"))
+    assert _link_keys(editable) == {"source", "target", "source_slot", "target_slot"}
+    renamed = {"sourceHandle": "source_slot", "targetHandle": "target_slot"}
+    assert editable["links"] == [
+        {renamed.get(key, key): value for key, value in link.items()}
+        for link in payload["links"]]
+    assert {key: value for key, value in editable.items() if key != "links"} == {
+        key: value for key, value in payload.items() if key != "links"}
+
+
+def test_a_launch_frozen_from_a_handle_keyed_file_records_slot_keys(tmp_path):
+    """``freeze_launch_documents`` writes the editable copy named by slot.
+
+    Everything else of the pre-substitution document is as handed in.
+    """
+    from wfc import layout
+    from wfc.execution.lifecycle import freeze_launch_documents
+
+    document = {
+        "name": "handles", "samples": ["s1"],
+        "variables": {"quality": {"type": "number", "value": 0.9}},
+        "nodes": [{"id": "a", "type": "method", "module": "m", "method": "one",
+                   "params": {"q": {"$var": "quality"}}},
+                  {"id": "b", "type": "method", "module": "m", "method": "two",
+                   "params": {}}],
+        "links": [{"source": "a", "target": "b",
+                   "sourceHandle": "out", "targetHandle": "table"}],
+    }
+
+    frozen = freeze_launch_documents(tmp_path, document, {**document, "variables": {}})
+
+    editable = json.loads(layout.pipeline_editable_doc_path(
+        tmp_path, frozen.pipeline_id).read_text(encoding="utf-8"))
+    assert editable == {**document, "links": [
+        {"source": "a", "target": "b", "source_slot": "out", "target_slot": "table"}]}
+
+
+# =============================================================================
 # Variables on the canvas submission path
 # =============================================================================
 

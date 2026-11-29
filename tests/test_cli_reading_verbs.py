@@ -88,6 +88,10 @@ def test_show_run_prints_a_failed_runs_error_and_its_stderr_tail(cli, tmp_projec
     result = cli("show-run", "--run", str(run_id), "--log", "stderr")
     assert result.returncode == 1 and result.stdout == ""
     assert f"has no stderr log at {stderr_log}" in result.stderr
+    lines = cli("show-run", "--run", str(run_id)).stdout.splitlines()
+    assert "stderr log: -" in lines and f"stderr log: {stderr_log}" not in lines
+    body = json.loads(cli("show-run", "--run", str(run_id), "--json").stdout)
+    assert body["stderr_log"] is None and body["stdout_log"]
 
 
 @workflow(purpose="Case 12, CLI half: wfc show-run on a failed draft step's draft "
@@ -113,6 +117,101 @@ def test_show_run_reads_a_failed_draft_step_by_its_draft_string(cli, tmp_project
     assert lines[-1] == f"  {_LINES[-1]}"
 
 
+def _printed_paths(result) -> dict[str, str]:
+    """The SLOT -> PATH cells of show-run's output table."""
+    lines = result.stdout.splitlines()
+    start = lines.index("Outputs:") + 2
+    rows = {}
+    for line in lines[start:]:
+        if not line.startswith("  ") or len(line.split()) < 3:
+            break
+        slot, _state, path = line.split(maxsplit=2)
+        rows[slot] = path.strip()
+    return rows
+
+
+@workflow(purpose="wfc show-run prints only paths that exist: an output still in "
+                  "its run folder at its run-folder path, a stored one at the "
+                  "path wfc export --path gives; a cache-hit run prints its "
+                  "source's outputs and 'no logs: cache hit of run N' in place "
+                  "of log paths; --json carries the same, null for no log")
+def test_show_run_prints_paths_that_exist_and_names_a_cache_hits_source(
+        cli, tmp_project, monkeypatch):
+    from pathlib import Path
+
+    from wfc.storage import archive_outputs
+
+    _images(monkeypatch)
+    scenario = Scenario(
+        nodes=[selector(), node("a", inputs=[wire(SELECTOR_ID)]),
+               node("b", inputs=[wire("a")])],
+        samples=["s1"])
+
+    口 = Step(step_num=1, name="Run a two-step pipeline",
+             purpose="Two recorded runs whose outputs are still in their run folders")
+    first = run_scenario(scenario, root=tmp_project, monkeypatch=monkeypatch)
+    run_ids = [first.runs[(n, "s1", "default")].run_id for n in ("a", "b")]
+
+    口 = Step(step_num=2, name="show-run before the outputs are stored",
+             purpose="Each path printed is the run-folder file, and it exists; "
+                     "both log lines name files that exist")
+    for run_id in run_ids:
+        result = cli("show-run", "--run", str(run_id))
+        assert result.returncode == 0, result.stderr
+        paths = _printed_paths(result)
+        assert paths and all(Path(p).is_file() for p in paths.values()), result.stdout
+        for which in ("stdout", "stderr"):
+            line = next(ln for ln in result.stdout.splitlines()
+                        if ln.startswith(f"{which} log: "))
+            assert Path(line.split(": ", 1)[1]).is_file(), line
+
+    口 = Step(step_num=3, name="Store the outputs, then show-run again",
+             purpose="The run-folder files are gone; each path printed is the "
+                     "one wfc export --path gives, and it exists")
+    before = _printed_paths(cli("show-run", "--run", str(run_ids[0])))
+    archive_outputs(tmp_project)
+    assert not any(Path(p).exists() for p in before.values())
+    for run_id in run_ids:
+        paths = _printed_paths(cli("show-run", "--run", str(run_id)))
+        assert paths
+        for slot, path in paths.items():
+            exported = cli("export", "--run", str(run_id), "--slot", slot, "--path")
+            assert path == exported.stdout.strip() and Path(path).is_file()
+
+    口 = Step(step_num=4, name="Run the pipeline again: every step is a cache hit",
+             purpose="Two audit rows that own no outputs and no logs")
+    second = run_scenario(scenario, root=tmp_project, monkeypatch=monkeypatch)
+    hit_ids = [second.runs[(n, "s1", "default")].run_id for n in ("a", "b")]
+    assert not set(hit_ids) & set(run_ids)
+
+    口 = Step(step_num=5, name="show-run on each cache hit",
+             purpose="Its source's outputs at paths that exist, the no-logs line "
+                     "in place of the two log lines and the tail; --json the same; "
+                     "--log names the run to read")
+    for hit_id, source_id in zip(hit_ids, run_ids, strict=True):
+        result = cli("show-run", "--run", str(hit_id))
+        assert result.returncode == 0, result.stderr
+        lines = result.stdout.splitlines()
+        assert lines[0] == f"Run {hit_id}: completed"
+        assert lines[-1] == f"no logs: cache hit of run {source_id}"
+        assert not any(ln.startswith(("stdout log", "stderr log", "stderr:"))
+                       for ln in lines)
+        paths = _printed_paths(result)
+        assert paths == _printed_paths(cli("show-run", "--run", str(source_id)))
+        assert all(Path(p).is_file() for p in paths.values())
+
+        body = json.loads(cli("show-run", "--run", str(hit_id), "--json").stdout)
+        assert body["cache_source_run_id"] == source_id
+        assert (body["stdout_log"], body["stderr_log"]) == (None, None)
+        assert body["stderr_tail"] == []
+        assert {o["slot"]: o["path"] for o in body["outputs"]} == paths
+
+        result = cli("show-run", "--run", str(hit_id), "--log", "stderr")
+        assert result.returncode == 1 and result.stdout == ""
+        assert f"cache hit of run {source_id}" in result.stderr
+        assert f"wfc show-run --run {source_id} --log stderr" in result.stderr
+
+
 def _one_json_object(result) -> dict:
     """stdout is exactly one JSON object carrying ``ok``."""
     body = json.loads(result.stdout)
@@ -120,6 +219,7 @@ def _one_json_object(result) -> dict:
     return body
 
 
+@pytest.mark.usefixtures("quiet_update_check")  # doctor runs the update check
 def test_every_json_verb_prints_one_object_with_ok_and_exits_as_its_plain_form(
         cli, tmp_project, monkeypatch):
     """Case 13: each ``--json`` verb, on success and on a failure."""

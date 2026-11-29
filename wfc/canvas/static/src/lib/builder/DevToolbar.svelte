@@ -181,7 +181,7 @@
         {
           value: 'cancelled_stream',
           label: 'Cancelled heartbeat (upstream crash)',
-          hint: 'Single sample → faulty(crash) → heartbeat. Faulty fails; heartbeat never runs. Open heartbeat Output tab to see the "Cancelled because faulty failed" banner.',
+          hint: 'Single sample → faulty(crash) → heartbeat. Faulty fails; heartbeat never runs. Select the heartbeat node to see the "Upstream step failed: faulty" banner and its run link above the Inspector\'s tabs.',
         },
         {
           value: 'fault_only',

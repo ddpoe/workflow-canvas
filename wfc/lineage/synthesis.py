@@ -21,7 +21,8 @@ It reads only the records it is handed: no database, and no ``pipeline.json``.
    samples. Each run that recorded sample reads is fed from an input-selector
    head into each slot it recorded, one shared head per sample (a collapsed
    run's own fan-in head for its bundle). A run that recorded no reads is fed
-   only if it is a root, into its first input slot.
+   only if it is a root: one link from a head, naming the input of the run's
+   first recorded parent row, or no input when the run recorded no parent.
 5. **Emit** the document, with the clicked run's samples.
 
 Synthesis follows input edges only. It does not wire a reuse edge, which would
@@ -271,11 +272,36 @@ def _mint_nodes(
     return node_id_for_run, nodes
 
 
+def _link(source: str, target: str, *, source_slot: str | None = None,
+          target_slot: str | None = None) -> dict[str, Any]:
+    """One link of the synthesised document.
+
+    Args:
+        source: The source node's id.
+        target: The target node's id.
+        source_slot: The output the link leaves, or ``None`` when the record
+            names none.
+        target_slot: The input the link feeds, or ``None`` when the record
+            names none.
+
+    Returns:
+        The link, carrying ``source_slot`` and ``target_slot`` only for the
+        ends that are named.
+    """
+    link: dict[str, Any] = {"source": source, "target": target}
+    if source_slot:
+        link["source_slot"] = source_slot
+    if target_slot:
+        link["target_slot"] = target_slot
+    return link
+
+
 @task(purpose="Wire one link per input edge inside the collected set, collapse "
               "a per-sample to __all__ boundary into one fan-in selector, feed "
               "each recorded sample read from its sample's shared head into the "
               "recorded slot, and feed a root with no recorded reads from a "
-              "head into its first input slot",
+              "head through one link naming the input of its first recorded "
+              "parent row, or no input when it recorded no parent",
       inputs="the records, the collected records, and each run's synthetic "
              "node id",
       outputs="the selector nodes, and the links")
@@ -288,8 +314,9 @@ def _wire_links(
 
     Each input-edge row gives a slot, a source run and the source run's
     output slot the input consumed. The source run maps to its synthetic node
-    id, the slot becomes ``targetHandle``, and the recorded source slot
-    becomes ``sourceHandle`` (left unset when the input record names none).
+    id, the slot becomes the link's ``target_slot``, and the recorded source
+    slot becomes its ``source_slot`` (an end the record does not name is left
+    off the link).
 
     Aggregator collapse: a run whose sample is ``__all__``, with bundled samples
     and at least one per-sample parent inside the collected set, gets an
@@ -360,24 +387,12 @@ def _wire_links(
             # Per-sample parents → fan-in selector
             for parent_row in in_set_parents:
                 src_run_id = parent_row["sourceRunId"]
-                links.append(
-                    {
-                        "source": node_id_for_run[src_run_id],
-                        "target": sel_id,
-                        "sourceHandle": parent_row.get("sourceSlot"),
-                        "targetHandle": None,
-                    }
-                )
+                links.append(_link(node_id_for_run[src_run_id], sel_id,
+                                   source_slot=parent_row.get("sourceSlot")))
             # fan-in selector → aggregator
             target_slot = in_set_parents[0].get("slot")
-            links.append(
-                {
-                    "source": sel_id,
-                    "target": node_id_for_run[run.id],
-                    "sourceHandle": "output",
-                    "targetHandle": target_slot,
-                }
-            )
+            links.append(_link(sel_id, node_id_for_run[run.id],
+                               source_slot="output", target_slot=target_slot))
             continue
 
         for parent_row in run.parents or []:
@@ -388,14 +403,9 @@ def _wire_links(
                 # or missing). Skip the edge — the downstream node still
                 # renders, just with one fewer wire.
                 continue
-            links.append(
-                {
-                    "source": node_id_for_run[src_run_id],
-                    "target": node_id_for_run[run.id],
-                    "sourceHandle": parent_row.get("sourceSlot"),
-                    "targetHandle": slot,
-                }
-            )
+            links.append(_link(node_id_for_run[src_run_id], node_id_for_run[run.id],
+                               source_slot=parent_row.get("sourceSlot"),
+                               target_slot=slot))
 
     in_set = set(node_id_for_run.keys())
     # One head per sample, shared by every run that reads it in any role:
@@ -440,36 +450,27 @@ def _wire_links(
                 sample_on_slot.setdefault(row.get("slot"), row.get("sample") or "")
             bundle_head = fan_in_head(run) if is_aggregator else None
             for slot, sample in sample_on_slot.items():
-                links.append(
-                    {
-                        "source": bundle_head or sample_head(sample),
-                        "target": node_id_for_run[run.id],
-                        "sourceHandle": "output",
-                        "targetHandle": slot,
-                    }
-                )
+                links.append(_link(bundle_head or sample_head(sample),
+                                   node_id_for_run[run.id],
+                                   source_slot="output", target_slot=slot))
             continue
 
         # No recorded reads (a run recorded before sample rows existed):
-        # only a root is fed, from a head into its first input slot.
+        # only a root (no parent inside the collected set) is fed, by one
+        # link from a head.
         if any(p.get("sourceRunId") in in_set for p in (run.parents or [])):
             continue
         selector_id = (
             fan_in_head(run) if is_aggregator else sample_head(run.dataSource or "")
         )
-        # ``None`` (when run.parents is empty) lets SvelteFlow attach to the
-        # node's first input handle, the primary slot, rather than a guessed
-        # name like "data" that may not match the method's contract (e.g.
-        # ``merge_dec`` has slot ``sources``).
+        # The link names the input of the run's first recorded parent row.
+        # A run with no parent rows records no input name: its link names
+        # no input, rather than a guessed name like "data" that may not
+        # match the method's contract (e.g. ``merge_dec`` has slot
+        # ``sources``).
         target_slot = run.parents[0].get("slot") if run.parents else None
-        links.append(
-            {
-                "source": selector_id,
-                "target": node_id_for_run[run.id],
-                "sourceHandle": "output",
-                "targetHandle": target_slot,
-            }
-        )
+        links.append(_link(selector_id, node_id_for_run[run.id],
+                           source_slot="output", target_slot=target_slot))
 
     return selectors, links
 

@@ -205,12 +205,30 @@ def test_the_registry_routes_list_what_registration_lists(client, registry_proje
          "methods": m.methods, "source": m.source, "color": m.color}
         for m in listed_modules]
     assert all(m.color for m in listed_modules)
-    assert [{k: v for k, v in row.items() if k != "runCount"}
+    assert [{k: v for k, v in row.items() if k not in ("runCount", "registered_at")}
             for row in samples] == [
         {"name": s.name, "source": s.source, "size": s.size, "hash": s.hash,
-         "pushed": s.pushed, "registered_at": s.registered_at,
-         "file_type": s.file_type}
+         "pushed": s.pushed, "file_type": s.file_type}
         for s in listed_samples]
+    assert [_same_instant_with_its_zone(row["registered_at"], s.registered_at)
+            for row, s in zip(samples, listed_samples)] == [True] * len(samples)
+
+
+def _same_instant_with_its_zone(shown: str | None, listed: str | None) -> bool:
+    """Whether a route's time is a listing's time, the same instant with its zone named.
+
+    A listing gives a stored time as UTC with no zone; the route names the
+    zone, so a browser does not read it as its own local time.
+    """
+    from datetime import UTC, datetime
+
+    if listed is None or shown is None:
+        return listed is None and shown is None
+    route_time = datetime.fromisoformat(shown)
+    stored = datetime.fromisoformat(listed)
+    if stored.tzinfo is None:
+        stored = stored.replace(tzinfo=UTC)
+    return route_time.tzinfo is not None and route_time == stored
 
 
 @workflow(purpose="Case 11, CLI half: wfc list-methods, list-modules and "
@@ -242,8 +260,13 @@ def test_the_list_verbs_list_what_the_registry_routes_list(client, capsys):
     assert [{k: m[k] for k in ("name", "description", "contracts", "methods",
                                 "source", "color")}
             for m in listed("list-modules")] == modules
-    assert [{k: v for k, v in s.items()} for s in listed("list-samples")] == [
-        {k: v for k, v in s.items() if k != "runCount"} for s in samples]
+    cli_samples = listed("list-samples")
+    assert [{k: v for k, v in s.items() if k != "registered_at"}
+            for s in cli_samples] == [
+        {k: v for k, v in s.items() if k not in ("runCount", "registered_at")}
+        for s in samples]
+    assert [_same_instant_with_its_zone(shown["registered_at"], s["registered_at"])
+            for shown, s in zip(samples, cli_samples)] == [True] * len(samples)
 
     capsys.readouterr()
     assert cli_main(["list-methods"]) == 0
@@ -801,7 +824,13 @@ def test_list_envs_reshaped_row_carries_backend_run_stats_and_has_packages(
     assert row["backend"] == "pixi"
     assert row["has_packages"] is True
     assert row["run_count"] == 3
-    assert row["last_run_at"] is not None
+    # The time names its zone: a browser hours away from UTC, which reads a
+    # zoneless time as its own local time, reads the newest run's stored start.
+    from datetime import UTC, timedelta, timezone
+    answered = datetime.fromisoformat(row["last_run_at"])
+    if answered.tzinfo is None:
+        answered = answered.replace(tzinfo=timezone(timedelta(hours=-5)))
+    assert answered == datetime(2026, 4, 18, 14, 0, 0, tzinfo=UTC)
 
 
 def test_env_packages_endpoint_captured_vs_byo_and_agrees_with_list(

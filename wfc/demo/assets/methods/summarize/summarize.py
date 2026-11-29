@@ -17,6 +17,7 @@ def summarize(ctx):
         rows = list(csv.DictReader(f))
 
     group_by = ctx.params.get("group_by", "label")
+    print(f"Read {len(rows)} rows; grouping by {group_by}.")
 
     groups: dict = defaultdict(list)
     for row in rows:
@@ -28,8 +29,11 @@ def summarize(ctx):
         w.writerow([group_by, "n_cells", "mean_intensity"])
         for key in sorted(groups):
             vals = groups[key]
-            w.writerow([key, len(vals), round(sum(vals) / len(vals), 2)])
+            mean = round(sum(vals) / len(vals), 2)
+            w.writerow([key, len(vals), mean])
+            print(f"  {key}: {len(vals)} cells, mean intensity {mean}")
     ctx.save_artifact("summary", out_path)
+    print(f"Wrote {out_path.name}.")
 
     ctx.log_metric("n_groups", len(groups))
 

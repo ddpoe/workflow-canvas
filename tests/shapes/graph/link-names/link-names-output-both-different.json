@@ -1,0 +1,129 @@
+{
+  "id": "link-names-output-both-different",
+  "case": "link-names",
+  "note": "The link names its output under both keys with two values: it is left as written and refused.",
+  "document": {
+    "name": "link-names-output-both-different",
+    "nodes": [
+      {
+        "id": "s",
+        "type": "input_selector",
+        "method": "",
+        "module": "",
+        "params": {},
+        "samples": [
+          "s1"
+        ],
+        "source": "registered",
+        "fan_mode": "out"
+      },
+      {
+        "id": "p",
+        "type": "method",
+        "method": "split",
+        "module": "mod",
+        "params": {}
+      },
+      {
+        "id": "f",
+        "type": "method",
+        "method": "filter",
+        "module": "mod",
+        "params": {}
+      }
+    ],
+    "links": [
+      {
+        "source": "s",
+        "target": "p",
+        "target_slot": "data"
+      },
+      {
+        "source": "p",
+        "target": "f",
+        "source_slot": "right",
+        "sourceHandle": "left",
+        "target_slot": "data"
+      }
+    ],
+    "samples": [
+      "s1"
+    ]
+  },
+  "contract_map": {
+    "mod.join": {
+      "output_slots": {
+        "out": {
+          "type": "csv"
+        }
+      },
+      "input_slots": {
+        "data": {
+          "required": true
+        },
+        "other": {
+          "required": false
+        }
+      },
+      "script_path": "methods/join/join.py",
+      "env": "container:base"
+    },
+    "mod.split": {
+      "output_slots": {
+        "left": {
+          "type": "csv"
+        },
+        "right": {
+          "type": "csv"
+        }
+      },
+      "input_slots": {
+        "data": {
+          "required": true
+        }
+      },
+      "script_path": "methods/split/split.py",
+      "env": "container:base"
+    },
+    "mod.filter": {
+      "output_slots": {
+        "out": {
+          "type": "csv"
+        }
+      },
+      "input_slots": {
+        "data": {
+          "required": true
+        }
+      },
+      "script_path": "methods/filter/filter.py",
+      "env": "container:base"
+    }
+  },
+  "reference_outputs": {},
+  "expect": {
+    "links": [
+      {
+        "source": "s",
+        "target": "p",
+        "target_slot": "data"
+      },
+      {
+        "source": "p",
+        "target": "f",
+        "source_slot": "right",
+        "sourceHandle": "left",
+        "target_slot": "data"
+      }
+    ],
+    "errors": [
+      "Node 'p': the link to 'f' names its output twice and differently (source_slot 'right', sourceHandle 'left'). Keep \"source_slot\" and remove \"sourceHandle\"."
+    ]
+  },
+  "package": {
+    "answers": true
+  },
+  "client": {
+    "answers": true
+  }
+}

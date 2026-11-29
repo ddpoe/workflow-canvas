@@ -20,6 +20,7 @@ import json
 import subprocess
 from pathlib import Path
 
+import pytest
 from axiom_annotations import Step, workflow
 
 from tests.fixtures.fakes import (
@@ -30,6 +31,8 @@ from tests.fixtures.fakes import (
 from tests.fixtures.routes import init_test_project
 from tests.harness import Scenario, build_project, node, selector, wire
 from wfc.environments.docker import ImageNotFoundError
+
+pytestmark = pytest.mark.usefixtures("quiet_update_check")  # doctor runs the update check
 
 ENV = "image-io"
 HELD = "sha256:" + "c" * 64

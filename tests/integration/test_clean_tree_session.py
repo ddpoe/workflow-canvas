@@ -99,6 +99,7 @@ def _init(project: Path) -> None:
     reset_engine()
 
 
+@pytest.mark.usefixtures("quiet_update_check")
 @workflow(purpose="register-env over a real image commits .wfc/envs.json with "
                   "the image's captures folder, nothing else, and the tree is "
                   "clean afterwards")
@@ -123,6 +124,7 @@ def test_register_env_commits_the_manifest(session_project, minimal_image):
     assert _porcelain(project) == ""
 
 
+@pytest.mark.usefixtures("quiet_update_check")
 @workflow(
     purpose="A whole session -- init, register an env, a module, a method and "
             "a sample, restore the sample, run a pipeline -- leaves nothing wfc "

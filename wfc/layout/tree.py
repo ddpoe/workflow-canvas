@@ -46,6 +46,12 @@ PIPELINE_RECORD_LOCK_FILENAME = "pipeline_record.json.lock"
 #: The lock file beside the pipeline record that the close-out and the cancel
 #: of the pipeline hold, across processes, so only one of them walks.
 PIPELINE_CLOSE_OUT_LOCK_FILENAME = "close-out.lock"
+#: The project-wide lock file in the artifact store that the release of the
+#: engine's lock and every engine start hold, across processes.
+ENGINE_START_LOCK_FILENAME = "engine-start.lock"
+#: The ledger of engine starts beside it: one entry per engine wfc started in
+#: the project, read and written only while the engine-start lock is held.
+ENGINE_STARTS_FILENAME = "engine-starts.json"
 #: The run-completion sentinel Snakemake waits on.
 RUN_SENTINEL_FILENAME = ".complete"
 #: The run-id lineage sidecar beside the sentinel.
@@ -607,6 +613,16 @@ def pipeline_record_lock_path(root: Path, pipeline_id: str) -> Path:
 def pipeline_close_out_lock_path(root: Path, pipeline_id: str) -> Path:
     """Return the ``close-out.lock`` beside the record inside the pipeline run dir."""
     return pipeline_run_dir(root, pipeline_id) / PIPELINE_CLOSE_OUT_LOCK_FILENAME
+
+
+def engine_start_lock_path(root: Path) -> Path:
+    """Return the project-wide ``<root>/.wfc/runs/engine-start.lock``."""
+    return artifact_store(root) / ENGINE_START_LOCK_FILENAME
+
+
+def engine_starts_path(root: Path) -> Path:
+    """Return the project-wide ``<root>/.wfc/runs/engine-starts.json`` ledger."""
+    return artifact_store(root) / ENGINE_STARTS_FILENAME
 
 
 def pipeline_outcomes_dir(root: Path, pipeline_id: str) -> Path:

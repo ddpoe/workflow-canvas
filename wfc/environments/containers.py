@@ -10,9 +10,11 @@ Every container wfc starts carries labels that say whose it is:
   (:data:`RUN_LABEL`): the pipeline and the run a step container belongs
   to, recorded or draft. A dev-loop container carries neither.
 - ``wfc.creator`` (:data:`CREATOR_LABEL`): the wfc process that created a
-  container it never starts (the solve build's copy-out), as
-  ``<pid>:<creation time>``. Only that container carries it, with the
-  project label (:func:`copy_out_labels`).
+  container it never started, as ``<pid>:<creation time>``
+  (:func:`creator_label`, :func:`parse_creator_label`). wfc creates no such
+  container now; an earlier wfc did while registering a conda env (with the
+  project label), and ``wfc prune-envs`` still reads the label to place one
+  it left.
 
 :func:`container_labels` builds the label set a launch hands
 :func:`wfc.environments.argv.build_docker_command`. The labels are what a
@@ -147,26 +149,6 @@ def parse_creator_label(value: str) -> tuple[int, float] | None:
         return int(pid), float(created)
     except ValueError:
         return None
-
-
-def copy_out_labels(project_root: str | Path) -> dict[str, str]:
-    """Return the labels of a never-started container this wfc process creates.
-
-    The project label and the creator label naming this process (its pid
-    and creation time), so ``wfc prune-envs`` can tell a container this
-    process still holds from one a closed terminal or a crash left.
-
-    Args:
-        project_root: The project root (the project label).
-
-    Returns:
-        ``{label: value}``.
-    """
-    import psutil
-
-    created = psutil.Process(os.getpid()).create_time()
-    return {PROJECT_LABEL: project_label(project_root),
-            CREATOR_LABEL: creator_label(os.getpid(), created)}
 
 
 def _docker(args: Sequence[str], *, what: str):

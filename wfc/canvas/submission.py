@@ -126,7 +126,10 @@ def _enrich_pipeline(pipeline: PipelineInput) -> dict[str, Any]:
     """
     from ..execution.prepare import enrich_document
 
-    return enrich_document(pipeline.model_dump())
+    document = pipeline.model_dump()
+    # A link carries only the ends it names.
+    document["links"] = [link.model_dump(exclude_none=True) for link in pipeline.links]
+    return enrich_document(document)
 
 
 def _classify_pipeline_error(exc: Exception) -> dict[str, Any]:
@@ -396,12 +399,15 @@ def submit_pipeline(pipeline: PipelineInput, project_root: Path) -> SubmittedPip
     # Persist the pre-substitution form so History "Open in canvas" can
     # rehydrate the Pipeline Variables panel and per-row binding chips.
     # Writes the user-submitted shape (with `variables` block + `{$var}`
-    # refs intact). A run that lacks this sidecar falls back to
-    # pipeline.json.
+    # refs intact), its link ends named by slot (Graph's conversion). A run
+    # that lacks this sidecar falls back to pipeline.json.
+    from ..graph import links_named_by_slot
+
     editable_path = pipeline_dir / "pipeline.editable.json"
     try:
         editable_path.write_text(
-            json.dumps(pre_sub_dict, indent=2, default=str), encoding="utf-8"
+            json.dumps(links_named_by_slot(pre_sub_dict), indent=2, default=str),
+            encoding="utf-8"
         )
     except OSError:
         pass  # Sidecar is best-effort; submission still proceeds.

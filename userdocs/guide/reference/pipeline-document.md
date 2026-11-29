@@ -1,4 +1,4 @@
-<!-- generated from pm_mvp::docs/consumer/reference/pipeline-document @ 2d0f09b9fd2e; do not edit -->
+<!-- generated from pm_mvp::docs/consumer/reference/pipeline-document @ 7b668b0212fa; do not edit -->
 
 # Pipeline Document
 
@@ -36,8 +36,8 @@ Every node has an `id`, unique in the document, and a `type`: `method` (the defa
 |---|---|
 | `module`, `method` | The registered method. |
 | `params` | Parameter values by name. A parameter left out runs at the default its `method.yaml` declares. |
-| `version` | Optional pin to a registered version, such as `"v2"`, or `"draft"` to run the method's draft (made by `wfc try` or the canvas). A draft node and every node downstream of it run as drafts: nothing is recorded or cached. Without it the node runs the newest version. A downloaded pipeline JSON pins every node to the version it ran. |
-| `folder` | With `"version": "draft"`: the draft's folder, as an absolute path. Leave it out to run the method's current draft. |
+| `version` | Optional pin to a registered version, such as `"v2"`, or `"draft"` to run the method's draft (made by `wfc try` or the canvas). A draft node and every node downstream of it run as drafts: nothing is recorded or cached. `wfc check-pipeline` and `wfc run-pipeline` print a line for each node that runs a draft, as a warning when the method has a registered version. Without it the node runs the newest version. A downloaded pipeline JSON pins every node to the version it ran. |
+| `folder` | With `"version": "draft"`: the draft's folder, as a path relative to the project root or absolute. Leave it out to run the method's current draft. |
 
 **Input selector** (`"type": "input_selector"`). Chooses registered samples.
 
@@ -64,14 +64,13 @@ A link connects one node's output to another node's input.
 | `source` | The id of the node the data comes from. |
 | `target` | The id of the node it goes to. |
 | `source_slot` | Which output of the source, by the name its `method.yaml` declares. Needed when the source has several outputs. |
-| `target_slot` | Which input of the target. Defaults to `data`. |
-
-The Canvas writes `sourceHandle` and `targetHandle` for the two slots; they are read the same way.
+| `target_slot` | The input this link feeds. Required, unless the target method declares exactly one input, which the link then feeds. A link with no `target_slot` into a method with more than one input, or with none, is refused; the refusal names the link and lists the method's inputs. |
 
 These wirings are refused:
 
 - A method node with no incoming link, in a document that has an input selector or a run reference: there, only input selectors and run references start a pipeline.
 - Two links into one input, unless every link into it comes from a run reference and the input is declared `multiple: true`; then they arrive as a list, in link order.
+- A link that names one end twice and differently (`target_slot` and `targetHandle` with two values). The refusal names the key to keep.
 - A `source_slot` or `target_slot` that names an output or input the node's version of the method does not declare. The refusal names the node and the slot, and lists the declared ones.
 - An input nothing is connected to, unless its `method.yaml` declares it `required: false`. The refusal names the node and the input.
 - More than one file into an input that takes one file (an input without `multiple: true` in its `method.yaml`), such as a fan-in selector bundling several samples into it. The refusal names the node and the input.

@@ -18,7 +18,6 @@ reachable Docker daemon. The registry container is always removed.
 """
 from __future__ import annotations
 
-import os
 import uuid
 from pathlib import Path
 
@@ -26,6 +25,7 @@ import pytest
 from axiom_annotations import Step, workflow
 
 from tests.conftest import requires_docker
+from tests.integration.conftest import environ_with_home, turn_update_check_off
 from tests.fixtures.conftest import (
     init_test_project,
     register_sample_row,
@@ -61,7 +61,8 @@ pytestmark = [pytest.mark.integration, requires_docker]
                   "answers found for the pushed ref and missing for a tag it "
                   "does not hold")
 def test_a_pushed_env_image_is_pulled_by_digest_and_runs(
-        tmp_path: Path, minimal_image: str, monkeypatch) -> None:
+        tmp_path: Path, minimal_image: str, monkeypatch,
+        subprocess_home: Path) -> None:
     """Register pushes, the local copies go, the run pulls by digest."""
     from wfc.environments import docker as docker_runner
     from wfc.environments.captures import pushed_record
@@ -90,8 +91,11 @@ def test_a_pushed_env_image_is_pulled_by_digest_and_runs(
             init_test_project(proj)
             base = f"{registry}/wfcproj"
             set_registry_url(proj, base)
+            # register-env and run-pipeline, run in subprocesses below,
+            # would start wfc's update check.
+            turn_update_check_off(proj)
             _commit(proj, "registry: the live registry:2")
-            env = os.environ.copy()
+            env = environ_with_home(subprocess_home)
             env.pop("PYTHONPATH", None)
 
             口 = Step(step_num=2, name="Register the env, which pushes it",

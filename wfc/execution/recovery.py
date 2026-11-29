@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import enum
 import json
+import os
 import sys
 import threading
 import time
@@ -50,6 +51,26 @@ from axiom_annotations import AutoStep, Step, task, workflow
 from sqlmodel import select
 
 from .. import layout
+from ..orchestration import (
+    ENGINE_LOCK_NO_RECORD_LINE,
+    ENGINE_LOCK_REFUSAL_NO_RECORD,
+    EngineLocks,
+    EngineStart,
+    could_be_engine_name,
+    engine_lock_left_line,
+    engine_lock_refusal_left,
+    engine_lock_refusal_unreleased,
+    engine_lock_release_failed_line,
+    is_engine_command,
+    read_engine_locks,
+    recorded_engine,
+    remove_engine_locks,
+    unreadable_process,
+    unrecorded_engine_process,
+)
+from ..orchestration import (
+    ENGINE_LOCK_RELEASED_LINE as ENGINE_LOCK_RELEASED_LINE,
+)
 from ..persistence import (
     CANCEL_REASON_INTERRUPTED,
     Run,
@@ -57,6 +78,7 @@ from ..persistence import (
 )
 from ..storage import end_pipeline_samples, release_finished_runs
 from . import claim as _claim
+from . import engine_ledger as _ledger
 from .lifecycle import _write_cancelled_rows, cancel_pipeline, fail_pipeline
 from .pipeline_outcome import store_pipeline_outcome
 from .pipeline_record import (
@@ -136,6 +158,25 @@ def probe_process(identity: ProcessIdentity | None) -> ProcessState:
     if abs(now.created - identity.created) > CREATED_TOLERANCE_SECONDS:
         return ProcessState.REUSED
     return ProcessState.ALIVE
+
+
+def process_ended(identity: ProcessIdentity | None) -> bool:
+    """Whether a recorded process is known to have ended.
+
+    The one reading of "a dead try's step": the leftovers search
+    (:func:`wfc.execution.readiness.run_liveness`) and the draft-run store
+    (:func:`wfc.execution.draft.draft_run_in_progress`) both ask it of a
+    running draft step's recorded process.
+
+    Args:
+        identity: The process as the record names it, or None when nothing
+            was recorded.
+
+    Returns:
+        True when the process is gone or its pid now names another process;
+        False when it is alive or nothing was recorded (not known ended).
+    """
+    return probe_process(identity) in (ProcessState.GONE, ProcessState.REUSED)
 
 
 @task(purpose="The dead-or-alive rule: a pipeline is alive while its owner or "
@@ -345,8 +386,9 @@ _locks_guard = threading.Lock()
 
 
 @task(
-    purpose="Serialise the close-out and the cancel of one pipeline, across "
-            "threads (a re-entrant lock) and processes (the close-out lock file)",
+    purpose="Serialise the close-out, the cancel and the owner's record "
+            "removal of one pipeline, across threads (a re-entrant lock) and "
+            "processes (the close-out lock file)",
     inputs="project_root, pipeline_id",
     outputs="the lock held for the block",
     critical="The lock file is taken over only when the process holding it is "
@@ -362,7 +404,9 @@ def close_out_lock(project_root: Path | str, pipeline_id: str) -> Iterator[None]
     terminal and the canvas server's recovery never walk one pipeline at the
     same time. Within this process a re-entrant lock stands in front of it:
     threads queue on it, and the cancel closes the pipeline out while it
-    holds the lock. A missing run dir is made for the lock file and removed
+    holds the lock. A pipeline's owner takes it to remove the record
+    (``run_pipeline``), so a cancel under way finishes with the running rows
+    first. A missing run dir is made for the lock file and removed
     again when it is left empty; a waiter in another process whose run dir
     was removed that way while it waited makes it again. An id that is not a
     pipeline id never forms a path and is locked within this process only.
@@ -414,6 +458,366 @@ def close_out_lock(project_root: Path | str, pipeline_id: str) -> Iterator[None]
                 _depths.pop(key, None)
 
 
+@dataclass(frozen=True)
+class EngineLockOutcome:
+    """What became of the engine's lock in a project.
+
+    Attributes:
+        present: Whether a lock was there when it was looked at.
+        released: Whether it was released.
+        running: Who may still be running an engine in the project, in
+            Orchestration's words (a pipeline's engine on record, here or on
+            another machine; an engine process nothing on record names; a
+            process that cannot be read), so the lock was left alone; None
+            otherwise.
+        no_record: Whether the lock was left alone because a lock file names
+            no wfc pipeline, names several or cannot be read, or names a
+            pipeline with no engine on record for the project.
+        error: Why the release failed, or None.
+    """
+
+    present: bool
+    released: bool = False
+    running: str | None = None
+    no_record: bool = False
+    error: str | None = None
+
+    @property
+    def refusal(self) -> str | None:
+        """The failure's first line should an engine now fail on this lock.
+
+        Returns:
+            Orchestration's words for a lock that was left alone or could
+            not be released; None when no lock stays that wfc knows of.
+        """
+        if self.running is not None:
+            return engine_lock_refusal_left(self.running)
+        if self.no_record:
+            return ENGINE_LOCK_REFUSAL_NO_RECORD
+        if self.error is not None:
+            return engine_lock_refusal_unreleased(self.error)
+        return None
+
+
+def _process_table():
+    """Every process on this machine, as ``psutil.Process`` objects."""
+    import psutil
+
+    return psutil.process_iter()
+
+
+def _recorded_engine_alive(entry: _ledger.EngineEntry,
+                           here: _ledger.RunsWhere) -> bool:
+    """Whether the engine of an entry judged from here is still running.
+
+    A system that works a process's creation time out from its boot time
+    reports both differently after its clock is corrected, so the creation
+    time alone could make a live engine read as gone. The time between boot
+    and creation does not move with the clock; a match on either one counts.
+    A mistaken match says alive, which leaves the lock where it is.
+
+    Args:
+        entry: An entry written here or at an earlier boot of this machine.
+        here: The mark of where this process runs.
+
+    Returns:
+        True when a live process has the recorded pid and either its
+        creation time is the recorded one within
+        :data:`CREATED_TOLERANCE_SECONDS`, or its creation follows this
+        boot by what the recorded creation followed the recorded boot,
+        within the ledger's boot tolerance. False when no creation time was
+        recorded, no live process has the pid, or neither time agrees.
+    """
+    recorded = entry.engine
+    if recorded.created is None:
+        return False
+    now = process_identity(recorded.pid)
+    if now.created is None:
+        return False
+    if abs(now.created - recorded.created) <= CREATED_TOLERANCE_SECONDS:
+        return True
+    since_boot_then = recorded.created - entry.where.booted
+    since_boot_now = now.created - here.booted
+    return (abs(since_boot_now - since_boot_then)
+            <= _ledger.BOOT_TOLERANCE_SECONDS)
+
+
+def _recorded_engine_running(entries: list[_ledger.EngineEntry],
+                             here: _ledger.RunsWhere | None = None) -> str | None:
+    """Name an engine on record that is not known to be gone, if there is one.
+
+    An entry is judged by its engine process alone. One written elsewhere
+    (another machine, a Linux subsystem, a container, another process table)
+    cannot be judged from here and counts as running; one from here, in
+    this boot or an earlier one, counts while its engine is alive by
+    :func:`_recorded_engine_alive`.
+
+    Args:
+        entries: The entries to judge.
+        here: The mark of where this process runs; read now when None.
+
+    Returns:
+        Orchestration's words for the first entry not known to be gone: its
+        pipeline alone when it is from here, with the machine's name and
+        system when it is from elsewhere; None when every engine is gone.
+    """
+    if here is None:
+        here = _ledger.where_this_runs()
+    for entry in entries:
+        if entry.where.written(here) is _ledger.Written.ELSEWHERE:
+            there = entry.where
+            return recorded_engine(
+                entry.pipeline_id, there.machine, there.system,
+                same_place=(there.machine == here.machine
+                            and there.system == here.system))
+        if _recorded_engine_alive(entry, here):
+            return recorded_engine(entry.pipeline_id)
+    return None
+
+
+def _gone_here(entry: _ledger.EngineEntry, here: _ledger.RunsWhere) -> bool:
+    """Whether an entry was written here and its engine is gone."""
+    return (entry.where.written(here) is _ledger.Written.HERE
+            and not _recorded_engine_alive(entry, here))
+
+
+def _engine_process_in(root: Path) -> str | None:
+    """Name a live process that may be an engine working in the project.
+
+    A process counts when its command line is the engine's (Orchestration's
+    ``is_engine_command``), or when its command line cannot be read and its
+    name could be an engine's (Orchestration's ``could_be_engine_name``),
+    and its working directory is the project root or cannot be read.
+    """
+    import psutil
+
+    here = os.path.normcase(os.path.realpath(root))
+    for proc in _process_table():
+        try:
+            if proc.pid == os.getpid():
+                continue
+            try:
+                readable = is_engine_command(proc.cmdline())
+                who = unrecorded_engine_process(proc.pid)
+            except psutil.AccessDenied:
+                readable = could_be_engine_name(proc.name())
+                who = unreadable_process(proc.pid)
+            if not readable:
+                continue
+        except psutil.Error:
+            # Gone, or not even its name can be read: not known to be an engine.
+            continue
+        try:
+            cwd = proc.cwd()
+        except psutil.NoSuchProcess:
+            continue
+        except (psutil.Error, OSError):
+            return who
+        if not cwd or os.path.normcase(os.path.realpath(cwd)) == here:
+            return who
+    return None
+
+
+@contextmanager
+def _engine_start_lock(root: Path) -> Iterator[None]:
+    """Hold the project-wide lock around the engine's lock and an engine start."""
+    lock = layout.engine_start_lock_path(root)
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with hold_lock_file(lock):
+        yield
+
+
+def _drop_entries(root: Path, dropped: list[_ledger.EngineEntry]) -> None:
+    """Take entries off the ledger; a ledger that cannot be written stays.
+
+    An entry that stays can release nothing by itself: a lock is matched only
+    by the pipeline its own files name.
+    """
+    try:
+        _ledger.drop_engine_entries(root, dropped)
+    except OSError as exc:
+        print(f"[engine-lock] could not write the record of engine starts: "
+              f"{exc}", file=sys.stderr)
+
+
+def _stop_pipeline_containers(root: Path, pipeline_id: str) -> None:
+    """Stop a pipeline's labelled step containers; a stop that cannot finish is printed."""
+    from ..environments import container_labels, stop_containers
+
+    try:
+        stopped = stop_containers(container_labels(root, pipeline_id=pipeline_id))
+        if stopped.error is not None:
+            print(f"[engine-lock] pipeline {pipeline_id}'s containers may "
+                  f"still be running: {stopped.error}", file=sys.stderr)
+    except Exception as exc:  # noqa: BLE001 - best-effort, as at the cancel
+        print(f"[engine-lock] stopping pipeline {pipeline_id}'s containers "
+              f"raised: {exc}", file=sys.stderr)
+
+
+def _hold_back(locks: EngineLocks, entries: list[_ledger.EngineEntry],
+               here: _ledger.RunsWhere, root: Path) -> EngineLockOutcome | None:
+    """Why the lock files read may not be removed, or None when they may.
+
+    They may only when every one names exactly one wfc pipeline, every
+    pipeline named has entries and each was written here and its engine is
+    gone, and no live process that may be an engine works in the project.
+    """
+    if not locks.all_attributed:
+        return EngineLockOutcome(present=True, no_record=True)
+    named = [e for e in entries if e.pipeline_id in locks.pipelines]
+    if {e.pipeline_id for e in named} != set(locks.pipelines):
+        return EngineLockOutcome(present=True, no_record=True)
+    running = _recorded_engine_running(named, here) or _engine_process_in(root)
+    if running is not None:
+        return EngineLockOutcome(present=True, running=running)
+    return None
+
+
+def _release_if_idle(root: Path) -> EngineLockOutcome:
+    """The release itself; the caller holds the project-wide lock."""
+    locks = read_engine_locks(root)
+    entries = _ledger.read_engine_entries(root)
+    here = _ledger.where_this_runs()
+    if locks.all_read:
+        # Housekeeping: an engine that ran here and is gone, whose pipeline
+        # no lock file names, left nothing for its entry to explain.
+        _drop_entries(root, [e for e in entries
+                             if e.pipeline_id not in locks.mentioned
+                             and _gone_here(e, here)])
+    if not locks.present:
+        return EngineLockOutcome(present=False)
+    held = _hold_back(locks, entries, here, root)
+    if held is not None:
+        return held
+    # A step's container outlives the engine that started it and may still
+    # be writing: stop each named pipeline's before its lock goes.
+    for pipeline_id in locks.pipelines:
+        _stop_pipeline_containers(root, pipeline_id)
+    left = remove_engine_locks(locks)
+    if left:
+        error = "; ".join(left)
+        print(engine_lock_release_failed_line(error), file=sys.stderr)
+        return EngineLockOutcome(present=True, error=error)
+    _drop_entries(root, [e for e in entries if e.pipeline_id in locks.pipelines])
+    print(ENGINE_LOCK_RELEASED_LINE)
+    return EngineLockOutcome(present=True, released=True)
+
+
+def _release_failed(exc: BaseException) -> EngineLockOutcome:
+    """Print a release that failed; it is never raised."""
+    print(engine_lock_release_failed_line(exc), file=sys.stderr)
+    return EngineLockOutcome(present=True, error=str(exc))
+
+
+@task(purpose="Remove the engine's lock files in a project only when every "
+              "lock file present is read and names exactly one wfc pipeline, "
+              "every pipeline named has its entries on the ledger of engine "
+              "starts written here with their engines gone, and no live "
+              "process that may be an engine works in the project; then "
+              "stop those pipelines' labelled step containers, remove "
+              "exactly the files read, each while it is unchanged, and drop "
+              "those pipelines' entries; otherwise remove nothing and say "
+              "why. Each look also drops an entry written here whose engine "
+              "is gone and whose pipeline no lock file names",
+      inputs="project root",
+      outputs="EngineLockOutcome: released, left alone (for whom, or for want "
+              "of a record), or failed",
+      critical="Under the project-wide engine-start lock, which every engine "
+               "start holds too. That lock excludes starts in one process "
+               "table only, and two process tables can overwrite each "
+               "other's ledger write: an entry so lost makes its pipeline's "
+               "lock read as one wfc has no record of, and it is left alone. "
+               "A lock file is matched only by the pipeline its own contents "
+               "name, never by the ledger alone. An entry written elsewhere "
+               "or whose engine is alive is never dropped. An entry is "
+               "judged by its engine process, never by the pipeline's owner. "
+               "A process whose command line cannot be read counts as a "
+               "possible engine when it is named like one or like a Python "
+               "interpreter; one whose working directory cannot be read "
+               "counts as working here. Never raises: a failure is printed. "
+               "Nothing done under the lock waits on another wfc lock")
+def release_idle_engine_lock(project_root: Path | str) -> EngineLockOutcome:
+    """Remove the engine's lock files if they name only pipelines wfc has on record here as gone.
+
+    Asked when a pipeline ends (by its owner, or by the close-out when the
+    owner is gone). Reading and removing the lock files is Orchestration's;
+    one line is printed when a lock was released, and one on stderr when
+    the removal failed. A lock that is left alone prints nothing here: the
+    next launch says why.
+
+    Args:
+        project_root: The wfc project root.
+
+    Returns:
+        What became of the lock.
+    """
+    root = Path(project_root)
+    try:
+        with _engine_start_lock(root):
+            return _release_if_idle(root)
+    except Exception as exc:  # noqa: BLE001 - best-effort, as every ending
+        return _release_failed(exc)
+
+
+@task(purpose="Start an engine with the project's engine lock settled: hold "
+              "the project-wide engine-start lock, remove the lock files a "
+              "gone engine of wfc's left when the release's rule allows it, "
+              "keep holding until the engine process exists, and put that "
+              "process on record",
+      inputs="project root, the launching pipeline's id",
+      outputs="Orchestration's EngineStart for the block: the failure's first "
+              "line should the engine fail on a lock that stayed, and the "
+              "call that records the engine process",
+      critical="Never refuses and never raises: a lock that stays is left to "
+               "the engine and one line says why; an entry that cannot be "
+               "written is printed. The entry is written while the lock is "
+               "held, a read of what is on disk, changed and written back. "
+               "The engine-start lock excludes starts in one process table "
+               "only: across process tables two starts can overlap and "
+               "overwrite each other's entry, and a lost entry leaves its "
+               "pipeline's lock alone. No entry is dropped for want of a "
+               "lock")
+@contextmanager
+def engine_start(project_root: Path | str, pipeline_id: str) -> Iterator[EngineStart]:
+    """Hold the engine-start lock while an engine process is started.
+
+    Args:
+        project_root: The wfc project root.
+        pipeline_id: The pipeline being launched.
+
+    Yields:
+        The start's :class:`~wfc.orchestration.EngineStart`; start the
+        engine process inside the block and call its ``started`` with the
+        process's id.
+    """
+    root = Path(project_root)
+
+    def _record(pid: int) -> None:
+        try:
+            _ledger.add_engine_entry(root, pipeline_id, int(pid))
+        except Exception as exc:  # noqa: BLE001 - the launch goes on
+            print(f"[run_pipeline] could not put the engine process on "
+                  f"record: {exc}", file=sys.stderr)
+
+    with ExitStack() as held:
+        outcome = EngineLockOutcome(present=False)
+        locked = False
+        try:
+            held.enter_context(_engine_start_lock(root))
+            locked = True
+            outcome = _release_if_idle(root)
+            if outcome.running is not None:
+                print(engine_lock_left_line(outcome.running))
+            elif outcome.no_record:
+                print(ENGINE_LOCK_NO_RECORD_LINE)
+        except Exception as exc:  # noqa: BLE001 - the launch goes on
+            outcome = _release_failed(exc)
+        # The ledger is written only under the lock: a start that could not
+        # take it leaves no entry, and a lock it leaves is then never released.
+        yield EngineStart(lock_refusal=outcome.refusal,
+                          started=_record if locked else None)
+
+
 def _has_running_row(pipeline_id: str) -> bool:
     """Whether the pipeline has a running row."""
     with get_session() as session:
@@ -449,6 +853,8 @@ class CloseOut:
         closed: False when nothing was left to close: the pipeline had no
             record and no running row (another closer ended it first), so
             nothing was written, released or removed.
+        engine_lock: What became of the engine's lock in the project, or
+            None when nothing was closed.
     """
 
     pipeline_id: str
@@ -459,13 +865,16 @@ class CloseOut:
     record_removed: bool
     runs_cancelled: int = 0
     closed: bool = True
+    engine_lock: EngineLockOutcome | None = None
 
 
 @workflow(purpose="Close out a pipeline nothing is running any more: end its "
                   "running rows (failed as interrupted, or cancelled for the "
                   "user when a cancel was asked for), write a row for every "
                   "target still without one, ask Storage to release what the "
-                  "pipeline held, remove its record, and store its status and end",
+                  "pipeline held, remove its record, store its status and end, "
+                  "stop the pipeline's labelled containers, and release the "
+                  "engine's lock when the engines on record are gone",
           inputs="project root, pipeline id; the pipeline's record and rows",
           outputs="CloseOut: the rows ended and written, the samples removed",
           critical="only for a pipeline judged dead (or whose owner is gone after "
@@ -551,10 +960,32 @@ def close_out_pipeline(project_root: Path | str, pipeline_id: str, *,
 
         口 = AutoStep(step_num=8, name="Store the pipeline's status and end")
         store_pipeline_outcome(project_root, pipeline_id)
+
+        # A step's container outlives the engine that started it and may
+        # still be writing: stop the pipeline's before its lock goes. A stop
+        # that cannot finish is printed and the close-out carries on.
+        from ..environments import container_labels, stop_containers
+
+        try:
+            口 = AutoStep(step_num=9, name="Stop the pipeline's containers")
+            stopped = stop_containers(
+                container_labels(project_root, pipeline_id=pipeline_id))
+            if stopped.error is not None:
+                print(f"[close-out] pipeline {pipeline_id}'s containers may "
+                      f"still be running: {stopped.error}", file=sys.stderr)
+        except Exception as exc:  # noqa: BLE001 - best-effort, as every ending
+            print(f"[close-out] stopping pipeline {pipeline_id}'s containers "
+                  f"raised: {exc}", file=sys.stderr)
+
+        # The engine this pipeline ran was killed, or died with its owner,
+        # and left its lock; best-effort, a failure is printed inside.
+        口 = AutoStep(step_num=10, name="Remove the lock files that name only "
+                                       "pipelines on record here as gone")
+        lock = release_idle_engine_lock(project_root)
         return CloseOut(pipeline_id=pipeline_id, runs_failed=failed,
                         rows_written=written, user_cancelled=user,
                         samples_removed=removed, record_removed=gone,
-                        runs_cancelled=cancelled)
+                        runs_cancelled=cancelled, engine_lock=lock)
 
 
 @dataclass(frozen=True)
@@ -587,14 +1018,21 @@ class CancelOutcome:
                   "process tree when its identity matches, ask Environments to "
                   "stop the pipeline's labelled containers, and cancel the "
                   "running rows for the user; then, only when the owner is "
-                  "gone, walk with user, release and remove the record",
+                  "gone, walk with user, release and remove the record. The "
+                  "lock the killed engine left is released by whoever ends "
+                  "the pipeline: a live owner's ending, or the close-out here",
           inputs="project root, pipeline id",
           outputs="CancelOutcome",
           critical="never two walks: a live owner's end steps walk with user "
                    "(its cancel probe reads the flag); a pid whose creation time "
                    "differs is never killed; serialised per pipeline with the "
                    "close-out across processes, and a close-out that takes the "
-                   "lock first reads the flag, so the cancel's reason wins")
+                   "lock first reads the flag, so the cancel's reason wins; "
+                   "the lock is held from before the kill until the running "
+                   "rows are cancelled, and a live owner removes the record "
+                   "under the same lock, so the record and its flag outlast "
+                   "every running row; nothing done under the lock waits on "
+                   "the owner")
 def cancel_recorded_pipeline(project_root: Path | str, pipeline_id: str) -> CancelOutcome:
     """Cancel a pipeline, whichever process runs it.
 

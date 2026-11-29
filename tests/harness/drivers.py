@@ -382,6 +382,7 @@ def run_scenario(
     image_digest: str | None = None,
     interrupted: str | Target | None = None,
     pipeline_end: bool = True,
+    engine_fails_at_start: bool = False,
 ) -> Observation:
     """Run every target the pipeline expands to, each to completion.
 
@@ -414,6 +415,11 @@ def run_scenario(
             the walk is idempotent, so a harness that ran it first would
             leave the call under test nothing to do and the test would be
             asserting against rows the harness wrote.
+        engine_fails_at_start: The pipeline that ends before any step
+            starts: the launch is recorded, no target is scheduled, and the
+            pipeline-end walk closes every expected target the way the
+            failure ending does when the engine failed and no step did
+            (cancelled, for the engine-side reason).
 
     Returns:
         The observation bundle.
@@ -466,11 +472,12 @@ def run_scenario(
     口 = AutoStep(step_num=9, name="Run every target through production run_step")
     runs = _run_targets(project, all_targets, monkeypatch,
                         through=None, fidelity=fidelity, skip_on_failure=True,
-                        interrupted=stop_at)
+                        interrupted=stop_at,
+                        nothing_scheduled=engine_fails_at_start)
 
     if pipeline_end:
         口 = AutoStep(step_num=10, name="Pipeline-end cancelled-rows walk")
-        _pipeline_end_walk(project)
+        _pipeline_end_walk(project, engine_failed=engine_fails_at_start)
 
     口 = AutoStep(step_num=11, name="Read bundle and assert the invariant pack")
     return _finish(project, runs, baseline, waive=waive, reason=reason)
@@ -515,7 +522,7 @@ def _freeze_pipeline_doc(project) -> None:
               "then store the pipeline's status and end as the endings do",
       inputs="The built project",
       outputs="Cancelled Run rows for targets that never started")
-def _pipeline_end_walk(project) -> None:
+def _pipeline_end_walk(project, *, engine_failed: bool = False) -> None:
     """Run the production pipeline-end cancelled-rows walk.
 
     Always-on, exactly as ``run_pipeline`` calls it on both the success and
@@ -524,10 +531,22 @@ def _pipeline_end_walk(project) -> None:
 
     Args:
         project: The built project.
+        engine_failed: Call the walk as the failure ending does when the
+            engine failed and no step did: a target with no failed ancestor
+            is cancelled for the engine-side reason, carrying the engine's
+            message.
     """
     from wfc.execution import lifecycle as _lifecycle
 
-    _lifecycle._write_cancelled_rows(project.pipeline_id, str(project.root))
+    if engine_failed:
+        from wfc.persistence import CANCEL_REASON_ENGINE_FAILED
+
+        _lifecycle._write_cancelled_rows(
+            project.pipeline_id, str(project.root),
+            no_cause_reason=CANCEL_REASON_ENGINE_FAILED,
+            no_cause_message="the engine failed before any step started")
+    else:
+        _lifecycle._write_cancelled_rows(project.pipeline_id, str(project.root))
     # As the endings do after their last row write: store the status and end.
     from wfc.execution.pipeline_outcome import store_pipeline_outcome
 
@@ -603,6 +622,10 @@ def observe_after_pipeline(obs: Observation, *, waive: str | None = None,
     """
     fresh = read_observation(obs.project, obs.runs,
                              baseline_run_id=obs.baseline_run_id)
+    # The launch this execution's rows were written under, so the pack can
+    # tell a pipeline the test's own call launched again after them.
+    earlier = obs.pipeline_row()
+    fresh.earlier_launch_start = earlier["started_at"] if earlier else None
     fresh.invariants = check_invariants(fresh, waive=waive, reason=reason,
                                         after_pipeline=True)
     fresh.invariants.assert_clean()
@@ -705,7 +728,8 @@ def _step_kwargs(project, step, key: Target) -> dict:
                    "next, so a cache hit still jumps claim -> record")
 def _run_targets(project, targets, monkeypatch, *, through, fidelity,
                  skip_on_failure: bool = False,
-                 interrupted: Target | None = None):
+                 interrupted: Target | None = None,
+                 nothing_scheduled: bool = False):
     """Run each target through production ``run_step``, in order.
 
     Args:
@@ -721,6 +745,8 @@ def _run_targets(project, targets, monkeypatch, *, through, fidelity,
         interrupted: The target the engine was mid-way through when it
             aborted. It runs through the claim phase only and every target
             after it in the schedule is left unscheduled.
+        nothing_scheduled: The engine failed before any step: every target
+            is left unscheduled.
 
     Returns:
         Target -> its execution record.
@@ -736,7 +762,7 @@ def _run_targets(project, targets, monkeypatch, *, through, fidelity,
 
     runs: dict[Target, TargetRun] = {}
     failed: list[Target] = []
-    aborted = False
+    aborted = nothing_scheduled
 
     口 = Step(step_num=2, name="Run each target in schedule order",
              purpose="One pass over the expanded target list; each iteration "

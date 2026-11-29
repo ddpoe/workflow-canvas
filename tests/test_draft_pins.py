@@ -114,9 +114,6 @@ def test_enrichment_runs_the_draft_and_keeps_its_folder():
                  _method("n", version="draft"),
                  ("mod.transform has no draft",),
                  id="draft pin on a method with no draft"),
-    pytest.param(_contract_map(), _method("n", version="draft", folder="/elsewhere/transform"),
-                 ("/elsewhere/transform", "/work/transform"),
-                 id="the node's folder is not the draft's"),
 ])
 def test_enrichment_refuses_a_node_it_cannot_run_as_a_draft(contract_map, node, says):
     from wfc.contracts import enrich_pipeline
@@ -325,6 +322,41 @@ def test_an_unpinned_node_on_a_draft_method_is_refused(project, tmp_path_factory
            "links": [{"source": "sel", "target": "n", "targetHandle": "data"}]}
     (refusal,) = validation_refusals(doc)
     assert "mod.fresh" in refusal and "DRAFT" in refusal and "register" in refusal
+
+
+@workflow(purpose="A node that runs its method's draft gets one line in "
+                  "check-pipeline's verdict: a plain line under draftNotices "
+                  "when the method has no registered version, a warning ending "
+                  "with the newest version when it has one; a node pinned to no "
+                  "draft gets none")
+def test_check_document_names_each_node_that_runs_a_draft(project, draft_folder,
+                                                          tmp_path_factory):
+    from wfc.cli_render import verdict_lines
+    from wfc.execution.validation import check_document, draft_node_notices
+    from wfc.registration import add_draft
+
+    add_draft(MODULE, draft_folder)
+    fresh = tmp_path_factory.mktemp("author") / "fresh"
+    shutil.copytree(Path(__file__).parent / "fixtures" / "methods" / METHOD, fresh)
+    (fresh / "transform.py").rename(fresh / "fresh.py")
+    add_draft(MODULE, fresh)
+    doc = _draft_doc(draft_folder)
+    doc["nodes"] += [{"id": "n", "type": "method", "module": MODULE,
+                      "method": "fresh", "version": "draft", "params": {}},
+                     _method("v")]
+    doc["links"] += [{"source": "sel", "target": t, "targetHandle": "data"}
+                     for t in ("n", "v")]
+    warned = (f"Node 'd' runs the draft of mod.transform (folder "
+              f"{draft_folder.resolve()}); newest registered version is v1")
+    plain = f"Node 'n' runs the draft of mod.fresh (folder {fresh.resolve()})"
+
+    assert [n.text for n in draft_node_notices(doc, project)] == [warned, plain]
+    verdict = check_document(doc, project)
+    assert verdict["draftRefusals"] == [], verdict
+    assert verdict["draftNotices"] == [plain]
+    assert [w for w in verdict["warnings"] if "runs the draft of" in w] == [warned]
+    lines = verdict_lines(verdict)
+    assert lines.count(plain) == 1 and lines.count(f"WARNING: {warned}") == 1
 
 
 # --- project: the Runs Preview (case 24) ---------------------------------------

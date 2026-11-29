@@ -9,7 +9,9 @@ the boundary small.
 Functions:
 
 - :func:`build` — ``docker build -t <tag> <dir>`` with BuildKit enabled,
-  plus a ``--label k=v`` flag per label asked for.
+  plus a ``--label k=v`` flag per label asked for; or, asked for one stage
+  and an output directory, a build that writes that stage's files to the
+  host and makes no image.
   ``DOCKER_BUILDKIT=1`` is merged into a copy of ``os.environ`` so the
   caller's PATH / DOCKER_HOST / HOME / proxy vars survive the spawn. The
   client runs in its own process group, marked as wfc's by
@@ -37,19 +39,15 @@ Functions:
 - :func:`save_image` — ``docker save -o <file> <ref>``, the image copy a
   rerun bundle carries; the only ``docker save`` wfc runs.
 
-- :func:`copy_out` — the hardened copy-out: ``docker create`` with the
-  hardened flag set (the container is never started), ``docker cp`` of one
-  path to a host directory, then ``docker rm``. Reads what an image holds
-  without running anything in it.
 - :func:`run_hardened` — the hardened run: ``docker run --rm`` with the
-  same flag set, a command, and the network only when the caller asks.
+  hardened flag set, a command, and the network only when the caller asks.
 
 The hardened flag set is defined once (:func:`hardened_flags`): no mounts,
 ``--network none`` unless asked, ``--read-only``, ``--cap-drop ALL`` and
-``--security-opt no-new-privileges``. Both hardened calls take a
+``--security-opt no-new-privileges``. The hardened run takes a
 digest-pinned image only (a tag-only ref is refused before Docker runs),
-stop each docker call after a timeout, cap the output they accept, and
-always remove their container, on success or failure.
+stops each docker call after a timeout, caps the output it accepts, and
+always removes its container, on success or failure.
 
 The registry side:
 
@@ -85,7 +83,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import signal
 import subprocess
 import sys
@@ -93,9 +90,9 @@ import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Final
 
 from axiom_annotations import task
@@ -169,17 +166,6 @@ class BuildInterruptedError(KeyboardInterrupt):
     def __init__(self, client_ended: bool):
         super().__init__("docker build interrupted")
         self.client_ended = client_ended
-
-
-class CopyOutInterruptedError(KeyboardInterrupt):
-    """A Ctrl-C stopped :func:`copy_out`; its container was removed first.
-
-    A ``KeyboardInterrupt``, so a caller that does not know this type ends
-    on it as on any Ctrl-C.
-    """
-
-    def __init__(self) -> None:
-        super().__init__("copy-out interrupted")
 
 
 def _on_windows() -> bool:
@@ -321,23 +307,59 @@ def _still_running(proc) -> bool:
         return False
 
 
-@task(purpose="Run docker build -t <tag> <dir> with BuildKit enabled, the "
-              "client in a process group of its own and marked as wfc's in "
-              "its environment; a Ctrl-C is passed on to that group as an "
+def _local_output(output_dir: str | Path) -> str:
+    """Spell ``docker build``'s ``--output`` value for a host folder.
+
+    Docker reads the value as one line of comma-separated fields, so a
+    folder whose path holds a comma or a double quote is written as a quoted
+    field (quotes doubled). Any other path is written bare.
+
+    Args:
+        output_dir: The host folder the build writes into.
+
+    Returns:
+        ``type=local,dest=<output_dir>``, the ``dest`` field quoted when the
+        path needs it.
+    """
+    import csv
+    import io
+
+    line = io.StringIO()
+    csv.writer(line, lineterminator="").writerow(
+        ["type=local", f"dest={output_dir}"])
+    return line.getvalue()
+
+
+@task(purpose="Run docker build with BuildKit enabled and plain progress "
+              "output, as an image build (-t <tag> <dir>) or as a build of "
+              "one stage to a host folder that makes no image (--target "
+              "<stage> --output type=local,dest=<dir>); the client is in a "
+              "process group of its own and marked as wfc's in its "
+              "environment; a Ctrl-C is passed on to that group as an "
               "interrupt, and only a client that ignores it for a bounded "
               "wait has its whole process tree terminated",
       critical="never kills docker.exe alone (its plugin would hold the "
                "build on); the mark rides in the client's environment only, "
                "never the argv, the recipe or a build argument")
-def build(dockerfile_dir: str | Path, tag: str,
+def build(dockerfile_dir: str | Path, tag: str | None,
           labels: dict[str, str] | None = None, *,
-          sink: Callable[[str], None] | None = None) -> None:
+          sink: Callable[[str], None] | None = None,
+          target: str | None = None,
+          output_dir: str | Path | None = None) -> None:
     """Run ``docker build -t <tag> <dockerfile_dir>`` with BuildKit on.
 
     Each of *labels* becomes a ``--label key=value`` flag, so the image
     carries it without the Dockerfile changing. A label is image metadata:
     the env fingerprint, rendered from the image's layers and run-time
     config, does not move with it.
+
+    With *target* and *output_dir* the build makes no image: it builds the
+    recipe up to the stage *target* names and writes that stage's files into
+    *output_dir* on the host (``--target <stage> --output
+    type=local,dest=<dir>``, the folder quoted as :func:`_local_output`
+    spells it). Such a build takes no tag and no labels. It is
+    the same client in every other respect: the mark, the sink, the Ctrl-C
+    handling and the failure message below.
 
     BuildKit is required by the Dockerfile generators (they emit
     ``# syntax=docker/dockerfile:1.4`` and use ``--mount=type=cache``
@@ -349,6 +371,10 @@ def build(dockerfile_dir: str | Path, tag: str,
     ``wfc prune-envs`` an orphaned client leads a group wfc started, so it
     may be interrupted. It is in no argv and no build argument, so the
     recipe, the build context and the env fingerprint do not move with it.
+    The copy also sets ``BUILDKIT_PROGRESS=plain``, over whatever the user's
+    environment sets: the step lines read here for the spinner, and by the
+    caller that checks which steps came from the build cache, have one
+    shape only in plain output.
 
     ``--provenance=false`` keeps BuildKit from attaching a provenance
     attestation, so the image is one manifest, not a manifest list holding
@@ -375,15 +401,21 @@ def build(dockerfile_dir: str | Path, tag: str,
         dockerfile_dir: Directory containing the ``Dockerfile`` to build.
             Used as docker's build context.
         tag: Image tag to assign to the resulting image (e.g.
-            ``"my-env:_wfc-build"``).
+            ``"my-env:_wfc-build"``); ``None`` for a build to *output_dir*.
         labels: Image labels by key (``org.opencontainers.image.source``),
             passed in key order; ``None`` or empty adds none.
         sink: Called with each output line (no newline) as it is read, on
             the reader thread. If it raises, it is called no more, the
             output is still drained, and its exception is raised once the
             client has exited (as the cause of a failed build's error).
+        target: The stage to build, for a build to *output_dir*.
+        output_dir: The host directory the *target* stage's files are
+            written into; no image is made.
 
     Raises:
+        ValueError: If the call asks for neither an image (*tag* alone) nor
+            a build to a directory (*target* and *output_dir*, no *tag* and
+            no *labels*).
         RuntimeError: If docker exits non-zero. The error message carries
             the last 40 lines of the interleaved build output (BuildKit
             reports errors on stdout/stderr mixed; the tail preserves the
@@ -392,10 +424,22 @@ def build(dockerfile_dir: str | Path, tag: str,
         BuildInterruptedError: On Ctrl-C, once the client has ended,
             saying whether it ended on the interrupt.
     """
-    build_env = {**os.environ, "DOCKER_BUILDKIT": "1", BUILD_CLIENT_MARK: "1"}
+    build_env = {**os.environ, "DOCKER_BUILDKIT": "1",
+                 "BUILDKIT_PROGRESS": "plain", BUILD_CLIENT_MARK: "1"}
     label_flags = [flag for key, value in sorted((labels or {}).items())
                    for flag in ("--label", f"{key}={value}")]
-    cmd = ["docker", "build", "--provenance=false", "-t", tag, *label_flags,
+    if target is None and output_dir is None and tag is not None:
+        what_flags = ["-t", tag, *label_flags]
+    elif (target is not None and output_dir is not None and tag is None
+          and not label_flags):
+        what_flags = ["--target", target,
+                      "--output", _local_output(output_dir)]
+    else:
+        raise ValueError(
+            "docker build takes a tag (an image build), or a target stage "
+            "with an output directory and no tag or labels (a build to the "
+            "host)")
+    cmd = ["docker", "build", "--provenance=false", *what_flags,
            str(dockerfile_dir)]
     progress.command(cmd)
     proc = subprocess.Popen(
@@ -1077,7 +1121,7 @@ def read_manifest(ref: str) -> RegistryRead:
 
 
 # -----------------------------------------------------------------------------
-# The hardened helper: one flag set, a copy-out call and a run call
+# The hardened helper: one flag set and a run call
 # -----------------------------------------------------------------------------
 
 #: Every hardened container's name starts with this, so a leftover one is
@@ -1085,11 +1129,11 @@ def read_manifest(ref: str) -> RegistryRead:
 HARDENED_NAME_PREFIX: Final[str] = "wfc-hardened-"
 
 #: Seconds each docker call of a hardened helper may take before it is
-#: stopped. ``docker create`` pulls a missing image, so this covers a pull.
+#: stopped. ``docker run`` pulls a missing image, so this covers a pull.
 HARDENED_TIMEOUT_S: Final[float] = 600.0
 
 #: The most a hardened call accepts: characters printed on stdout or on
-#: stderr by :func:`run_hardened`, bytes copied by :func:`copy_out`.
+#: stderr by :func:`run_hardened`.
 HARDENED_OUTPUT_CAP: Final[int] = 16 * 1024 * 1024
 
 #: The flags every hardened container carries, network aside: a read-only
@@ -1105,13 +1149,9 @@ _HARDENED_FLAGS: Final[tuple[str, ...]] = (
 #: built env is handed to Docker in, which both image stores resolve).
 _PINNED_REF_RE = re.compile(r"^(?:[^\s@]+@)?sha256:[0-9a-f]{64}$")
 
-#: The command a copy-out container is created with. It never starts, so the
-#: command never runs; a path that exists in no image makes that plain.
-_NEVER_STARTED_COMMAND: Final[str] = "/wfc-copy-out-never-starts"
-
 
 def hardened_flags(*, network: bool = False) -> list[str]:
-    """Return the hardened flag set for ``docker create`` or ``docker run``.
+    """Return the hardened flag set for ``docker run``.
 
     Args:
         network: Give the container the default network. Off by default,
@@ -1197,103 +1237,6 @@ def _remove_container(name: str, *, quiet: bool) -> None:
     except RuntimeError:
         if not quiet:
             raise
-
-
-def _copied_size(path: Path) -> int:
-    """Return the bytes under *path*: a file's size, or a tree's file sizes.
-
-    Args:
-        path: A copied file or directory on the host.
-
-    Returns:
-        The size in bytes; links are counted as themselves, not followed.
-    """
-    if not path.is_dir() or path.is_symlink():
-        return path.lstat().st_size
-    return sum(p.lstat().st_size for p in path.rglob("*") if not p.is_dir())
-
-
-@task(
-    purpose="Copy one path out of a digest-pinned image through a never-started "
-            "hardened container, and remove the container",
-    inputs="image (digest-pinned ref), container path, optional host directory",
-    outputs="host path of the copied file or directory",
-)
-def copy_out(image: str, path: str, *, dest_dir: Path | None = None,
-             labels: Mapping[str, str] | None = None,
-             timeout: float = HARDENED_TIMEOUT_S,
-             output_cap: int = HARDENED_OUTPUT_CAP) -> Path:
-    """Copy *path* out of *image* without running anything in it.
-
-    ``docker create`` makes a container with the hardened flag set (network
-    off), the *labels* given and a command that never runs, ``docker cp``
-    copies *path* into *dest_dir*, and ``docker rm --force`` removes the
-    container, on success, failure or Ctrl-C. The container is never
-    started.
-
-    Args:
-        image: A digest-pinned image reference.
-        path: An absolute path inside the image, naming a file or directory.
-        dest_dir: An existing host directory to copy into. When ``None`` a
-            new temporary directory is made, and removed again on failure.
-        labels: ``{label: value}`` the container carries
-            (:func:`wfc.environments.containers.copy_out_labels`: the
-            project and this process, so ``wfc prune-envs`` can remove one a
-            crash left); ``None`` for none.
-        timeout: Seconds each docker call may take.
-        output_cap: The most bytes the copy may hold; a larger copy is
-            deleted and refused.
-
-    Returns:
-        The copied file or directory: ``dest_dir / <last part of path>``.
-
-    Raises:
-        ValueError: If *image* is not digest-pinned, *path* is not an
-            absolute path with a last part, or the destination already
-            holds that name.
-        RuntimeError: If a docker call fails (with Docker's stderr) or times
-            out, the copy exceeds *output_cap*, or the container cannot be
-            removed.
-        CopyOutInterruptedError: Ctrl-C stopped it; the container was
-            removed and the copy deleted first.
-    """
-    _require_pinned(image)
-    source = PurePosixPath(path)
-    if not source.is_absolute() or not source.name:
-        raise ValueError(f"copy_out needs an absolute container path with a "
-                         f"last part, got {path!r}")
-    made_dir = dest_dir is None
-    target_dir = (Path(tempfile.mkdtemp(prefix="wfc-copy-out-"))
-                  if dest_dir is None else dest_dir)
-    copied = target_dir / source.name
-    if copied.exists():
-        raise ValueError(f"copy_out destination {copied} already exists")
-    name = HARDENED_NAME_PREFIX + uuid.uuid4().hex[:12]
-    label_flags = [flag for key, value in (labels or {}).items()
-                   for flag in ("--label", f"{key}={value}")]
-    try:
-        _hardened_docker(["docker", "create", "--name", name, *label_flags,
-                          *hardened_flags(), image, _NEVER_STARTED_COMMAND],
-                         timeout=timeout)
-        _hardened_docker(["docker", "cp", f"{name}:{source}", str(target_dir)],
-                         timeout=timeout)
-        size = _copied_size(copied)
-        if size > output_cap:
-            raise RuntimeError(f"copying {path} out of {image} gave {size} bytes, "
-                               f"over the {output_cap}-byte cap")
-    except BaseException as exc:
-        _remove_container(name, quiet=True)
-        if made_dir:
-            shutil.rmtree(target_dir, ignore_errors=True)
-        elif copied.is_dir() and not copied.is_symlink():
-            shutil.rmtree(copied, ignore_errors=True)
-        else:
-            copied.unlink(missing_ok=True)
-        if isinstance(exc, KeyboardInterrupt) and not isinstance(exc, CopyOutInterruptedError):
-            raise CopyOutInterruptedError() from exc
-        raise
-    _remove_container(name, quiet=False)
-    return copied
 
 
 @task(

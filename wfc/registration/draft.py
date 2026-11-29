@@ -565,12 +565,44 @@ def draft_run_refusal(module: str, method: str, folder: Path | str | None = None
                 f"the Registry, or `wfc try`), or pick a registered version.")
     if folder is not None and _resolve_folder(folder, root) != pointer.folder:
         return (f"the node runs the draft from {folder}, but {qualified}'s draft "
-                f"is from {pointer.folder}. Pick the method again in the Builder "
-                f"to run its current draft.")
+                f"is from {pointer.folder}. Correct or leave out `folder` in the "
+                f"pipeline file, or pick the method again in the canvas Builder.")
     if not pointer.folder.is_dir():
         return (f"{qualified}'s draft folder {pointer.folder} is gone. Put the "
                 f"folder back, or remove the draft in the Registry.")
     return None
+
+
+def draft_helpers_outside(module: str, method: str,
+                          root: Path | None = None) -> list[Path]:
+    """The helpers a draft's ``method.yaml`` lists now that lie outside its method folder.
+
+    Registering a method with such a helper is legal (the registered copy
+    holds it), so this is no line of the Registration check. A draft runs
+    from a copy of its folder alone; Execution asks here before it runs one.
+
+    Args:
+        module: The draft's module.
+        method: The draft's method name.
+        root: The project root; the resolved one when omitted.
+
+    Returns:
+        Each such helper's resolved path (symlinks resolved, ``..`` segments
+        followed), in declaration order. Empty when the method has no draft,
+        its ``method.yaml`` cannot be read, or it declares none.
+
+    Raises:
+        ValueError: The pointer file is not one wfc wrote.
+    """
+    from .discovery import helpers_outside_folder
+
+    pointer = read_draft(module, method, _root(root))
+    if pointer is None:
+        return []
+    contract, _ = draft_contract_now(pointer)
+    if contract is None:
+        return []
+    return helpers_outside_folder(pointer.folder, contract.get("helpers"))
 
 
 def _reread_pointer(pointer: DraftPointer) -> tuple[DraftPointer, bool]:

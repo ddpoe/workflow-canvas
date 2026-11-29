@@ -96,7 +96,7 @@ def sample_input(qualified: str, inputs: Mapping[str, Any] | None,
       inputs="'<module>.<method>', the sample, the contract map, an optional "
              "version or draft pin and folder, params, the inputs parent entries "
              "already feed, an optional pipeline name",
-      outputs="The sparse document: name, nodes, links (targetHandle), samples",
+      outputs="The sparse document: name, nodes, links (target_slot), samples",
       critical="Never feeds 'data' or the first input left: several candidates "
                "are refused naming them; an unknown method or version is refused "
                "naming it")
@@ -115,8 +115,7 @@ def one_step_document(
 
     The method node's id is the method's name. When an input is left to
     feed, an input selector holding the sample feeds it through a link that
-    names it as ``targetHandle`` (the form enrichment carries to the
-    engine's ``target_slot``). When every input is fed by a parent entry (or
+    names it as ``target_slot``. When every input is fed by a parent entry (or
     none is declared) the document is the method node alone: its feeds are
     outside the document. Graph's structural checks are the caller's to run
     (Contracts imports nothing from ``wfc``); a document that holds the
@@ -167,7 +166,7 @@ def one_step_document(
 
     口 = Step(step_num=4, name="Write the selector and its link",
              purpose="Only when an input is left to feed; the link names it as "
-                     "targetHandle so enrichment keeps its slot")
+                     "target_slot")
     nodes: list[dict[str, Any]] = [node]
     links: list[dict[str, Any]] = []
     if slot is not None:
@@ -175,7 +174,7 @@ def one_step_document(
         nodes.insert(0, {"id": selector_id, "type": "input_selector",
                          "samples": [sample]})
         links.append({"source": selector_id, "target": method_name,
-                      "targetHandle": slot})
+                      "target_slot": slot})
     document = {"name": name or f"{method}-{sample}", "nodes": nodes,
                 "links": links, "samples": [sample]}
     return document

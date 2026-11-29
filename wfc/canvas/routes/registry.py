@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import zipfile
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +14,7 @@ from pydantic import BaseModel
 from sqlmodel import col, select
 
 from ...execution import run_tallies
-from ...persistence import Module, get_session
+from ...persistence import Module, get_session, stored_time_utc
 from ...registration import (
     ColorCheck,
     DraftNotFoundError,
@@ -721,11 +722,34 @@ def get_registry_samples():
             "hash": s.hash,
             "pushed": s.pushed,
             "runCount": tallies.for_sample(s.name).count,
-            "registered_at": s.registered_at,
+            "registered_at": _with_zone(s.registered_at),
             "file_type": s.file_type,
         }
         for s in listed
     ]}
+
+
+def _with_zone(moment: str | None) -> str | None:
+    """Give an ISO 8601 time its zone.
+
+    A stored time is listed without its zone, and Persistence says how to
+    read it (:func:`wfc.persistence.stored_time_utc`); a browser reads a
+    zoneless time as its own local time.
+
+    Args:
+        moment: An ISO 8601 time, or None.
+
+    Returns:
+        The time with its UTC offset when it named no zone; unchanged when
+        it names one, is None or is not ISO 8601.
+    """
+    if not moment:
+        return moment
+    try:
+        parsed = datetime.fromisoformat(moment)
+    except ValueError:
+        return moment
+    return stored_time_utc(parsed).isoformat()
 
 
 def _default_register_method(*args, **kwargs):

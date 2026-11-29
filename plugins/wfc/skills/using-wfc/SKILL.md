@@ -9,7 +9,7 @@ Workflow Canvas (`wfc`) runs computational pipelines reproducibly: each step run
 
 ## Check the versions
 
-These skills are written for **wfc 0.8.0.post1**. At the start of a task, run `wfc --version` (or ask the user for it) and compare:
+These skills are written for **wfc 0.8.1**. At the start of a task, run `wfc --version` (or ask the user for it) and compare:
 
 - **`wfc` is not found** (`command not found`, `not recognized`): follow **When `wfc` is not found** below before anything else. It is usually installed where this shell doesn't look.
 - **The same version** (or a pre-release of it): carry on.
@@ -181,23 +181,20 @@ Useful pages under that root: `tutorials/getting-started.html`, `how-to/build-yo
 
 If a page is missing or there is no network, work from this skill and `wfc <command> --help`, which always matches the installed version. Shortly after a pre-release, `/en/latest/` can still show the previous release's pages; when a page disagrees with `--help` or with what the installed wfc prints, the installed wfc is right, and say so to the user.
 
-## Known issues in 0.8.0
+## Known issues in 0.8.1
 
-These are known wfc bugs in 0.8.0 and its post-release 0.8.0.post1, planned to be fixed in 0.8.1 unless the entry says otherwise. When `wfc --version` is 0.8.0 or 0.8.0.post1 (or a 0.8.0 pre-release), use the workaround and tell the user you are doing so; when it is 0.8.1 or later, try the plain way first.
+These are known wfc bugs in 0.8.1, each with the release planned to fix it. When `wfc --version` is 0.8.1, use the workaround and tell the user you are doing so; when it is newer, try the plain way first. On 0.8.0 or 0.8.0.post1 these apply too, and that version has more, all fixed in 0.8.1: when something fails there, read that version's Known Issues page (`https://workflow-canvas.readthedocs.io/en/v<version>/reference/known-issues.html`), use its workaround, and suggest upgrading (**Check the versions**).
 
-- **`wfc check-pipeline` refuses a node with two inputs** (`only one edge per slot is supported`) when links name the slot with `target_slot`. Name each link's slots with `sourceHandle` and `targetHandle`.
-- **A draft fails with `ModuleNotFoundError` or a missing file** for a helper listed outside the method folder (`helpers: [../shared/x.py]`). While it is a draft, keep a copy of the helper in the method folder.
-- **A pipeline node with `"version": "draft"` and a relative `"folder"` is refused.** Leave `"folder"` out.
-- **A node left at `"version": "draft"` runs the draft without a warning.** Before a final run, search the pipeline file for `"version": "draft"` and remove each one.
-- **After a `wfc try` is killed (a closed terminal, a crash), the next try or run of that draft is refused as still in progress** (`… draft run is still in progress in pipeline <name>: wait for it to end, or cancel it, then run again.`), and `wfc cancel` does not close it. `wfc delete-draft <module>.<method> --outputs-only` removes that stuck draft run and its results and keeps the draft; ask the user first, since it shows what it deletes.
-- **A pipeline that runs drafts reports `Total runs: 0`** although its steps ran: they are draft runs, listed by `wfc runs` and the canvas History.
-- **`wfc run-pipeline` with uncommitted changes starts, then fails each step** (`Working tree has uncommitted changes to tracked files — commit before running.`) and leaves failed runs in History. Commit first; `wfc doctor` says whether there are uncommitted changes.
-- **`wfc show-run` can give an archived output a path that does not exist**, and a cached run's log paths do not exist. `wfc export --run <id> --slot <slot> --path` gives the real file; a cached run's logs are those of the run it reused.
-- **Registering a cloned conda env from Windows or macOS fails** (`Bad expected access`). Never copy an env with `conda create --clone`; build the copy from the packages it asked for, as the **creating-a-wfc-method** skill describes.
-- **`wfc register-env --dry-run` refuses an env the user already has** (`conda:<env>`). Register it; it shows each phase and keeps a log.
-- **Two projects on one computer that register an env under the same name lose each other's image** (`wfc list-envs` shows `missing`; `env '<name>': its image sha256:… is not on this machine and was never pushed to a registry`). Give every env a name of its own, such as `<project>-<env>`; `wfc demo`'s env and a tutorial's `first-pipeline` are the same name in every project. A project that lost its image registers the env again under a name of its own, points its methods' `env:` at it and registers them again; the old name would take the image from the other project. No release is planned for this one.
-- **A step that reads several runs through references runs once per sample** when those runs were made for different samples: History shows two identical runs of the step, the second `⟳ CACHED`. Nothing is computed twice; tell the user they can ignore the extra run.
+- **`wfc register-env <name> conda:<env> --dry-run` is refused** on Windows and macOS (`--dry-run cannot show an installed conda env's recipe on this host …`). Register it without `--dry-run`; it shows each phase and keeps a log. No fix is planned yet.
+- **Two projects on one computer that register an env under the same name lose each other's image** (`wfc list-envs` shows `missing`; `env '<name>': its image sha256:… is not on this machine and was never pushed to a registry`). Give every env a name of its own, such as `<project>-<env>`; `wfc demo`'s env and a tutorial's `first-pipeline` are the same name in every project. A project that lost its image registers the env again under a name of its own, points its methods' `env:` at it and registers them again; the old name would take the image from the other project. No fix is planned yet.
+- **A step that reads several runs through references runs once per sample** when those runs were made for different samples: History shows one run of the step per sample, each over all the referenced runs. On a first run each computes, so it takes longer; on a rerun each reuses its own. Tell the user they can ignore the extra runs. Planned for 0.9.0.
 - **A step can't combine the outputs of a step that runs once per sample** (`… is sample-collapsed … a collapsed step cannot consume per-sample outputs of an upstream method step.`). Run the per-sample steps as one pipeline, then combine their runs in a second pipeline with a run-reference node for each run. Planned for 0.9.0.
+- **A pipeline fails with `Snakemake could not lock the project directory.`** and the message ends `If nothing is running in this project, delete the folder .snakemake/locks and run again.` It happens after a lock from before 0.8.1, one left by a Snakemake wfc did not start, or a run inside WSL or a container that restarted mid-run. Check that nothing is running in the project (`wfc runs`, the canvas History), then ask the user before deleting that folder once. No fix is planned.
+- **A pipeline that shares a sample with a pipeline already running in the project fails before any step** (`… wfc left its lock in place because pipeline <id> may still be running here.`), even when every step would be a cache hit. Wait for the first to end, or ask the user whether to stop it (`wfc cancel`), then run again. Never delete `.snakemake/locks` while the other pipeline runs. Planned for 0.9.0.
+- **Two machines cloned from one image that keep the same machine id and name, sharing a project folder, can remove each other's lock.** Don't run one project from two such machines at the same time. No fix is planned.
+- **The canvas page that watched a run can show a step with several samples as finished after its first sample**, and **after Stop it stops updating**, so a cached step whose other samples were cancelled stays cached there. Tell the user to reload the page or look at the pipeline's runs in History; `wfc runs --pipeline <id>` gives the same from the shell. No fix is planned yet.
+- **An ended pipeline opened in the canvas from History shows no run statuses.** Read the outcome in History or with `wfc runs --pipeline <id>`. Planned for 0.9.0.
+- **A canvas page whose server stopped stays on queued or running and says nothing.** Start `wfc canvas` again (only when the user asks, as **Rules that matter** says) and read the outcome in History or with `wfc runs --pipeline <id>`. No fix is planned yet.
 
 ## If wfc itself seems wrong
 

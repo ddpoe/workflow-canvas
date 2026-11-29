@@ -151,7 +151,7 @@ class TestPipelineRoundTrip:
                 },
             ],
             "links": [
-                {"source": "input-1", "target": "method-1"},
+                {"source": "input-1", "target": "method-1", "target_slot": "data"},
             ],
             "samples": [],
         }
@@ -183,7 +183,7 @@ class TestPipelineRoundTrip:
                  "run_id": "62"},
             ],
             "links": [
-                {"source": "input-1", "target": "method-1"},
+                {"source": "input-1", "target": "method-1", "target_slot": "data"},
                 {"source": "runref-1", "target": "method-1",
                  "source_slot": "measurements", "target_slot": "measurements"},
             ],
@@ -209,7 +209,8 @@ class TestPipelineRoundTrip:
                 {"id": "runref-1", "type": "run_reference", "params": {},
                  "run_id": "abc-123"},
             ],
-            "links": [{"source": "input-1", "target": "method-1"}],
+            "links": [{"source": "input-1", "target": "method-1",
+                       "target_slot": "data"}],
             "samples": [],
         }
 
@@ -303,8 +304,9 @@ class TestSnakemakeSystemNodes:
                 },
             ],
             "links": [
-                {"source": "input-1", "target": "method-1"},
-                {"source": "runref-1", "target": "method-1"},
+                {"source": "input-1", "target": "method-1", "target_slot": "data"},
+                {"source": "runref-1", "target": "method-1",
+                 "target_slot": "reference"},
             ],
             "samples": [],
         }
@@ -541,7 +543,8 @@ class TestSnakemakeRejectsMethodRoots:
                 {"id": "method-2", "type": "method", "env": "demo",
                  "method": "filter", "module": "demo", "params": {}},
             ],
-            "links": [{"source": "method-1", "target": "method-2"}],
+            "links": [{"source": "method-1", "target": "method-2",
+                       "target_slot": "data"}],
             "samples": ["sample_A"],
         }
 

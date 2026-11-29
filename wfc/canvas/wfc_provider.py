@@ -15,7 +15,7 @@ import json
 import os
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any, cast
 
@@ -32,6 +32,7 @@ from wfc.persistence import (
     RunOutput,
     Sample,
     get_engine,
+    stored_time_utc,
 )
 
 from .. import layout
@@ -439,9 +440,7 @@ class WfcProvider:
                 "%Y-%m-%dT%H:%M:%S%z",
             ]:
                 try:
-                    dt = datetime.strptime(iso_str, fmt)
-                    if dt.tzinfo is None:
-                        dt = dt.replace(tzinfo=UTC)
+                    dt = stored_time_utc(datetime.strptime(iso_str, fmt))
                     return dt.timestamp() * 1000
                 except ValueError:
                     continue
@@ -494,8 +493,7 @@ class WfcProvider:
         if value is None:
             return 0
         if isinstance(value, datetime):
-            dt = value if value.tzinfo is not None else value.replace(tzinfo=UTC)
-            return dt.timestamp() * 1000
+            return stored_time_utc(value).timestamp() * 1000
         return self._iso_to_epoch_ms(value)
 
     def load(self) -> None:
@@ -943,20 +941,21 @@ class WfcProvider:
 
     @staticmethod
     def _registered_at_str(value: Any) -> Any:
-        """Render ``registered_at`` in the text shape SQLite stores.
+        """Render ``registered_at`` as ISO 8601 that names its zone.
 
-        The ORM hands back a ``datetime``; the samples-detail payload carries
-        it as SQLite's stored text (``"YYYY-MM-DD HH:MM:SS.ffffff"``).
-        Non-datetime values (already a string, or ``None``) pass through.
+        The ORM hands back a ``datetime`` without its zone, read through
+        :func:`wfc.persistence.stored_time_utc`; a browser reads a zoneless
+        time as its own local time. Non-datetime values (already a string,
+        or ``None``) pass through.
 
         Args:
             value: A ``datetime``, an ISO string, or ``None``.
 
         Returns:
-            The microsecond-precision SQLite text form, or ``value`` unchanged.
+            The ISO 8601 text with its UTC offset, or ``value`` unchanged.
         """
         if isinstance(value, datetime):
-            return value.strftime("%Y-%m-%d %H:%M:%S.%f")
+            return stored_time_utc(value).isoformat()
         return value
 
     def get_completed_runs(self) -> list[dict[str, Any]]:

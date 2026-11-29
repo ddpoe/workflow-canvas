@@ -19,7 +19,7 @@ import { get } from 'svelte/store';
 import { fetchPipelineDocument } from './historyApi.js';
 import { confirmReplaceIfDirty, loadPipeline } from '../builder/pipeline.js';
 import { pipelineName, runState, showFlash } from '../builder/stores.js';
-import { confirmDialogState } from '../shared/uiState.js';
+import { confirmDialogState, fitPipelineRequest } from '../shared/uiState.js';
 import { dispatchAttach, pipelineRunActor } from '../machines/root.js';
 
 /** Ask whether to stop watching `current` and watch `target` instead. */
@@ -82,8 +82,11 @@ export async function watchPipelineInCanvas(
     return false;
   }
   // The load resets the pipeline machine; attach once that reset has landed.
-  await loadPipeline(json);
+  const loaded = await loadPipeline(json);
   dispatchAttach(pipelineId, json);
-  showFlash(`Watching ${label} in canvas`, 'success');
+  // The pipeline is on the canvas: bring all of it into view.
+  fitPipelineRequest.set(true);
+  // The load's own notice about links it left out stays up in place of this one.
+  if (loaded.leftOut.length === 0) showFlash(`Watching ${label} in canvas`, 'success');
   return true;
 }

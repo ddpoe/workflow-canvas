@@ -5,7 +5,8 @@
    * them as a bulleted list, styled like the Inspector's "✗ The server
    * refused this step" box; a single message renders alone. Readiness
    * refusals keep their own icon (dirty repo, Docker, git); every other
-   * error takes the refused box's ✗.
+   * error takes the refused box's ✗. The box is a third of the window tall
+   * at most; a longer message scrolls inside it from its first line.
    */
   import type { PipelineError } from '../shared/types.js';
 
@@ -65,6 +66,11 @@
     line-height: 1.4;
     max-width: 720px;
     min-width: 360px;
+    /* An engine failure carries the engine's whole output: the box takes a
+       third of the window at most and the message scrolls inside it, so the
+       canvas and History stay in reach around it. */
+    max-height: 33vh;
+    box-sizing: border-box;
     z-index: 1001;
     box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
   }
@@ -75,9 +81,15 @@
     line-height: 1.25;
     flex-shrink: 0;
   }
+  /* The body takes the box's height and scrolls; the icon and the close
+     button beside it stay put. */
   .pe-body {
     flex: 1;
     min-width: 0;
+    align-self: stretch;
+    min-height: 0;
+    overflow-y: auto;
+    padding-right: 4px;
   }
   .pe-message {
     white-space: pre-wrap;

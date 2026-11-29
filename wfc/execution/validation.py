@@ -35,7 +35,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from axiom_annotations import AutoStep, Step, task
 
@@ -295,8 +295,9 @@ def _draft_nodes(document: Mapping[str, Any]) -> list[Mapping[str, Any]]:
 
 @task(purpose="Name each draft node of a document that cannot run, without "
               "writing anything: Registration's no-draft, wrong-folder and "
-              "folder-gone refusals and any ✗ of the draft's Registration check "
-              "on the read-only re-read are draft_invalid; a draft run still in "
+              "folder-gone refusals, any ✗ of the draft's Registration check "
+              "on the read-only re-read and a declared helper outside the "
+              "draft's method folder are draft_invalid; a draft run still in "
               "progress in another pipeline is draft_in_use",
       inputs="A pipeline document (substituted or not) and the project root",
       outputs="One refusal per refusing draft node, in document order, each "
@@ -309,7 +310,9 @@ def draft_refusals(document: Mapping[str, Any], root: Path | str) -> list[dict[s
     ``draft_invalid`` when the draft cannot be read for a run (Registration's
     ``draft_run_refusal``: no draft, another folder, its folder gone; the
     reason is its message) or its Registration check, made on the read-only
-    re-read of its folder now, fails (each ✗ line a reason);
+    re-read of its folder now, fails (each ✗ line a reason), or its
+    ``method.yaml`` lists a helper outside its method folder (Execution's
+    ``draft_helper_refusals``, the launch preflight's own words);
     ``draft_in_use`` when Execution's ``draft_run_in_progress`` refuses it.
 
     Args:
@@ -325,7 +328,7 @@ def draft_refusals(document: Mapping[str, Any], root: Path | str) -> list[dict[s
         draft_run_refusal,
         reread_draft,
     )
-    from .draft import draft_run_in_progress, read_draft_run
+    from .draft import draft_helper_refusals, draft_run_in_progress, read_draft_run
 
     root = Path(root)
     refusals: list[dict[str, Any]] = []
@@ -335,17 +338,26 @@ def draft_refusals(document: Mapping[str, Any], root: Path | str) -> list[dict[s
         base = {"nodeId": node_id, "draft": qualified}
         口 = Step(step_num=1.1, name="Can the draft be read for a run",
                  purpose="Registration's no-draft, wrong-folder and folder-gone "
-                         "refusals, then its read-only re-read's check")
+                         "refusals, then its read-only re-read's check and "
+                         "the helpers it lists outside its folder")
         why = draft_run_refusal(module, method, node.get("folder"), root)
         reasons: list[str] = [why] if why is not None else []
+        details: list[str] = list(reasons)
         if not reasons:
             try:
-                reasons = reread_draft(module, method, root, write=False).check.failures
+                reasons = list(reread_draft(module, method, root,
+                                            write=False).check.failures)
+                helpers = draft_helper_refusals(module, method, root)
             except (DraftNotFoundError, DraftRefusedError, ValueError) as exc:
-                reasons = [str(exc)]
+                reasons, helpers = [str(exc)], []
+            if reasons:
+                details.append("the draft's Registration check fails: "
+                               f"{'; '.join(reasons)}")
+            reasons, details = reasons + helpers, details + helpers
         if reasons:
-            detail = (reasons[0] if why is not None else
-                      f"the draft's Registration check fails: {'; '.join(reasons)}")
+            # One message per node: each part but the last ends its sentence.
+            closed = [d if d.endswith(".") else f"{d}." for d in details[:-1]]
+            detail = " ".join([*closed, details[-1]])
             refusals.append({**base, "kind": "draft_invalid", "reasons": reasons,
                              "message": f"Node '{node_id}' ({qualified}): {detail}"})
             continue
@@ -361,6 +373,102 @@ def draft_refusals(document: Mapping[str, Any], root: Path | str) -> list[dict[s
                 "pipelineName": record.get("pipeline_name"),
                 "message": f"Node '{node_id}' ({qualified}): {busy}"})
     return refusals
+
+
+class DraftNodeNotice(NamedTuple):
+    """A node that runs its method's draft, as run-pipeline and check-pipeline say it.
+
+    Attributes:
+        node_id: The node's document id.
+        module: The node's module.
+        method: The node's method.
+        folder: The draft's folder, as its pointer records it.
+        newest_label: The method's newest registered version's label, or
+            ``None`` when it has no registered version.
+    """
+
+    node_id: str
+    module: str
+    method: str
+    folder: Path
+    newest_label: int | None
+
+    @property
+    def is_warning(self) -> bool:
+        """Whether a registered version exists, which makes the line a warning."""
+        return self.newest_label is not None
+
+    @property
+    def text(self) -> str:
+        """The one line: the node, the draft and its folder, then the newest version."""
+        line = (f"Node '{self.node_id}' runs the draft of "
+                f"{self.module}.{self.method} (folder {self.folder})")
+        if self.newest_label is not None:
+            line += f"; newest registered version is v{self.newest_label}"
+        return line
+
+
+def draft_node_notices(document: Mapping[str, Any],
+                       root: Path | str | None = None) -> list[DraftNodeNotice]:
+    """Each node of a document that runs its method's draft, in document order.
+
+    The draft's folder and the method's newest registered version are
+    Registration's readings (``read_draft``, ``draft_status``). A node whose
+    draft cannot be read (no draft, a pointer wfc did not write, a version
+    list it cannot read) has no entry: it is refused elsewhere, and the
+    line is for nodes that can run. Nothing is written.
+
+    Args:
+        document: The pipeline document (variables substituted or not).
+        root: The project root; the resolved one when omitted.
+
+    Returns:
+        One entry per node pinned to ``draft`` whose draft can be read.
+
+    Raises:
+        ProjectMismatchError: ``root`` is not the process's project root.
+    """
+    from ..persistence import require_project_root
+    from ..registration import draft_status
+
+    root = require_project_root(root).resolve()
+    notices: list[DraftNodeNotice] = []
+    for node in _draft_nodes(document):
+        module, method = str(node["module"]), str(node["method"])
+        try:
+            pointer = read_draft(module, method, root)
+            if pointer is None:
+                continue
+            newest = draft_status(pointer, root).newest_label
+        except (OSError, ValueError):
+            continue
+        notices.append(DraftNodeNotice(str(node.get("id")), module, method,
+                                       pointer.folder, newest))
+    return notices
+
+
+def _with_draft_notices(verdict: dict[str, Any], document: Mapping[str, Any],
+                        root: Path) -> dict[str, Any]:
+    """Add the draft-node lines to check-pipeline's verdict.
+
+    A node the verdict refuses as a draft (``draftRefusals``) gets no line.
+
+    Args:
+        verdict: ``document_verdict``'s answer, or it with the load's errors.
+        document: The document as submitted.
+        root: The project root.
+
+    Returns:
+        The verdict with each line of a draft whose method has a registered
+        version added to ``warnings``, and the others under ``draftNotices``.
+    """
+    refused = {r.get("nodeId") for r in verdict.get("draftRefusals", [])}
+    notices = [n for n in draft_node_notices(document, root)
+               if n.node_id not in refused]
+    return {**verdict,
+            "warnings": [*verdict.get("warnings", []),
+                         *(n.text for n in notices if n.is_warning)],
+            "draftNotices": [n.text for n in notices if not n.is_warning]}
 
 
 @task(purpose="Give a pipeline document its whole verdict without running or "
@@ -418,9 +526,11 @@ def document_verdict(document: Mapping[str, Any],
 @task(purpose="Check a pipeline document the way a run would take it, "
               "without launching: the verdict, then, when it passes, the "
               "load's legality stage (prepare and load through the composer), "
-              "whose refusal joins the verdict's errors in the load's words",
+              "whose refusal joins the verdict's errors in the load's words; "
+              "then one line per node that runs a draft, a warning when the "
+              "method has a registered version",
       inputs="A pipeline document as submitted, and the project root",
-      outputs="{valid, errors, warnings, draftRefusals}",
+      outputs="{valid, errors, warnings, draftRefusals, draftNotices}",
       critical="No launch, no Docker, nothing written; a document it passes "
                "is one run_pipeline's preparation and load accept")
 def check_document(document: Mapping[str, Any],
@@ -435,7 +545,10 @@ def check_document(document: Mapping[str, Any],
         ``document_verdict``'s answer when it refuses the document;
         otherwise the same answer with each refusal of the preparation or
         the load (``PipelineDocumentError``) added to ``errors`` and
-        ``valid`` false when there is one.
+        ``valid`` false when there is one. Either way it carries one line
+        per node that runs a draft the verdict does not refuse
+        (``draft_node_notices``): in ``warnings`` when the method has a
+        registered version, else under ``draftNotices``.
 
     Raises:
         DatabaseUnreachableError: The database cannot be reached.
@@ -449,26 +562,32 @@ def check_document(document: Mapping[str, Any],
 
     口 = AutoStep(step_num=1, name="The verdict")
     verdict = document_verdict(document, root)
-    if not verdict["valid"]:
-        return verdict
 
     口 = Step(step_num=2, name="Prepare and load",
              purpose="The run path's preparation and the composer's load, "
                      "with no launch; a refusal is the verdict's error in "
-                     "the load's words")
-    try:
-        load_pipeline_from_document(prepare_document(document))
-    except PipelineDocumentError as exc:
-        refused = getattr(exc, "refusals", None) or [str(exc)]
-        errors = verdict["errors"] + [e for e in refused if e not in verdict["errors"]]
-        return {**verdict, "valid": False, "errors": errors}
-    return verdict
+                     "the load's words. Skipped for a document the verdict "
+                     "refuses")
+    if verdict["valid"]:
+        try:
+            load_pipeline_from_document(prepare_document(document))
+        except PipelineDocumentError as exc:
+            refused = getattr(exc, "refusals", None) or [str(exc)]
+            errors = verdict["errors"] + [e for e in refused
+                                          if e not in verdict["errors"]]
+            verdict = {**verdict, "valid": False, "errors": errors}
+
+    口 = Step(step_num=3, name="Name the nodes that run a draft",
+             purpose="One line per draft node the verdict does not refuse: a "
+                     "warning naming the newest registered version when there "
+                     "is one, else a plain line under draftNotices")
+    return _with_draft_notices(verdict, document, root)
 
 
 @task(purpose="Check a pipeline file for check-pipeline: read it as "
               "run-pipeline reads it, then check_document",
       inputs="The pipeline file's path and the project root",
-      outputs="{valid, errors, warnings, draftRefusals}, or "
+      outputs="{valid, errors, warnings, draftRefusals, draftNotices}, or "
               "PipelineDocumentError for a file that cannot be read")
 def check_pipeline(pipeline_path: str | Path,
                    root: Path | str | None = None) -> dict[str, Any]:

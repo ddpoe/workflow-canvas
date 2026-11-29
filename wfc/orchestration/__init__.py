@@ -13,11 +13,40 @@ imports Graph, Layout, Contracts and the standard library only: no
 database, no session, and never Execution.
 """
 
-from .engine import EngineOutcome, invoke_engine
+from .engine import (
+    ENGINE_LOCK_NO_RECORD_LINE,
+    ENGINE_LOCK_REFUSAL,
+    ENGINE_LOCK_REFUSAL_NO_RECORD,
+    ENGINE_LOCK_RELEASED_LINE,
+    ENGINE_STATE_DIR_NAME,
+    EngineLockFile,
+    EngineLocks,
+    EngineOutcome,
+    EngineStart,
+    could_be_engine_name,
+    engine_file_path,
+    engine_lock_left_line,
+    engine_lock_present,
+    engine_lock_refusal_left,
+    engine_lock_refusal_unreleased,
+    engine_lock_release_failed_line,
+    invoke_engine,
+    is_engine_command,
+    read_engine_locks,
+    recorded_engine,
+    remove_engine_locks,
+    unreadable_process,
+    unrecorded_engine_process,
+)
 from .snakemake import generate_snakefile
 
-#: The engine's own working state, written at the project root; never committed.
-ENGINE_STATE_DIR_NAME = ".snakemake"
-
 __all__ = [
-    "ENGINE_STATE_DIR_NAME", "EngineOutcome", "generate_snakefile", "invoke_engine"]
+    "ENGINE_LOCK_NO_RECORD_LINE", "ENGINE_LOCK_REFUSAL",
+    "ENGINE_LOCK_REFUSAL_NO_RECORD", "ENGINE_LOCK_RELEASED_LINE",
+    "ENGINE_STATE_DIR_NAME", "EngineLockFile", "EngineLocks", "EngineOutcome",
+    "EngineStart", "could_be_engine_name", "engine_file_path",
+    "engine_lock_left_line", "engine_lock_present", "engine_lock_refusal_left",
+    "engine_lock_refusal_unreleased", "engine_lock_release_failed_line",
+    "generate_snakefile", "invoke_engine", "is_engine_command",
+    "read_engine_locks", "recorded_engine", "remove_engine_locks",
+    "unreadable_process", "unrecorded_engine_process"]

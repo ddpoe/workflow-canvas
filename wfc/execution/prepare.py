@@ -5,20 +5,31 @@ submission, ``wfc run-pipeline`` and the cache-status preview -- and all
 three prepare it here, so a document the canvas runs is a document the CLI
 runs and the preview predicts:
 
-1. substitute the document's ``{$var}`` references through Graph's
+1. name every link end by its slot key (Graph's ``links_named_by_slot``):
+   a link's ``sourceHandle`` and ``targetHandle`` become its
+   ``source_slot`` and ``target_slot``, so the prepared document carries
+   the slot keys alone; a link that names one end twice and differently
+   is refused (Graph's ``link_name_errors``);
+2. substitute the document's ``{$var}`` references through Graph's
    ``resolve_variables``, so everything after sees literals;
-2. validate it through ``validation.refuse_invalid`` (unknown keys, each
+3. validate it through ``validation.refuse_invalid`` (unknown keys, each
    method node's params and each of its ``param_sets`` variants against
    its version's contract), refusing it before anything else reads it;
-3. enrich it against the registered contract map (each method node's
+4. enrich it against the registered contract map (each method node's
    version, slot filenames, slot types and env) through the Contracts
    unit's pure ``enrich_pipeline``; an already enriched document keeps its
    slots and only has its versions resolved (``resolve_versions``);
-4. normalize every method node's ``int`` and ``float`` params, and those
+5. name the input every link into a method node feeds (Graph's
+   ``link_inputs``): a link that names no slot gains the name of the one
+   input its node's version declares, so every later reader of the
+   document reads a named input; a link that names no slot into a method
+   that does not declare exactly one input is refused first (Graph's
+   ``nameless_link_errors``);
+6. normalize every method node's ``int`` and ``float`` params, and those
    of each of its ``param_sets`` variants, by its version's contract (Contracts' ``normalize_document_params``), so
    ``1.0`` and ``1`` for an ``int`` param, or ``1`` and ``1.0`` for a
    ``float`` one, are one value under one cache key;
-5. fill every parameter a method node, or one of its ``param_sets``
+7. fill every parameter a method node, or one of its ``param_sets``
    variants, leaves out with the declared default of the version the node
    runs (Contracts' ``fill_document_defaults``), so a step that leaves a
    parameter out and one that writes its default are one params dict and
@@ -60,14 +71,21 @@ from ..contracts import (
     normalize_document_params,
     resolve_versions,
 )
-from ..graph import UnknownVariableError, resolve_variables
+from ..graph import (
+    UnknownVariableError,
+    link_inputs,
+    link_name_errors,
+    links_named_by_slot,
+    nameless_link_errors,
+    resolve_variables,
+)
 from ..registration import (
     MalformedMethodRecordError,
     load_contract_map,
     version_contracts,
 )
 from .composer import PipelineDocumentError, _composer_session, document_error
-from .validation import refuse_invalid
+from .validation import PipelineRefusedError, refuse_invalid
 
 _SYSTEM_NODE_TYPES = ("input_selector", "run_reference")
 
@@ -95,7 +113,6 @@ def is_enriched(document: Mapping[str, Any]) -> bool:
 
 
 _ENRICHED_KEYS = ("slot_outputs", "slot_types", "env")
-_CANVAS_LINK_KEYS = ("sourceHandle", "targetHandle")
 
 
 @task(purpose="Read a pipeline file into a document, refusing a file that is "
@@ -178,11 +195,44 @@ def read_contract_map() -> dict:
         return load_contract_map(session)
 
 
+@task(purpose="Name every link end of a document by its slot key, refusing "
+              "a link that names one end twice and differently",
+      inputs="A pipeline document as submitted",
+      outputs="The document, its links carrying source_slot and target_slot "
+              "and no handle key, or PipelineRefusedError",
+      critical="A document already named by slot comes back equal")
+def name_link_ends(document: Mapping[str, Any]) -> dict[str, Any]:
+    """Name every link end by its slot key, refusing a contradicted end.
+
+    Graph's ``links_named_by_slot`` reads a link's ``sourceHandle`` and
+    ``targetHandle`` as its ``source_slot`` and ``target_slot``; a link
+    that gives both names of one end with different values is refused in
+    Graph's words (``link_name_errors``).
+
+    Args:
+        document: The document as submitted.
+
+    Returns:
+        The document with no handle key on any link; the input is not
+        mutated.
+
+    Raises:
+        PipelineRefusedError: A link names one end twice and differently;
+            carries one refusal per such end.
+    """
+    named = links_named_by_slot(document)
+    refusals = link_name_errors(named.get("links") or [])
+    if refusals:
+        raise PipelineRefusedError(refusals)
+    return named
+
+
 def enrich_document(document: Mapping[str, Any],
                     contract_map: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """Enrich a document against the registered contract map.
 
-    The contract fills what the document does not say: a node's own
+    The document's link ends are named by slot first (``name_link_ends``),
+    so enrichment is handed slot keys. The contract fills what the document does not say: a node's own
     ``slot_outputs``, ``slot_types`` or ``env`` wins over the
     contract's, and a node's or link's other fields are kept, so a
     hand-written document that already names them loads as it did. Every
@@ -202,10 +252,12 @@ def enrich_document(document: Mapping[str, Any],
             preparation reports it exactly as the load does.
         MethodNotFoundError: A method node names a method that is not
             registered (a ``ValueError``).
+        PipelineRefusedError: A link names one end twice and differently.
         ValueError: A registered method's stored output slot type is unusable.
     """
     if contract_map is None:
         contract_map = read_contract_map()
+    document = name_link_ends(document)
     enriched = enrich_pipeline(document, contract_map)
     nodes = []
     for original, filled in zip(document.get("nodes", []), enriched["nodes"]):
@@ -214,31 +266,89 @@ def enrich_document(document: Mapping[str, Any],
         nodes.append({**original, **filled, **own})
     links = []
     for original, filled in zip(document.get("links", []), enriched["links"]):
-        kept = {k: v for k, v in original.items() if k not in _CANVAS_LINK_KEYS}
-        links.append({**kept, **filled})
+        links.append({**original, **filled})
     return {**enriched, "nodes": nodes, "links": links}
 
 
-@task(purpose="Prepare a pipeline document for the load: substitute its variables, "
+@task(purpose="Write on every link into a method node the name of the input "
+              "it feeds, so a link that named no slot is explicit in the "
+              "prepared document; a link that names no slot into a method "
+              "that does not declare exactly one input is refused",
+      inputs="A document whose method nodes carry their versions, and the "
+             "registered contract map",
+      outputs="The document, each such link carrying target_slot, or "
+              "PipelineRefusedError",
+      critical="A link that names its slot keeps the name it has; no name "
+               "is ever written for a refused link")
+def name_link_inputs(document: Mapping[str, Any],
+                     contract_map: Mapping[str, Any]) -> dict[str, Any]:
+    """Name the input each link into a method node feeds.
+
+    Graph's ``link_inputs`` answers the input per link, against the contract
+    of the version the target node runs; the answer is written as the link's
+    ``target_slot``. A link that already carries that ``target_slot`` is
+    returned as it is, so a document whose links name their slots, and a
+    prepared one, come back unchanged. Graph's nameless-link rule runs
+    first, so a link that names no slot is only ever given the name of its
+    method's one declared input.
+
+    Args:
+        document: The enriched or version-resolved document.
+        contract_map: The registered contract map.
+
+    Returns:
+        The document with the named links; the input is not mutated.
+
+    Raises:
+        PipelineRefusedError: A link names no slot and its target method
+            does not declare exactly one input; carries one refusal per
+            such link.
+    """
+    nodes = list(document.get("nodes") or [])
+    links = list(document.get("links") or [])
+    refusals = nameless_link_errors(nodes, links, dict(contract_map))
+    if refusals:
+        raise PipelineRefusedError(refusals)
+    named = []
+    for link, slot in zip(links, link_inputs(nodes, links, contract_map)):
+        if slot is not None and link.get("target_slot") != slot:
+            link = {**link, "target_slot": slot}
+        named.append(link)
+    return {**document, "links": named}
+
+
+@task(purpose="Prepare a pipeline document for the load: name every link end "
+              "by its slot key, substitute its variables, "
               "validate it, then enrich a sparse document against the registered "
-              "contract map, resolve every method node's version, normalize "
+              "contract map, resolve every method node's version, name the "
+              "input every link into a method node feeds, normalize "
               "its int and float params and fill every declared default it "
               "leaves out -- the one preparation the canvas, run-pipeline and "
               "the cache preview share",
       inputs="A pipeline document, sparse (canvas form) or already enriched",
       outputs="The substituted, enriched document the composer loads, with a "
-              "version on every method node and params that are normalized "
+              "version on every method node, every link end named by its "
+              "slot key and no handle key, the fed input named on every "
+              "link into a method node, and params that are normalized "
               "and carry every declared default",
       critical="Validation sees the document as written; the fill runs after "
                "it and keeps every value the document writes, null included; "
+               "a link that names its slot keeps it; "
                "preparing a prepared document changes nothing")
 def prepare_document(document: Mapping[str, Any]) -> dict[str, Any]:
-    """Substitute, validate, enrich, pin, normalize and fill a pipeline document.
+    """Name link ends, substitute, validate, enrich, pin, name, normalize and fill a pipeline document.
 
-    Step 5 gives every ``int`` and ``float`` parameter value its declared
+    Step 1 names every link end by its slot key (``name_link_ends``), so a
+    document that spells them ``sourceHandle`` and ``targetHandle`` and one
+    that spells them ``source_slot`` and ``target_slot`` prepare to the same
+    document, and the prepared one carries no handle key.
+    Step 6 writes, on every link into a method node, the name of the input
+    it feeds (``name_link_inputs``), on both document forms: the readers of
+    the prepared document that hold no contract then read a named input.
+    Step 7 gives every ``int`` and ``float`` parameter value its declared
     type's form by the contract of the version its node runs (an ``int``
     param's ``1.0`` becomes ``1``, a ``float`` param's ``1`` becomes
-    ``1.0``), on both document forms. Step 6 then adds, for every parameter
+    ``1.0``), on both document forms. Step 8 then adds, for every parameter
     a method node or one of its ``param_sets`` variants leaves out, the
     default its version declares. So the frozen ``pipeline.json``, the cache
     key, the run row and the script see one params dict: one spelling of
@@ -250,12 +360,15 @@ def prepare_document(document: Mapping[str, Any]) -> dict[str, Any]:
     Returns:
         The prepared document: every method node carries ``version`` and
         its params in their declared types' form, with every declared
-        default its version has filled in.
+        default its version has filled in, and every link into a method
+        node carries ``target_slot``.
 
     Raises:
         DatabaseUnreachableError: The contract map is needed and the
             database cannot be reached; nothing was launched.
-        PipelineRefusedError: The validator refuses the substituted
+        PipelineRefusedError: A link names one end twice and differently,
+            a link names no slot into a method that does not declare
+            exactly one input, or the validator refuses the substituted
             document (an unknown key, or a parameter its version's contract
             does not accept); carries every refusal (a
             ``PipelineDocumentError``).
@@ -266,18 +379,21 @@ def prepare_document(document: Mapping[str, Any]) -> dict[str, Any]:
             record names no version, or a stored output slot type is
             unusable; the message names the node where there is one.
     """
-    口 = AutoStep(step_num=1, name="Substitute variables")
-    substituted = substitute_variables(document)
+    口 = AutoStep(step_num=1, name="Name every link end by its slot")
+    slot_named = name_link_ends(document)
 
-    口 = AutoStep(step_num=2, name="Validate")
+    口 = AutoStep(step_num=2, name="Substitute variables")
+    substituted = substitute_variables(slot_named)
+
+    口 = AutoStep(step_num=3, name="Validate")
     refuse_invalid(substituted)
 
-    口 = Step(step_num=3, name="Read the contract map",
+    口 = Step(step_num=4, name="Read the contract map",
              purpose="One read of every registered method version's contract, "
                      "for the enrichment and the version resolution below")
     contract_map = read_contract_map()
 
-    口 = Step(step_num=4, name="Enrich a sparse document, or resolve an enriched one's versions",
+    口 = Step(step_num=5, name="Enrich a sparse document, or resolve an enriched one's versions",
              purpose="A sparse document gains each method node's version, slot "
                      "filenames, slot types and env; an already enriched one "
                      "keeps its slots and gains only the versions its nodes "
@@ -297,10 +413,13 @@ def prepare_document(document: Mapping[str, Any]) -> dict[str, Any]:
     except (ValueError, KeyError) as exc:
         raise document_error(exc) from exc
 
-    口 = AutoStep(step_num=5, name="Normalize int and float params")
-    normalized = normalize_document_params(resolved, contract_map)
+    口 = AutoStep(step_num=6, name="Name every link's input")
+    named = name_link_inputs(resolved, contract_map)
 
-    口 = AutoStep(step_num=6, name="Fill declared defaults")
+    口 = AutoStep(step_num=7, name="Normalize int and float params")
+    normalized = normalize_document_params(named, contract_map)
+
+    口 = AutoStep(step_num=8, name="Fill declared defaults")
     prepared = fill_document_defaults(normalized, contract_map)
     return prepared
 

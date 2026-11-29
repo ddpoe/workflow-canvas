@@ -1054,25 +1054,35 @@ def _stage_build_context(project_dir: Path, name: str, dockerfile: str,
 
 @task(purpose="Build a conda env from a host that is not linux-64: solve its "
               "pinned spec for linux-64 in a throwaway build context, refuse a "
-              "pin with no linux-64 build by name, copy the image's own "
-              "explicit list out of a never-started container, and stage "
-              ".wfc/build/<name>/ as the explicit-list recipe over that list",
+              "pin with no linux-64 build by name, write the solved explicit "
+              "list to the host with a list-only build, build the image from "
+              "the same solve, and stage .wfc/build/<name>/ as the "
+              "explicit-list recipe over that list",
       inputs="env name, the pinned SolveSpec, the generator arguments, project root",
-      outputs="the built image with its read-back explicit list")
+      outputs="the built image with its solved explicit list",
+      critical="the list is recorded only when the image build's output "
+               "shows it reused the solve the list came from; no container "
+               "is created and nothing runs in the image")
 def _solve_build(name: str, spec, gen_kwargs: dict,
                  project_dir: Path,
                  labels: dict[str, str] | None = None) -> _ResolvedImage:
-    """Solve a pinned conda spec for linux-64, build it, and read its list back.
+    """Solve a pinned conda spec for linux-64, read its list, and build it.
 
     The solve recipe (:func:`wfc.environments.dockerfiles.conda.generate_solve`)
-    is built from a temporary context beside ``.wfc/build/<name>/``. After
-    the build, the image's explicit list is copied out of the image by its
-    image ID (``sha256:<hex>``, which the classic and the containerd image
-    stores both resolve), with :func:`wfc.environments.docker.copy_out`;
-    nothing runs in the image. Only then is ``.wfc/build/<name>/`` written:
-    the explicit-list recipe, that list as ``explicit-list.txt`` and the pip
-    set as ``pip-freeze.txt``, so the context installs exactly what the image
-    installed and never solves again.
+    is built twice from a temporary context beside ``.wfc/build/<name>/``.
+    The first build is list-only: it builds the recipe's explicit-list stage
+    with a local output, so the solve runs, the solved list is written to
+    the host, and no image and no container is made. The second build makes
+    the image from the same recipe, taking the solve from the build cache.
+    Its output must name every solve step the recipe has and mark each as
+    cached
+    (:func:`wfc.environments.dockerfiles.conda.solve_steps_reused`); when it
+    does not, the list may not describe the image, and the registration
+    fails with nothing staged or recorded. Nothing runs in the image. Only
+    then is ``.wfc/build/<name>/`` written: the explicit-list recipe, that
+    list as ``explicit-list.txt`` and the pip set as ``pip-freeze.txt``, so
+    the context installs exactly what the image installed and never solves
+    again.
 
     Args:
         name: The env name; the image is tagged ``local/<name>``.
@@ -1083,71 +1093,84 @@ def _solve_build(name: str, spec, gen_kwargs: dict,
         labels: Image labels to build with, or ``None``.
 
     Returns:
-        The image, with ``explicit_list`` the read-back list (LF) and
+        The image, with ``explicit_list`` the solved list (LF) and
         ``solved_for`` the spec's platform.
 
     Raises:
         ValueError: A pinned version has no linux-64 build in the spec's
             channels; the message names it and suggests pixi.
-        RuntimeError: The build fails otherwise, the inspect fails, or the
-            read-back file is not an explicit list.
+        RuntimeError: A build fails otherwise, the inspect fails, the
+            list-only build wrote no explicit list, or the image build's
+            output does not show that it reused the solve.
+        BuildInterruptedError: On Ctrl-C during either build, once the
+            build has ended.
     """
     import tempfile
 
     from . import docker as docker_runner
-    from .argv import daemon_ref
-    from .containers import copy_out_labels
     from .dockerfiles import conda as conda_df
 
     row = backend_row("conda")
     build_dir = layout.env_build_dir(project_dir, name)
     build_dir.parent.mkdir(parents=True, exist_ok=True)
+    list_name = conda_df.IMAGE_EXPLICIT_LIST_PATH.rsplit("/", 1)[1]
     with tempfile.TemporaryDirectory(prefix=f".{name}-solve-",
                                      dir=build_dir.parent) as tmp:
-        solve_dir = Path(tmp)
+        # The context and the list's folder are siblings, so the list-only
+        # build writes nothing into the context the image build reads.
+        solve_dir = Path(tmp) / "context"
+        solve_dir.mkdir()
+        list_dir = Path(tmp) / "list"
+        list_dir.mkdir()
         口 = Step(step_num=1, name="Stage the solve context",
                  purpose="Write the solve recipe, the pinned spec and the pip "
                          "set into a temporary build context")
-        (solve_dir / "Dockerfile").write_text(
-            conda_df.generate_solve(**gen_kwargs), encoding="utf-8")
+        solve_recipe = conda_df.generate_solve(**gen_kwargs)
+        (solve_dir / "Dockerfile").write_text(solve_recipe, encoding="utf-8")
         (solve_dir / conda_df.SOLVE_SPEC_FILENAME).write_text(
             spec.to_yaml(), encoding="utf-8")
         (solve_dir / STAGED_PIP_FREEZE.filename).write_text(
             gen_kwargs["pip_freeze_content"], encoding="utf-8")
 
-        口 = Step(step_num=2, name="Build, refusing a pin with no linux-64 build",
-                 purpose="Build the solve recipe; a solver report naming "
-                         "requests that do not exist becomes a refusal naming "
-                         "them and suggesting pixi")
-        try:
-            image = _build_and_resolve(name, solve_dir, row.recorded_source,
-                                       row.recorded_lock, labels,
-                                       what="solve build")
-        except RuntimeError as exc:
-            missing = conda_df.unsolvable_requests(str(exc))
-            if missing:
-                raise ValueError(_no_linux_build_message(name, spec, missing)) from exc
-            raise
+        口 = Step(step_num=2, name="Solve, refusing a pin with no linux-64 build",
+                 purpose="Build the recipe's explicit-list stage to a host "
+                         "folder: the solve runs and its list is written, "
+                         "with no image and no container; a solver report "
+                         "naming requests that do not exist becomes a refusal "
+                         "naming them and suggesting pixi")
+        list_kwargs: dict = {"target": conda_df.EXPLICIT_LIST_STAGE,
+                             "output_dir": list_dir}
+        sink = progress.build_sink()
+        if sink is not None:
+            list_kwargs["sink"] = sink
+        with progress.phase("solve build"):
+            try:
+                docker_runner.build(solve_dir, None, **list_kwargs)
+            except RuntimeError as exc:
+                missing = conda_df.unsolvable_requests(str(exc))
+                if missing:
+                    raise ValueError(
+                        _no_linux_build_message(name, spec, missing)) from exc
+                raise RuntimeError(_build_failure(name, str(exc))) from exc
+        written = list_dir / list_name
+        explicit_list = (_lf_newlines(written.read_bytes().decode("utf-8"))
+                         if written.is_file() else "")
+        if "@EXPLICIT" not in explicit_list:
+            raise RuntimeError(
+                f"The solve build for env {name!r} wrote no explicit list "
+                f"({list_name}); nothing was recorded.")
 
-        口 = Step(step_num=3, name="Read the image's explicit list back",
-                 purpose="Copy the list the recipe wrote out of a never-started "
-                         "hardened container, by the image ID")
-        readback = solve_dir / "readback"
-        readback.mkdir()
-        with progress.phase("copy-out"):
-            copied = docker_runner.copy_out(daemon_ref(image.container_ref),
-                                            conda_df.IMAGE_EXPLICIT_LIST_PATH,
-                                            dest_dir=readback,
-                                            labels=copy_out_labels(project_dir))
-        explicit_list = _lf_newlines(copied.read_bytes().decode("utf-8"))
-    if "@EXPLICIT" not in explicit_list:
-        raise RuntimeError(
-            f"The image built for env {name!r} wrote no explicit list to "
-            f"{conda_df.IMAGE_EXPLICIT_LIST_PATH}; nothing was recorded.")
+        build_output: list[str] = []
+        口 = AutoStep(step_num=3, name="Build the image from the same solve")
+        image = _build_and_resolve(name, solve_dir, row.recorded_source,
+                                   row.recorded_lock, labels,
+                                   output=build_output)
+    if not conda_df.solve_steps_reused(build_output, solve_recipe):
+        raise RuntimeError(_solve_not_reused_message(name))
 
     口 = Step(step_num=4, name="Stage the explicit-list build context",
              purpose="Write .wfc/build/<name>/ as the explicit-list recipe "
-                     "over the read-back list and the pip set, the context "
+                     "over the solved list and the pip set, the context "
                      "the image is built from")
     lock = row.staged_lock
     dockerfile = row.generate(**gen_kwargs)
@@ -1160,6 +1183,22 @@ def _solve_build(name: str, spec, gen_kwargs: dict,
     with progress.phase("stage"):
         _stage_build_context(project_dir, name, dockerfile, row, staged)
     return image._replace(explicit_list=explicit_list, solved_for=spec.platform)
+
+
+def _solve_not_reused_message(name: str) -> str:
+    """The failure for an image build that did not show it reused the solve.
+
+    Args:
+        name: The env name.
+
+    Returns:
+        The message: what was not shown, why it matters, and what to do.
+    """
+    return (
+        f"The image build for env {name!r} did not reuse the solve that "
+        f"produced its package list, so the list would not describe the "
+        f"image; nothing was recorded. Run the registration again."
+    )
 
 
 def _no_linux_build_message(name: str, spec, missing: list[str]) -> str:
@@ -1223,6 +1262,7 @@ def _build_and_resolve(
     labels: dict[str, str] | None = None,
     *,
     what: str = "build",
+    output: list[str] | None = None,
 ) -> _ResolvedImage:
     """Build a staged build context and resolve the image's digest.
 
@@ -1239,7 +1279,10 @@ def _build_and_resolve(
         labels: Image labels to build with (the source label,
             :func:`wfc.environments.registry.source_labels`); ``None`` or
             empty builds with none.
-        what: The build's phase name (``"build"``, or ``"solve build"``).
+        what: The build's phase name.
+        output: A list the build's output lines are appended to as they are
+            read, for a caller that reads them (:func:`_solve_build`);
+            ``None`` keeps none.
 
     Returns:
         The ``docker://local/<name>@sha256:<hex>`` image.
@@ -1262,6 +1305,14 @@ def _build_and_resolve(
     build_tag = f"{image_name}:_wfc-build"
     build_kwargs: dict = {"labels": labels} if labels else {}
     sink = progress.build_sink()
+    if output is not None:
+        log_sink = sink
+
+        def sink(line: str) -> None:
+            """Keep the line for the caller, then hand it to the log."""
+            output.append(line)
+            if log_sink is not None:
+                log_sink(line)
     if sink is not None:
         build_kwargs["sink"] = sink
     with progress.phase(what):

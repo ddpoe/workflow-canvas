@@ -342,7 +342,8 @@ def test_canvas_sweep_compile_e2e(wfc_root, tmp_path):
              "script": "methods/filter_cells/filter_cells.py",
              "params": {"min_quality": 0.5}, "env": "container:demo"},
         ],
-        "links": [{"source": "preprocess_1", "target": "filter_1"}],
+        "links": [{"source": "preprocess_1", "target": "filter_1",
+                   "target_slot": "data"}],
         "samples": ["SampleA", "SampleB"],
         # Compiled output: one sweep (strict/relaxed) + one override for
         # SampleA (named SampleA__o1 per the canvas convention).  Explicit

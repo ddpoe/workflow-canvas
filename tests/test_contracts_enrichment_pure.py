@@ -84,8 +84,8 @@ def test_enrich_pipeline_is_a_plain_function_over_the_contract_map():
              "params": {}, "version": "st1"},
         ],
         "links": [
-            {"source": "sel", "target": "a", "sourceHandle": None, "targetHandle": "data"},
-            {"source": "a", "target": "b", "sourceHandle": "bundle", "targetHandle": "data"},
+            {"source": "sel", "target": "a", "source_slot": None, "target_slot": "data"},
+            {"source": "a", "target": "b", "source_slot": "bundle", "target_slot": "data"},
         ],
         "samples": ["s1"],
     }

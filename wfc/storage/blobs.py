@@ -33,7 +33,7 @@ from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import col, select
 
-from ..persistence import Blob, PushStatus, get_session
+from ..persistence import Blob, PushStatus, get_session, stored_time_utc
 
 #: The kind of a pipeline document kept by its canonical-JSON hash.
 KIND_PIPELINE_DOCUMENT = "pipeline-document"
@@ -190,7 +190,7 @@ def reset_orphan_blobs(cutoff: datetime) -> int:
         ).all()
         seen = [(row.hash, row.push_status, row.stored_at) for row in rows]
         for content_hash, status, stored_at in seen:
-            if _aware(stored_at) <= cutoff:
+            if stored_time_utc(stored_at) <= cutoff:
                 continue
             result = session.execute(
                 update(Blob)
@@ -201,8 +201,3 @@ def reset_orphan_blobs(cutoff: datetime) -> int:
             n += result.rowcount or 0
         session.commit()
     return n
-
-
-def _aware(moment: datetime) -> datetime:
-    """A stored time as UTC-aware (SQLite hands datetimes back naive)."""
-    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)

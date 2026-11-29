@@ -170,10 +170,10 @@ def test_registry_sample_list_is_sorted_with_run_counts_and_push_state(
     assert resp.status_code == 200, resp.text
     assert resp.json() == {"samples": [
         {"name": "alpha", "source": "/raw/alpha.tif", "size": 10, "hash": None,
-         "pushed": False, "runCount": 2, "registered_at": "2026-01-02T03:04:05",
+         "pushed": False, "runCount": 2, "registered_at": "2026-01-02T03:04:05+00:00",
          "file_type": "tif"},
         {"name": "beta", "source": "/raw/beta.csv", "size": 20, "hash": "0" * 32,
-         "pushed": True, "runCount": 1, "registered_at": "2026-01-02T03:04:05",
+         "pushed": True, "runCount": 1, "registered_at": "2026-01-02T03:04:05+00:00",
          "file_type": "csv"},
     ]}
 

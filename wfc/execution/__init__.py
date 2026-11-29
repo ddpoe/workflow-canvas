@@ -20,6 +20,9 @@ launch when the database is unreachable (``DatabaseUnreachableError``).
 
 ``pipeline.py`` is ``run_pipeline``, the one entry point that runs a
 pipeline document: substitute and load through the composer, refuse the
+launch when the git readiness check fails (``refuse_unready_git``:
+``GitNotReadyError`` carrying ``check_git``'s own message and fix hint,
+before any run row and before any image is pulled), refuse the
 pipeline when a named sample's content is unreachable (Registration's
 ``preflight_sample_content``, before any run row), check the binds a step's
 container will see (``refuse_unseen_binds``, the launch bind check: one short
@@ -95,7 +98,7 @@ from .one_method import (
     run_one_method,
     save_one_method_pipeline,
 )
-from .pipeline import run_pipeline
+from .pipeline import GitNotReadyError, run_pipeline
 from .pipeline_record import (
     ENTRY_POINT_CANVAS,
     ENTRY_POINT_CLI,
@@ -160,6 +163,7 @@ __all__ = [
     "DatabaseUnreachableError",
     "ExpectedTarget",
     "ExpectedTargets",
+    "GitNotReadyError",
     "HeartbeatSampler",
     "LoadedPipeline",
     "PipelineDocumentError",

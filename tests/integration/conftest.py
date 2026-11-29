@@ -9,13 +9,76 @@ Provides:
         is paid exactly once.
     client_image: session-scoped fixture that builds the wfc-client image
         from tests/fixtures/Dockerfile.client.
+    subprocess_home, environ_with_home, turn_update_check_off: what a test
+        that runs ``wfc run-pipeline``, ``register-env``, ``try`` or
+        ``doctor`` in a subprocess uses to keep that process away from PyPI
+        and from the developer's ``~/.wfc/``. No in-process fake reaches a
+        subprocess, so the home is moved through the environment the test
+        passes and the check is turned off in the test's project.
 """
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
 import pytest
+
+from wfc import layout
+
+
+@pytest.fixture
+def subprocess_home(tmp_path_factory) -> Path:
+    """A directory of the test's own, outside its project, to be a subprocess's home."""
+    return make_subprocess_home(tmp_path_factory.mktemp("subprocess-home"))
+
+
+def make_subprocess_home(home: Path) -> Path:
+    """Make *home* fit to be a subprocess's home and return it.
+
+    It is left empty, except on Windows, where it gets the two ``AppData``
+    folders of a user profile: Snakemake asks Windows for its per-user
+    config folder as it starts, and Windows refuses a profile without them
+    ("The system cannot find the path specified").
+
+    Args:
+        home: A directory outside the test's project; created when missing.
+    """
+    home.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        (home / "AppData" / "Local").mkdir(parents=True, exist_ok=True)
+        (home / "AppData" / "Roaming").mkdir(parents=True, exist_ok=True)
+    return home
+
+
+def environ_with_home(home: Path) -> dict[str, str]:
+    """Return a copy of this process's environment whose home is *home*.
+
+    ``Path.home()`` in a subprocess given this environment answers *home*:
+    it reads ``USERPROFILE`` on Windows and ``HOME`` elsewhere. Call it after
+    any ``monkeypatch.setenv`` the subprocess should see.
+
+    Args:
+        home: The directory the subprocess takes for its home.
+    """
+    env = os.environ.copy()
+    env["USERPROFILE" if os.name == "nt" else "HOME"] = str(home)
+    return env
+
+
+def turn_update_check_off(project: Path) -> None:
+    """Set ``[updates] check = false`` in the config ``wfc init`` wrote for *project*.
+
+    Call it before the test's last commit: the config is a tracked file.
+
+    Args:
+        project: A project root holding init's ``wf-canvas.toml``.
+    """
+    path = layout.marker_path(project)
+    text = path.read_text(encoding="utf-8")
+    on, off = "[updates]\ncheck = true\n", "[updates]\ncheck = false\n"
+    assert text.count(on) == 1, f"{path} has no `[updates] check = true` to turn off"
+    path.write_text(text.replace(on, off), encoding="utf-8", newline="\n")
 
 
 @pytest.fixture(scope="session")

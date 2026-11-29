@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 from axiom_annotations import Step, workflow
 
 from tests.conftest import stub_readiness_probes
@@ -49,6 +50,7 @@ def _outside_any_project(tmp_path_factory, monkeypatch) -> Path:
     return elsewhere
 
 
+@pytest.mark.usefixtures("quiet_update_check")
 @workflow(purpose="run-pipeline runs a pipeline file kept outside the project: "
                   "from inside the project, and from a folder outside every "
                   "project with --project-root; each run is recorded in the "
@@ -111,6 +113,64 @@ def test_check_pipeline_passes_a_draft_whose_folder_is_outside_the_project(
     assert result.returncode == 0, result.stderr
     verdict = json.loads(result.stdout)
     assert verdict["valid"] and verdict["draftRefusals"] == [], verdict
+
+
+@workflow(purpose="A draft node whose folder is the draft's folder written "
+                  "relative to the project root passes check-pipeline and the "
+                  "launch's draft preflight; a node naming another folder is "
+                  "refused once by each, with the hint naming both fixes")
+def test_a_draft_nodes_folder_may_be_written_relative_to_the_project_root(
+        cli, tmp_project, monkeypatch, tmp_path):
+    """Case 7: one reading of a draft node's folder, resolved against the project root."""
+    import os
+
+    import pytest
+
+    from wfc.execution.draft import DraftLaunchRefusedError, preflight_drafts
+    from wfc.registration import read_draft
+
+    stub_docker_image_inspect(monkeypatch, f"sha256:{STUB_DIGEST}")
+    stub_docker_image_content(monkeypatch)
+    stub_readiness_probes(monkeypatch, docker="ok")
+    scenario = Scenario(nodes=[selector(), node("mid", inputs=[wire(SELECTOR_ID)])],
+                        samples=["S1"], pipeline_id="drafted", name="drafted",
+                        drafts=("mid",))
+    mid = scenario.node_by_id("mid")
+    project = build_project(scenario, root=tmp_project, monkeypatch=monkeypatch)
+    root = Path(project.root).resolve()
+    folder = read_draft(mid.module, mid.method_name, project.root).folder.resolve()
+    document = json.loads(Path(project.pipeline_json).read_text(encoding="utf-8"))
+
+    def written(folder_text: str) -> tuple[dict, str]:
+        for entry in document["nodes"]:
+            if entry["id"] == "mid":
+                entry["folder"] = folder_text
+        path = tmp_path / "doc.json"
+        path.write_text(json.dumps(document), encoding="utf-8")
+        return json.loads(json.dumps(document)), str(path)
+
+    relative = Path(os.path.relpath(folder, root)).as_posix()
+    assert not Path(relative).is_absolute()
+    doc, path = written(relative)
+    result = cli("check-pipeline", "--pipeline", path, "--json")
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["draftRefusals"] == []
+    preflight_drafts(doc, project.root)
+
+    doc, path = written("some/other/folder")
+    result = cli("check-pipeline", "--pipeline", path, "--json")
+    assert result.returncode == 1, result.stdout
+    errors = json.loads(result.stdout)["errors"]
+    wrong = [e for e in errors if "runs the draft from some/other/folder" in e]
+    assert len(wrong) == 1 and len(errors) == 1, errors
+    assert str(folder) in wrong[0]
+    hint = ("Correct or leave out `folder` in the pipeline file, or pick the "
+            "method again in the canvas Builder.")
+    assert wrong[0].endswith(hint), wrong[0]
+    with pytest.raises(DraftLaunchRefusedError) as refused:
+        preflight_drafts(doc, project.root)
+    assert str(refused.value).count("runs the draft from some/other/folder") == 1
+    assert hint in str(refused.value)
 
 
 @workflow(purpose="register-sample takes a source file outside the project, and "

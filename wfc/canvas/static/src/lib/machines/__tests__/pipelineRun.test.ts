@@ -18,7 +18,8 @@ import {
   type PromiseActorLogic,
 } from 'xstate';
 import { makePipelineRunMachine, type PipelineRunEvent } from '../pipelineRun.machine';
-import type { PollInput, SubmitInput, SubmitOutput } from '../services';
+import { pollNodeStatus, type PollInput, type SubmitInput, type SubmitOutput } from '../services';
+import { NO_REMOTE_PUSH } from '../../__fixtures__/timelines';
 import type { StreamingInput } from '../streaming.machine';
 
 // Trivial no-op SSE stub the spawned nodeRunActors can invoke when they
@@ -217,6 +218,58 @@ describe('pipelineRunActor', () => {
     expect(heartbeatSnap.context.upstreamNodeId).toBe('faulty');
     expect(heartbeatSnap.context.upstreamRunId).toBe('run-7');
     actor.stop();
+  });
+
+  it('a poll answer carrying each cancel reason reaches its node as the outcome naming that reason', async () => {
+    // The real poller against a stubbed status route: a reason dropped
+    // anywhere between the answer and the child leaves its node queued.
+    const cancelled = (cancel_reason?: string) => ({
+      ...NO_REMOTE_PUSH, status: 'cancelled', run_ids: [], cancel_reason,
+    });
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        job_id: 'job-1',
+        overall_status: 'running',
+        thread_alive: true,
+        log: '',
+        error: null,
+        node_states: {
+          stopped: cancelled('user'),
+          skipped: cancelled('not_run'),
+          cut: cancelled('interrupted'),
+          broken: cancelled('engine_failed'),
+          odd: cancelled('paused'),
+          old: cancelled(),
+        },
+      }),
+    })) as unknown as typeof fetch;
+    try {
+      const ids = ['stopped', 'skipped', 'cut', 'broken', 'odd', 'old'];
+      const actor = startWith({
+        poll: pollNodeStatus as unknown as PollLogic,
+        pipeline: { nodes: ids.map(id => ({ id })) },
+      });
+      actor.send({ type: 'RUN_CLICKED' });
+      const child = (id: string) => actor.getSnapshot().context.nodeRefs[id].getSnapshot();
+      await vi.waitFor(() => {
+        expect(ids.map(id => child(id).value)).toEqual([
+          { cancelled: 'becauseUser' },
+          { cancelled: 'notRun' },
+          { cancelled: 'interrupted' },
+          { cancelled: 'engineFailed' },
+          { cancelled: 'unknownReason' },
+          { cancelled: 'unknownReason' },
+        ]);
+      });
+      expect(child('odd').context.cancelReason).toBe('paused');
+      expect(child('old').context.cancelReason).toBeUndefined();
+      actor.stop();
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 
   it('USER_STOP arriving in `submitting` reaches `done` (click-window)', async () => {

@@ -18,8 +18,11 @@ import wfc_client as wfc
 @wfc.method
 def preprocess(ctx):
     # ctx.input("data") -> the path of the file wired into the "data" input.
-    with open(ctx.input("data"), newline="") as f:
+    data = ctx.input("data")
+    with open(data, newline="") as f:
         rows = list(csv.DictReader(f))
+    # What a step prints shows in the Inspector's Output tab as it runs.
+    print(f"Read {len(rows)} rows from {data.name}.")
     fieldnames = list(rows[0].keys()) if rows else ["id", "intensity", "area", "quality"]
 
     # Params: each key mirrors the `params:` block in method.yaml.
@@ -34,6 +37,11 @@ def preprocess(ctx):
             except (TypeError, ValueError):
                 continue  # missing / non-numeric measurement -> drop the row
         clean.append(row)
+    if drop_na:
+        print(f"Missing or non-numeric {value_column}: dropped "
+              f"{len(rows) - len(clean)} rows, kept {len(clean)}.")
+    else:
+        print(f"drop_na is off: dropped 0 rows, kept {len(clean)}.")
 
     # Outputs: write into ctx.workdir, then declare the file under the
     # output-slot name from method.yaml. Downstream nodes connect to "clean".
@@ -43,6 +51,7 @@ def preprocess(ctx):
         w.writeheader()
         w.writerows(clean)
     ctx.save_artifact("clean", out_path)
+    print(f"Wrote {out_path.name}.")
 
     # Metrics appear in the run's Metrics tab.
     ctx.log_metric("rows_in", len(rows))

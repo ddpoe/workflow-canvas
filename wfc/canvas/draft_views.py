@@ -37,7 +37,7 @@ from typing import Any
 from sqlmodel import col, select
 
 from .. import layout
-from ..persistence import PipelineRun, get_session
+from ..persistence import PipelineRun, get_session, stored_time_utc
 from .previews import viewer_kind
 
 #: ``draft-run.json``'s step statuses in the run rows' words.
@@ -86,7 +86,14 @@ def _epoch_ms(stamp: str | None) -> int | None:
 
 
 def _iso(value: datetime | None) -> str | None:
-    return value.isoformat() if value is not None else None
+    """A stored time as ISO 8601 that names its zone.
+
+    The database gives a time back without its zone, and a browser reads a
+    zoneless time as its own local time; Persistence says how to read it.
+    """
+    if value is None:
+        return None
+    return stored_time_utc(value).isoformat()
 
 
 def _frozen_document(root: Path, pipeline_id: str | None) -> dict | None:
@@ -417,8 +424,10 @@ def draft_step_detail(ref: str, root: Path) -> dict[str, Any]:
         from ..graph import inbound_wiring
 
         for wire in inbound_wiring(document, out["nodeId"]):
-            if wire.source_kind == "input_selector" and wire.target_slot not in fed:
-                inputs.append({"slot": wire.target_slot, "source": "sample",
+            # A stored document's link may name no input: it is shown with none.
+            slot = wire.target_slot or ""
+            if wire.source_kind == "input_selector" and slot not in fed:
+                inputs.append({"slot": slot, "source": "sample",
                                "sample": out["sample"]})
     folder = _result_dir(parsed, step, root)
     draft_folder = layout.draft_dir(root, parsed.module, parsed.method)

@@ -23,13 +23,22 @@ def filter_cells(ctx):
     # Optional param: absent unless the user sets it.
     max_area = ctx.params.get("max_area")
 
+    print(f"Read {len(rows)} rows.")
+
     kept = []
+    low_quality = too_large = 0
     for row in rows:
         if float(row["quality"]) < min_quality:
+            low_quality += 1
             continue
         if max_area is not None and float(row["area"]) > float(max_area):
+            too_large += 1
             continue
         kept.append(row)
+    print(f"Quality gate: dropped {low_quality} with quality below {min_quality}.")
+    if max_area is not None:
+        print(f"Area gate: dropped {too_large} with area above {max_area}.")
+    print(f"Filter done: kept {len(kept)}.")
 
     out_path = ctx.workdir / "filtered.csv"
     with open(out_path, "w", newline="") as f:
@@ -37,6 +46,7 @@ def filter_cells(ctx):
         w.writeheader()
         w.writerows(kept)
     ctx.save_artifact("filtered", out_path)
+    print(f"Wrote {out_path.name}.")
 
     ctx.log_metric("rows_in", len(rows))
     ctx.log_metric("rows_kept", len(kept))

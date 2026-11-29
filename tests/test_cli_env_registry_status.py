@@ -14,6 +14,7 @@ the ``wfc.environments.docker`` wrappers.
 
 from __future__ import annotations
 
+import pytest
 from axiom_annotations import Step, workflow
 
 from tests.fixtures.fakes import (
@@ -217,6 +218,7 @@ def test_show_env_prints_where_the_image_is_and_the_fix(git_project,
     assert "pushed_ref" not in lines
 
 
+@pytest.mark.usefixtures("quiet_update_check")
 @workflow(purpose="An env whose name no registry accepts: list-envs says "
                   "cannot push beside a pushable env's no registry, and "
                   "show-env names the reason; with Docker down list-envs "

@@ -23,7 +23,9 @@
            awaitAllCommitted, nodeHasDirtyEditors } from '../machines/root.js';
   import { openLockSummary } from '../builder/lockFlow.js';
   import { onDestroy, tick, untrack } from 'svelte';
-  import { inspectParamRequest } from '../shared/uiState.js';
+  import { inspectParamRequest, tabRequest } from '../shared/uiState.js';
+  import { cancelReasonText } from '../history/historyUtils.js';
+  import { selectRun } from '../history/historyStore.js';
   import { openNodeHistoricalLogStream } from './api.js';
   import { RenderTick } from './renderTick.svelte.js';
   import {
@@ -187,37 +189,54 @@
     };
   });
 
-  // Cancellation-cause banner text. Reads from the actor's
-  // `cancelled.becauseUpstream` / `cancelled.becauseUser` substate +
-  // its upstream payload.
+  // The server's cancel reason each `cancelled` outcome of the node's run
+  // actor stands for, and the banner's `data-banner-kind`. The
+  // `unknownReason` outcome is not here: its reason is the server's own
+  // text, kept in the actor's context.
+  const CANCEL_OUTCOMES: Record<string, { reason: string; kind: string }> = {
+    becauseUser: { reason: 'user', kind: 'user' },
+    becauseUpstream: { reason: 'upstream_failed', kind: 'upstream' },
+    notRun: { reason: 'not_run', kind: 'not_run' },
+    interrupted: { reason: 'interrupted', kind: 'interrupted' },
+    engineFailed: { reason: 'engine_failed', kind: 'engine_failed' },
+  };
+
+  // Cancellation banner: why the node's run was cancelled, in History's
+  // words (`cancelReasonText`, the one source of these sentences). Shown
+  // above the tabs for every `cancelled` outcome of the node's run actor;
+  // the Output tab's cancelled mark and its "did not run" text read it too.
   //
-  // For `becauseUpstream`, the banner needs the upstream node's label
-  // (e.g. "Filter") so the user sees "Cancelled because Filter failed".
-  // The actor only stores the upstream node's *id* — we look up the
-  // current label in the canvas `$nodes` store. If the upstream node
-  // was deleted between failure and render, fall back to the id.
+  // An upstream failure also names the failed step and its run. The actor
+  // only stores the upstream node's *id*, so the step is that node's
+  // current label in the canvas `$nodes` store, or the id when the node
+  // was deleted between the failure and this render. The run is shown
+  // after the step, never on its own.
   let cancellationBanner = $derived.by(() => {
     void actorTick.count;
     void nodesTick.count;
     const snap = nodeActorSnap;
     if (!snap) return null;
-    if (snap.matches({ cancelled: 'becauseUpstream' })) {
-      const upstreamId = snap.context.upstreamNodeId ?? '?';
-      const upstreamRunId = snap.context.upstreamRunId ?? '?';
-      const upstream = $nodes.find(n => n.id === upstreamId);
-      const upstreamLabel = upstream?.data.label ?? upstreamId;
-      return {
-        kind: 'upstream' as const,
-        upstreamNodeId: upstreamId,
-        upstreamLabel,
-        upstreamRunId,
-      };
-    }
-    if (snap.matches({ cancelled: 'becauseUser' })) {
-      return { kind: 'user' as const };
-    }
-    return null;
+    const v: unknown = snap.value;
+    if (typeof v !== 'object' || v === null || !('cancelled' in v)) return null;
+    const outcome = CANCEL_OUTCOMES[String((v as { cancelled: unknown }).cancelled)];
+    const upstreamId = outcome?.kind === 'upstream' ? snap.context.upstreamNodeId ?? null : null;
+    const step = upstreamId
+      ? $nodes.find(n => n.id === upstreamId)?.data.label ?? upstreamId
+      : null;
+    const why = cancelReasonText({
+      cancelReason: outcome ? outcome.reason : snap.context.cancelReason ?? null,
+      cancelledDueToRunId: step ? snap.context.upstreamRunId ?? null : null,
+      cancelledDueToMethod: step,
+      cancelledDueToSample: null,
+    });
+    return { kind: outcome?.kind ?? 'unknown', text: why.text, step, runId: why.cause?.runId ?? null };
   });
+
+  /** Open a run in History: the upstream banner's run link. */
+  function openRunInHistory(runId: string) {
+    selectRun(runId);
+    tabRequest.set('history');
+  }
 
   function updateParam(name: string, value: unknown) {
     if (!node) return;
@@ -470,10 +489,26 @@
   </div>
 {/if}
 
-<!-- Tabs -->
+<!-- Cancellation reason: above the tabs, as the failure summary is, so it
+     reads the same on Config and Output. The node's run is failed or
+     cancelled, never both, so only one of the two shows. -->
+{#if cancellationBanner}
+  {@const why = cancellationBanner}
+  <!-- The failed step comes before its run; the run is never shown on its
+       own. -->
+  <div class="causality-banner" data-banner-kind={why.kind}>
+    {why.text}{#if why.step}{': '}<span class="causality-method">{why.step}</span>{#if why.runId}{@const runId = why.runId}{' '}<button
+          type="button" class="causality-run"
+          title="Open this run in History"
+          onclick={() => openRunInHistory(runId)}>r_{runId}</button>{/if}{/if}
+  </div>
+{/if}
+
+<!-- Tabs. The Output tab's label carries the mark of the summary above:
+     a cross for a failure, the node's own square for a cancellation. -->
 <div class="tabs">
   <button class="tab" class:active={activeTab === 'config'} onclick={() => { activeTab = 'config'; }}>Config</button>
-  <button class="tab" class:active={activeTab === 'output'} onclick={() => { activeTab = 'output'; }}>Output{#if nodeFailed}<span class="tab-x" aria-hidden="true">✗</span><span class="sr-only"> (failed)</span>{/if}</button>
+  <button class="tab" class:active={activeTab === 'output'} onclick={() => { activeTab = 'output'; }}>Output{#if nodeFailed}<span class="tab-x" aria-hidden="true">✗</span><span class="sr-only">{' (failed)'}</span>{/if}{#if cancellationBanner}<span class="tab-cancelled" aria-hidden="true">■</span><span class="sr-only">{' (cancelled)'}</span>{/if}</button>
 </div>
 
 <!-- Tab content -->
@@ -595,9 +630,15 @@
     </div>
   {:else}
     <!-- Output tab: last-run-scoped log stream for this method node. -->
-    {#if !lastRunId && !cacheHitBanner && !cancellationBanner}
+    {#if !lastRunId && !cacheHitBanner}
+      <!-- No run to show: the node was cancelled before it ran (the reason
+           is above the tabs), or the pipeline has not been run. -->
       <div class="output-empty">
-        Run this pipeline to see output for this node.
+        {#if cancellationBanner}
+          No output: this node did not run.
+        {:else}
+          Run this pipeline to see output for this node.
+        {/if}
       </div>
     {:else if cacheHitBanner}
       <!-- Cache-hit banner. Renders in place of the streaming log block; no
@@ -624,21 +665,7 @@
         </div>
       </div>
     {:else}
-      {#if cancellationBanner}
-        <div class="causality-banner" data-banner-kind={cancellationBanner.kind}>
-          {#if cancellationBanner.kind === 'upstream'}
-            Cancelled because
-            <span class="causality-method">{cancellationBanner.upstreamLabel}</span>
-            failed (run #{cancellationBanner.upstreamRunId}).
-          {:else}
-            Cancelled by user.
-          {/if}
-        </div>
-      {/if}
-      {#if !lastRunId}
-        <!-- Cancelled before it ran (an upstream step failed): the banner
-             says why, and there is no log to show. -->
-      {:else if shownLines.length === 0 && (logPhase === 'succeeded' || logPhase === 'failed' || logPhase === 'cancelled') && logNote === null}
+      {#if shownLines.length === 0 && (logPhase === 'succeeded' || logPhase === 'failed' || logPhase === 'cancelled') && logNote === null}
         <div class="output-empty">No output captured.</div>
       {:else}
         {#key lastRunId}<LogPane lines={shownLines} live={nodeIsRunning} note={logNote}
@@ -793,6 +820,18 @@
     margin: 8px 8px 4px;
   }
   .causality-method { font-weight: 600; color: #e6edf3; }
+  /* The failed run's link into History, drawn as History draws a run link. */
+  .causality-run {
+    background: none;
+    border: none;
+    padding: 0;
+    color: var(--accent);
+    font-family: 'Consolas', 'Courier New', monospace;
+    font-size: inherit;
+    cursor: pointer;
+    text-decoration: underline;
+    text-decoration-color: color-mix(in srgb, var(--accent) 30%, transparent);
+  }
   /* Cache-hit banner. */
   .cache-hit-banner {
     background: color-mix(in srgb, var(--status-ok) 8%, transparent);
@@ -829,6 +868,7 @@
   /* The failure box sits above the tabs, the same on Config and Output. */
   .node-error-wrap { margin: 8px 10px 0; }
   .tab-x { color: var(--status-failed-ink); font-weight: 700; margin-left: 4px; }
+  .tab-cancelled { color: var(--status-cancelled-ink); margin-left: 4px; }
   .sub-tabs {
     display: flex;
     gap: 2px;

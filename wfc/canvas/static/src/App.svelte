@@ -21,7 +21,7 @@
   import LockSummary from './lib/builder/LockSummary.svelte';
   import PipelineErrorBanner from './lib/builder/PipelineErrorBanner.svelte';
   import GraftToast from './lib/shared/GraftToast.svelte';
-  import { confirmDialogState, graftToastState, centerOnNodeRequest, tabRequest } from './lib/shared/uiState.js';
+  import { confirmDialogState, graftToastState, centerOnNodeRequest, fitPipelineRequest, tabRequest } from './lib/shared/uiState.js';
   import { nodes, edges, selectedNodeId, nextNodeId, deleteNodes, loadSamples, runState, setPipelineError, flashToast, dismissFlash, showFlash, modules as modulesStore } from './lib/builder/stores.js';
   // Side-effect import — starts the singleton pipelineRunActor and (in
   // DEV) wires the Stately Inspector.
@@ -299,6 +299,12 @@
     contextMenu = null;
   }
 
+  // The flow's smallest zoom. Every fit (on mount, the fit button, after a
+  // History load, centring on a node) and the user's own zoom keep to it;
+  // none passes a floor of its own. At this zoom a collapsed method node is
+  // still at least 24 px tall, large enough to point at.
+  const SMALLEST_ZOOM = 0.25;
+
   $effect(() => { initKeyboardShortcuts(); });
 
   // Centering bridge. RunDetailPanel's [Jump to node] action publishes
@@ -319,6 +325,19 @@
       });
     }
     centerOnNodeRequest.set(null);
+  });
+
+  // Whole-pipeline fit. A load from History puts a pipeline on the canvas
+  // while the Builder is hidden, where the flow has no size and its nodes
+  // none either, and nothing moves the viewport afterwards. The request
+  // waits here until the Builder is shown; the fit is asked for two frames
+  // later, once the flow has its size back, and the flow itself holds it
+  // until the new nodes are measured.
+  $effect(() => {
+    if (!$fitPipelineRequest || activeTab !== 'builder' || !flowFitView) return;
+    const fit = flowFitView;
+    fitPipelineRequest.set(false);
+    requestAnimationFrame(() => requestAnimationFrame(() => { void fit(); }));
   });
 </script>
 
@@ -353,6 +372,7 @@
           onpaneclick={() => { handlePaneClick(); dismissContextMenu(); }}
           ondelete={handleDelete}
           oninit={() => {}}
+          minZoom={SMALLEST_ZOOM}
         >
           <Background gap={20} size={2} />
           <Controls />

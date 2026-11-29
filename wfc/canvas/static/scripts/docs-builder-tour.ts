@@ -48,6 +48,7 @@ import * as path from 'node:path';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { box, clearLabels, drawCallouts, fourPartLabels, type Box, type CalloutBox } from './docs-labels.js';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(scriptDir, '../../../..');
@@ -109,49 +110,9 @@ async function shot(target: Page | Locator, name: string, clip?: Box): Promise<v
   console.log(`  ✓ ${name}`);
 }
 
-type Box = { x: number; y: number; width: number; height: number };
-
-async function box(target: Locator): Promise<Box> {
-  const b = await target.first().boundingBox();
-  if (!b) throw new Error(`Nothing on screen for ${target}`);
-  return b;
-}
-
-async function clearLabels(page: Page): Promise<void> {
-  await page.evaluate(() => document.querySelectorAll('[data-tour-label]').forEach(e => e.remove()));
-}
-
 // ---------------------------------------------------------------------
-// Labels drawn in the page
+// Labels drawn in the page (the drawing helpers are in docs-labels.ts)
 // ---------------------------------------------------------------------
-/**
- * Outline regions of the page and name each with a numbered tag.  `at` puts
- * the tag on the region's top or bottom edge, where it covers least.
- */
-async function fourPartLabels(
-  page: Page,
-  parts: Array<{ target: Locator; text: string; at: 'top' | 'bottom' }>,
-): Promise<void> {
-  const items = [];
-  for (const [i, p] of parts.entries()) items.push({ box: await box(p.target), text: `${i + 1}  ${p.text}`, at: p.at });
-  await page.evaluate(list => {
-    for (const it of list) {
-      const frame = document.createElement('div');
-      frame.dataset.tourLabel = '1';
-      frame.style.cssText = `position:fixed;z-index:99990;pointer-events:none;box-sizing:border-box;` +
-        `left:${it.box.x + 3}px;top:${it.box.y + 3}px;width:${it.box.width - 6}px;height:${it.box.height - 6}px;` +
-        `border:2px solid #fff;border-radius:8px;`;
-      const tag = document.createElement('div');
-      tag.textContent = it.text;
-      tag.style.cssText = `position:absolute;left:50%;transform:translateX(-50%);${it.at}:10px;` +
-        `background:#fff;color:#111;font:700 15px 'Segoe UI',sans-serif;white-space:pre;` +
-        `padding:5px 14px;border-radius:14px;box-shadow:0 2px 10px rgba(0,0,0,.6);`;
-      frame.appendChild(tag);
-      document.body.appendChild(frame);
-    }
-  }, items);
-}
-
 type Callout = { target: Locator; text: string; side: 'left' | 'right' };
 
 /**
@@ -179,56 +140,19 @@ async function closeUp(page: Page, node: Locator, callouts: Callout[], name: str
   await page.mouse.up();
   await page.waitForTimeout(300);
   const nodeBox = await box(node);
-  const items = [];
+  const items: CalloutBox[] = [];
   for (const c of callouts) items.push({ box: await box(c.target), text: c.text, side: c.side });
-  const clip = await page.evaluate(({ nodeId, nodeBox, items }) => {
+  const u = await page.evaluate(nodeId => {
     const vp = document.querySelector('.svelte-flow__viewport') as HTMLElement;
-    const u = new DOMMatrix(getComputedStyle(vp).transform).a;  // the canvas zoom
     const style = document.createElement('style');
     style.dataset.tourLabel = '1';
     style.textContent =
       `.svelte-flow__node:not([data-id="${nodeId}"]), .svelte-flow__edges, .svelte-flow__edge,` +
       `.svelte-flow__controls, .svelte-flow__attribution, .delete-btn { visibility: hidden !important; }`;
     document.head.appendChild(style);
-    let left = 0;
-    let right = 0;
-    for (const it of items) {
-      const cy = it.box.y + it.box.height / 2;
-      const label = document.createElement('div');
-      label.dataset.tourLabel = '1';
-      label.textContent = it.text;
-      label.style.cssText = `position:fixed;z-index:99990;pointer-events:none;white-space:nowrap;color:#fff;` +
-        `font:600 ${8.5 * u}px 'Segoe UI',sans-serif;line-height:${12 * u}px;top:${cy - 6 * u}px;`;
-      const line = document.createElement('div');
-      line.dataset.tourLabel = '1';
-      const from = it.side === 'left' ? nodeBox.x - 12 * u : it.box.x + it.box.width + 2 * u;
-      const to = it.side === 'left' ? it.box.x - 2 * u : nodeBox.x + nodeBox.width + 12 * u;
-      line.style.cssText = `position:fixed;z-index:99990;pointer-events:none;background:#fff;` +
-        `left:${from}px;width:${to - from}px;top:${cy - 0.5 * u}px;height:${Math.max(1, u)}px;`;
-      const dot = document.createElement('div');
-      dot.dataset.tourLabel = '1';
-      const dotX = it.side === 'left' ? to : from;
-      dot.style.cssText = `position:fixed;z-index:99990;pointer-events:none;background:#fff;border-radius:50%;` +
-        `left:${dotX - 2 * u}px;top:${cy - 2 * u}px;width:${4 * u}px;height:${4 * u}px;`;
-      document.body.append(line, dot, label);
-      const w = label.getBoundingClientRect().width;
-      if (it.side === 'left') {
-        label.style.left = `${nodeBox.x - 16 * u - w}px`;
-        left = Math.max(left, w);
-      } else {
-        label.style.left = `${nodeBox.x + nodeBox.width + 16 * u}px`;
-        right = Math.max(right, w);
-      }
-    }
-    // The same margin on both sides keeps the node centred in the figure.
-    const margin = Math.max(left, right) + 26 * u;
-    return {
-      x: nodeBox.x - margin,
-      y: nodeBox.y - 16 * u,
-      width: nodeBox.width + 2 * margin,
-      height: nodeBox.height + 32 * u,
-    };
-  }, { nodeId, nodeBox, items });
+    return new DOMMatrix(getComputedStyle(vp).transform).a;  // the canvas zoom
+  }, nodeId);
+  const clip = await drawCallouts(page, nodeBox, items, u);
   await page.waitForTimeout(200);
   await shot(page, name, clip);
   await clearLabels(page);
@@ -349,10 +273,8 @@ class Pointer {
 
 /** The ffmpeg Playwright installs beside its browsers (vp8/webm only). */
 async function ffmpegPath(): Promise<string> {
-  const server = await import('playwright-core/lib/server') as unknown as {
-    registry: { findExecutable(name: string): { executablePath(): string | undefined } | undefined };
-  };
-  const exe = server.registry.findExecutable('ffmpeg')?.executablePath();
+  const { registry } = await import('playwright-core/lib/server');
+  const exe = registry.findExecutable('ffmpeg')?.executablePath();
   if (!exe || !fs.existsSync(exe)) throw new Error('Playwright’s ffmpeg is not installed: run `npx playwright install ffmpeg`');
   return exe;
 }
@@ -646,8 +568,9 @@ async function captureRunVideo(browser: Browser, base: string): Promise<void> {
   // Stop, every step reads "queued…", then each in turn goes "running…"
   // (yellow border) and "completed" (green border) until all five are done.
   // The wait is shown sped up, with a chip saying so.  About 20 s.
-  // The demo's steps print nothing, so the Inspector's Output tab has no log
-  // to show and the clip stays on the canvas.
+  // Once the run has started the pointer clicks `preprocess` and opens the
+  // Inspector's Output tab, so the clip also shows the step's log: the lines
+  // its script prints (rows read, dropped, kept, the file written).
   await rec.start();
   await page.waitForTimeout(1200);
   await pointer.glideTo(page.locator('.btn-run'), 1500);
@@ -659,8 +582,13 @@ async function captureRunVideo(browser: Browser, base: string): Promise<void> {
     throw new Error('Run opened the lock summary on an untouched demo: the video and the page need changing');
   }
   await page.locator('button', { hasText: 'Stop' }).first().waitFor({ state: 'visible', timeout: 30_000 });
-  // Move the pointer off the toolbar so it does not sit on the Stop button.
-  await pointer.glide(VIDEO_VIEWPORT.width * 0.55, VIDEO_VIEWPORT.height * 0.82, 1200);
+  // Open the first step and its Output tab, where its log appears as it runs.
+  await pointer.glideTo(demoNode(page, 'preprocess').locator('.node-title'), 1200);
+  await pointer.click();
+  const outputTab = page.locator('.inspector .tab', { hasText: 'Output' });
+  await outputTab.waitFor({ state: 'visible', timeout: 10_000 });
+  await pointer.glideTo(outputTab, 900);
+  await pointer.click();
   await page.waitForTimeout(1500);
   const hideSpeed = await chip(page, 'sped up 6×', 'bottom-left');
   rec.setSpeed(6);

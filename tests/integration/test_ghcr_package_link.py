@@ -46,6 +46,7 @@ from wfc.environments.registry import labelled_copy_ref
 pytestmark = [
     pytest.mark.ghcr,
     requires_docker,
+    pytest.mark.usefixtures("quiet_update_check"),
     pytest.mark.skipif(not (os.environ.get("WFC_GHCR_TAG")
                             and os.environ.get("GITHUB_REPOSITORY")),
                        reason="pushes to GHCR; needs WFC_GHCR_TAG and "

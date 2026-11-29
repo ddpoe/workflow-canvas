@@ -112,6 +112,7 @@ def test_a_stop_that_cannot_finish_says_why_without_a_docker_command(
     assert not _DOCKER_COMMAND.search(stop.error), stop.error
 
 
+@pytest.mark.usefixtures("quiet_update_check")
 @workflow(purpose="Case 2 through wfc try: Ctrl-C while the draft step's "
                   "container runs stops the containers carrying that run's "
                   "project, pipeline and run labels, leaves another run's "
@@ -160,6 +161,7 @@ def test_ctrl_c_in_try_stops_the_runs_container_and_the_step_ends_cancelled(
     assert not _DOCKER_COMMAND.search(out.out + out.err)
 
 
+@pytest.mark.usefixtures("quiet_update_check")
 def test_an_interrupted_launch_whose_stop_fails_still_raises_the_interrupt(
         tmp_project, monkeypatch, capsys):
     """A stop that cannot finish is printed, without a Docker command; Ctrl-C still ends the try."""

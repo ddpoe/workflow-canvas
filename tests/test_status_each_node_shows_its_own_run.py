@@ -8,11 +8,13 @@ then reports each node from its own rows.
 
 from __future__ import annotations
 
+import dataclasses
+
 from axiom_annotations import Step, workflow
 
 from tests.fixtures.fakes import seed_active_job
 from tests.fixtures.routes import canvas_client
-from tests.harness import Scenario, completed, exits, node, run_scenario, selector, wire
+from tests.harness import Scenario, exits, node, run_scenario, selector, wire
 
 
 @workflow(purpose="Each node shows its own run: two nodes of one method, one "
@@ -21,9 +23,10 @@ from tests.harness import Scenario, completed, exits, node, run_scenario, select
                   "run ids, error and cache source")
 def test_each_node_of_one_method_shows_its_own_run_on_the_status_route(
         git_project, monkeypatch):
-    口 = Step(step_num=1, name="Run two nodes of one method",
-             purpose="left fails; right's params match a run seeded ahead of "
-                     "the pipeline, so its claim is a cache hit on that run")
+    口 = Step(step_num=1, name="Run two nodes of one method, twice",
+             purpose="left fails both times; the second pipeline's right "
+                     "matches the first pipeline's run of it, so its claim is "
+                     "a cache hit on that run and nothing runs for it")
     scn = Scenario(
         nodes=[
             selector(),
@@ -31,9 +34,11 @@ def test_each_node_of_one_method_shows_its_own_run_on_the_status_route(
                  behavior=exits(1)),
             node("right", method="m", params={"k": 2}, inputs=[wire("sel")]),
         ],
-        prior_runs=[completed("right")],
+        pipeline_id="p-first",
     )
-    obs = run_scenario(scn, root=git_project, monkeypatch=monkeypatch)
+    run_scenario(scn, root=git_project, monkeypatch=monkeypatch)
+    obs = run_scenario(dataclasses.replace(scn, pipeline_id="p-again"),
+                       root=git_project, monkeypatch=monkeypatch)
     pipeline_id = obs.project.pipeline_id
     [left_run] = [r for r in obs.rows_for_node("left")
                   if r["pipeline_id"] == pipeline_id]
@@ -81,18 +86,20 @@ def test_each_node_of_one_method_shows_its_own_run_on_the_status_route(
 def test_two_cache_hit_nodes_of_one_method_each_name_their_own_cache_source(
         git_project, monkeypatch):
     口 = Step(step_num=1, name="Run two cache-hit nodes of one method",
-             purpose="left's and right's params each match a run seeded ahead "
-                     "of the pipeline, so both claims are cache hits, on "
-                     "different source runs")
+             purpose="The second pipeline's left and right each match the "
+                     "first pipeline's run of them, so both claims are cache "
+                     "hits, on different source runs, and nothing runs")
     scn = Scenario(
         nodes=[
             selector(),
             node("left", method="m", params={"k": 1}, inputs=[wire("sel")]),
             node("right", method="m", params={"k": 2}, inputs=[wire("sel")]),
         ],
-        prior_runs=[completed("left"), completed("right")],
+        pipeline_id="p-first",
     )
-    obs = run_scenario(scn, root=git_project, monkeypatch=monkeypatch)
+    run_scenario(scn, root=git_project, monkeypatch=monkeypatch)
+    obs = run_scenario(dataclasses.replace(scn, pipeline_id="p-again"),
+                       root=git_project, monkeypatch=monkeypatch)
     pipeline_id = obs.project.pipeline_id
     [left_audit] = [r for r in obs.rows_for_node("left")
                     if r["pipeline_id"] == pipeline_id

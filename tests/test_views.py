@@ -471,6 +471,7 @@ def test_concurrent_first_reads_of_a_directory_build_its_checkout_once(
     assert layout.checkout_stamp(tmp_project, h).is_file()
 
 
+@pytest.mark.usefixtures("quiet_update_check")  # doctor runs the update check
 @workflow(
     purpose="where no link can be made from the cache (another filesystem), a "
             "restored sample is a read-only copy of its cache entry, and wfc "

@@ -20,7 +20,6 @@ subprocess.
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import sys
 import uuid
@@ -31,6 +30,7 @@ from axiom_annotations import Step, workflow
 from sqlmodel import select
 
 from tests.conftest import requires_docker
+from tests.integration.conftest import environ_with_home, turn_update_check_off
 from tests.fixtures.conftest import (
     init_test_project,
     register_sample_row,
@@ -186,7 +186,8 @@ def _stamp_text(run_id: int, proj: Path) -> str:
                   "old version's image is gone the pinned run is refused naming "
                   "`wfc register-method`")
 def test_a_pinned_version_runs_its_read_only_tree_and_its_lost_image_is_refused(
-        tmp_path: Path, minimal_image: str, monkeypatch) -> None:
+        tmp_path: Path, minimal_image: str, monkeypatch,
+        subprocess_home: Path) -> None:
     from wfc.registration.method_version import read_version_list
 
     # One tag per image: removing image one is then removing its only tag.
@@ -208,7 +209,10 @@ def test_a_pinned_version_runs_its_read_only_tree_and_its_lost_image_is_refused(
         monkeypatch.setenv("WFC_PROJECT_ROOT", str(proj))
         monkeypatch.setenv("DATABASE_URL", f"sqlite:///{proj / '.wfc' / 'wfc.db'}")
         init_test_project(proj)
-        env = os.environ.copy()
+        # register-env and run-pipeline, run in subprocesses below, would
+        # start wfc's update check.
+        turn_update_check_off(proj)
+        env = environ_with_home(subprocess_home)
         env.pop("PYTHONPATH", None)
 
         image_ids.append(_build_image(tmp_path / "image-one", tags[0], "one"))

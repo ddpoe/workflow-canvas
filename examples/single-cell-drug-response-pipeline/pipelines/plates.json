@@ -37,24 +37,24 @@
     {
       "source": "plates",
       "target": "normalize_plate",
-      "targetHandle": "plate"
+      "target_slot": "plate"
     },
     {
       "source": "normalize_plate",
       "target": "bootstrap_ci",
-      "targetHandle": "normalized",
-      "sourceHandle": "normalized"
+      "target_slot": "normalized",
+      "source_slot": "normalized"
     },
     {
       "source": "bootstrap_ci",
       "target": "plot_fold_change",
-      "targetHandle": "bootstrap",
-      "sourceHandle": "bootstrap"
+      "target_slot": "bootstrap",
+      "source_slot": "bootstrap"
     },
     {
       "source": "plates",
       "target": "plot_fold_change",
-      "targetHandle": "plate"
+      "target_slot": "plate"
     }
   ]
 }

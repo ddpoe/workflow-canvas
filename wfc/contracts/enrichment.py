@@ -22,7 +22,6 @@ leaves out, so the params a step runs with are written in the document.
 
 from __future__ import annotations
 
-import os
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -64,11 +63,6 @@ class MethodNotFoundError(ValueError):
         )
 
 
-def _same_folder(a: str, b: str) -> bool:
-    """Whether two folder spellings name one folder (separators and case as the OS compares them)."""
-    return os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
-
-
 def version_refusal(node: Mapping[str, Any], entry: Mapping[str, Any]) -> str | None:
     """Why a method node cannot run the version it names, by its contract-map entry.
 
@@ -79,9 +73,11 @@ def version_refusal(node: Mapping[str, Any], entry: Mapping[str, Any]) -> str | 
       the method has a draft and no registered version) has no version to
       run, and is never resolved to the draft silently;
     - a ``draft`` pin on a method with no draft;
-    - a ``draft`` pin whose ``folder`` is not the folder the method's draft
-      is from;
     - a pin that names no version of the method.
+
+    A draft node's ``folder`` is not read here: whether it is the draft's
+    folder is Registration's answer (``draft_run_refusal``), which resolves
+    a relative folder against the project root.
 
     Args:
         node: A method node (``id``, ``module``, ``method``, optional
@@ -108,11 +104,6 @@ def version_refusal(node: Mapping[str, Any], entry: Mapping[str, Any]) -> str | 
             return (f"{head}: the node runs its method's draft, but {qualified} "
                     f"has no draft. Add one (\"+ Draft from folder…\" in the "
                     f"Registry, or `wfc try`), or pick a registered version.")
-        folder, draft_folder = node.get("folder"), chosen.get("folder")
-        if folder and draft_folder and not _same_folder(str(folder), str(draft_folder)):
-            return (f"{head}: the node runs the draft from {folder}, but "
-                    f"{qualified}'s draft is from {draft_folder}. Pick the method "
-                    f"again in the Builder to run its current draft.")
         return None
     if chosen is None:
         return f"{head}: pinned version {pin} is not a version of the method"
@@ -159,8 +150,8 @@ def resolve_node_version(
             node.
         ValueError: The node cannot run the version it names
             (:func:`version_refusal`): its pin names no version of its
-            method, it pins a draft the method does not have or one from
-            another folder, or it is unpinned on a DRAFT method.
+            method, it pins a draft the method does not have, or it is
+            unpinned on a DRAFT method.
     """
     module = node.get("module") or ""
     method = node.get("method") or ""
@@ -379,7 +370,7 @@ def fill_document_defaults(
             "and attach its env from the contract map",
     inputs="A sparse document (plain dicts: nodes with id/type/method/module/"
            "params/optional version and the system-node fields, links with "
-           "source/target and optional handles, samples, and optional name/"
+           "source/target and optional source_slot/target_slot, samples, and optional name/"
            "param_sets/explicit_combos) and a contract map keyed "
            "'<module>.<method>' -> {output_slots, env, version, versions}",
     outputs="The canonical document dict: nodes, links, samples, plus name/"
@@ -505,16 +496,16 @@ def enrich_pipeline(
         nodes.append(node_dict)
 
     口 = Step(step_num=2, name="Carry the links and the document-level fields",
-             purpose="Links keep their optional slot handles under the engine's "
-                     "names; name, param_sets and explicit_combos pass through "
-                     "only when the sparse document carried them")
+             purpose="Links keep the slots they name (source_slot, "
+                     "target_slot); name, param_sets and explicit_combos pass "
+                     "through only when the sparse document carried them")
     links: list[dict[str, str]] = []
     for link in sparse_doc.get("links", []):
         entry: dict[str, str] = {"source": link["source"], "target": link["target"]}
-        if link.get("sourceHandle"):
-            entry["source_slot"] = link["sourceHandle"]
-        if link.get("targetHandle"):
-            entry["target_slot"] = link["targetHandle"]
+        if link.get("source_slot"):
+            entry["source_slot"] = link["source_slot"]
+        if link.get("target_slot"):
+            entry["target_slot"] = link["target_slot"]
         links.append(entry)
 
     result: dict[str, Any] = {

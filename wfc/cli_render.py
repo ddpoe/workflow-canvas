@@ -195,8 +195,11 @@ def show_run_lines(detail: Any) -> list[str]:
         detail: A ``RunDetail``.
 
     Returns:
-        The status line, the run's fields, metrics, outputs, error, the two
-        log paths and the stderr tail.
+        The status line, the run's fields, metrics, outputs (a dash for an
+        output with no local file, and one line naming the export command
+        for those), error, the two log paths (a dash for a file that is not
+        there) and the stderr tail; for a cache hit, one line naming the run
+        it reused in place of the logs and the tail.
     """
     kind = "Draft step" if detail.draft else "Run"
     lines = [f"{kind} {detail.run}: {detail.status}"]
@@ -217,12 +220,21 @@ def show_run_lines(detail: Any) -> list[str]:
         lines.extend(f"  {line}" for line in table_lines(
             ("SLOT", "STATE", "PATH"),
             ((o.slot, o.state, o.path) for o in detail.outputs)))
+        pathless = [o.slot for o in detail.outputs if not o.path]
+        if pathless:
+            slot = pathless[0] if len(pathless) == 1 else "S"
+            lines.append(
+                f"No local file for: {', '.join(pathless)}; `wfc export --run "
+                f"{detail.run} --slot {slot} --path` gives its path.")
     else:
         lines.append("Outputs: none")
     if detail.error:
         lines.append(f"Error: {detail.error}")
-    lines.append(f"stdout log: {detail.stdout_log}")
-    lines.append(f"stderr log: {detail.stderr_log}")
+    if detail.cache_source_run_id is not None:
+        lines.append(f"no logs: cache hit of run {detail.cache_source_run_id}")
+        return lines
+    lines.append(f"stdout log: {detail.stdout_log or '-'}")
+    lines.append(f"stderr log: {detail.stderr_log or '-'}")
     if detail.stderr_tail:
         lines.append(f"Last {len(detail.stderr_tail)} lines of stderr:")
         lines.extend(f"  {line}" for line in detail.stderr_tail)
@@ -260,16 +272,19 @@ def document_refusal_lines(exc: Exception) -> list[str]:
 
 
 def verdict_lines(verdict: dict[str, Any]) -> list[str]:
-    """``check-pipeline``'s stderr lines: warnings, then errors.
+    """``check-pipeline``'s stderr lines: draft notices, warnings, then errors.
 
-    A ``WARNING:`` line per warning, an ``ERROR:`` line per error (draft
+    A line as it is per node that runs a draft with no registered version,
+    a ``WARNING:`` line per warning (a draft node whose method has a
+    registered version among them), an ``ERROR:`` line per error (draft
     refusals among them).
 
     Args:
-        verdict: ``{valid, errors, warnings, draftRefusals}``.
+        verdict: ``{valid, errors, warnings, draftRefusals, draftNotices}``.
 
     Returns:
-        The warning lines, then the error lines.
+        The draft notices, then the warning lines, then the error lines.
     """
-    return ([f"WARNING: {w}" for w in verdict.get("warnings", [])]
+    return (list(verdict.get("draftNotices", []))
+            + [f"WARNING: {w}" for w in verdict.get("warnings", [])]
             + [f"ERROR: {e}" for e in verdict.get("errors", [])])

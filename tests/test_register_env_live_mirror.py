@@ -35,6 +35,8 @@ from tests.fixtures.fakes import (
 from wfc.environments import EnvRecord
 from wfc.environments.host import _local_pixi_env_dir, _resolve_pixi_standalone
 
+pytestmark = pytest.mark.usefixtures("quiet_update_check")
+
 
 # =============================================================================
 # EnvRecord round-trip with source_fingerprint

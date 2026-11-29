@@ -32,7 +32,7 @@ def _contract_map(inputs: dict, *, draft_folder: str | None = None) -> dict:
 def _fed_slot(document: dict) -> str | None:
     links = document["links"]
     assert len(links) <= 1
-    return links[0]["targetHandle"] if links else None
+    return links[0]["target_slot"] if links else None
 
 
 @pytest.mark.parametrize(("inputs", "fed", "expected"), [
@@ -110,9 +110,6 @@ def test_a_draft_node_keeps_its_pin_and_folder():
 
     assert (method_node["version"], method_node["folder"]) == ("draft", "/w/m")
     assert (enriched["version"], enriched["folder"]) == ("draft", "/w/m")
-    with pytest.raises(ValueError, match="draft"):
-        one_step_document("mod.m", "s1", contract_map, version="draft",
-                          folder="/elsewhere/m")
 
 
 def test_a_try_feeds_its_sample_to_the_input_no_parent_entry_feeds(tmp_path):

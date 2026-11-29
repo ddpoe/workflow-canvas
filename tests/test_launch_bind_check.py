@@ -213,6 +213,7 @@ def _pipeline_dirs(root: Path) -> set[str]:
     return {p.name for p in pipelines.iterdir()} if pipelines.is_dir() else set()
 
 
+@pytest.mark.usefixtures("quiet_update_check")
 @workflow(purpose="`wfc try` whose bind check sees the project bind empty exits 1 "
                   "naming the bind and wfc doctor, before the freeze: no frozen "
                   "document, no pipeline row, and the previous draft run and its "

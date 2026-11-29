@@ -181,6 +181,166 @@ _PYPI_CHANNEL = "pypi"
 # whatever follows (`=3.11`, `>=1.10`, `[version=...]`) is the constraint.
 _REQUEST = re.compile(r"^(?:(?P<channel>.+?)::)?(?P<name>[A-Za-z0-9_][A-Za-z0-9_.\-]*)")
 
+#: conda's platform folders (subdirs). A request's channel may end in one
+#: (``defaults/win-64``); any other trailing path segment is the channel's own.
+CONDA_SUBDIRS = frozenset({
+    "noarch",
+    "linux-32", "linux-64", "linux-aarch64", "linux-armv6l", "linux-armv7l",
+    "linux-ppc64", "linux-ppc64le", "linux-riscv64", "linux-s390x",
+    "osx-64", "osx-arm64",
+    "win-32", "win-64", "win-arm64",
+    "emscripten-wasm32", "wasi-wasm32", "freebsd-64", "zos-z",
+})
+
+# A request's constraint that names one build: `==2.4.6=py311h9606935_0`.
+_EXACT_BUILD = re.compile(r"^={1,2}[^=\s,\[]+=[^=\s,\[]+$")
+
+# `--clone <env>` or `--clone=<env>` on a history `# cmd:` line. The source is
+# a quoted string, or (conda writes its argv joined by spaces, unquoted, so a
+# prefix path may hold spaces) everything up to the next option or the line's
+# end.
+_CLONE_ARG = re.compile(
+    r"""(?:^|\s)--clone(?:=|\s+)
+        (?:"(?P<double>[^"]*)"|'(?P<single>[^']*)'|(?P<bare>\S.*?))
+        (?=\s+-|\s*$)""", re.VERBOSE)
+
+#: A conda env's own record of the commands that changed it, under its prefix.
+_HISTORY_RELPATH = Path("conda-meta") / "history"
+
+
+def _split_subdir(channel: str) -> tuple[str, str | None]:
+    """Split a trailing conda platform folder off a request's channel.
+
+    Args:
+        channel: The channel as a request names it, e.g. ``defaults/win-64``.
+
+    Returns:
+        ``(channel, subdir)``: the channel without the folder and the folder
+        (``("defaults", "win-64")``), or the channel as given and ``None``
+        when it ends in no conda platform (a channel URL keeps its path).
+    """
+    head, sep, last = channel.rstrip("/").rpartition("/")
+    if sep and head and last in CONDA_SUBDIRS:
+        return head, last
+    return channel, None
+
+
+def clone_source(env_path: str | Path) -> str | None:
+    """Return the env a conda env was cloned from, as its history names it.
+
+    Reads ``conda-meta/history`` for a ``# cmd:`` line carrying ``--clone``;
+    nothing else in the file is read.
+
+    Args:
+        env_path: The conda env prefix.
+
+    Returns:
+        The ``--clone`` argument (an env name or a prefix path, whole when
+        it holds spaces, without its quotes), or ``None``
+        when no ``# cmd:`` line names one: the env was not cloned, the
+        history was written by an older conda (which wrote no ``# cmd:``
+        lines), or the file is missing or unreadable.
+    """
+    try:
+        text = (Path(env_path) / _HISTORY_RELPATH).read_text(
+            encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        if not line.startswith("# cmd:"):
+            continue
+        match = _CLONE_ARG.search(line)
+        if match is not None:
+            source = match["double"] or match["single"] or match["bare"] or ""
+            return source.strip("'\"") or None
+    return None
+
+
+def _request_subdirs(from_history: str) -> list[tuple[str | None, bool]]:
+    """Read each request's platform folder and whether it names one build.
+
+    Args:
+        from_history: ``conda env export --from-history`` text.
+
+    Returns:
+        ``(subdir or None, names an exact build)`` per request, in order;
+        empty when the text cannot be read.
+    """
+    import yaml
+
+    try:
+        doc = yaml.safe_load(from_history.replace("\r\n", "\n")) or {}
+    except yaml.YAMLError:
+        return []
+    if not isinstance(doc, dict):
+        return []
+    found: list[tuple[str | None, bool]] = []
+    for entry in doc.get("dependencies") or []:
+        if not isinstance(entry, str):
+            continue
+        match = _REQUEST.match(entry.strip())
+        if match is None:
+            continue
+        subdir = _split_subdir(match["channel"])[1] if match["channel"] else None
+        constraint = entry.strip()[match.end():].strip()
+        found.append((subdir, _EXACT_BUILD.match(constraint) is not None))
+    return found
+
+
+def looks_cloned(from_history: str) -> bool:
+    """Whether every request names a platform's channel folder and an exact build.
+
+    ``conda create --clone`` writes the source env's whole package set into
+    the copy's history that way; a user's own requests do not look like it.
+
+    Args:
+        from_history: ``conda env export --from-history`` text.
+
+    Returns:
+        ``True`` when there is at least one request and all of them do.
+    """
+    requests = _request_subdirs(from_history)
+    return bool(requests) and all(subdir is not None and exact
+                                  for subdir, exact in requests)
+
+
+def clone_refusal(*, env_name: str, env_path: str | Path, from_history: str,
+                  platform: str) -> str | None:
+    """Return why a cloned conda env cannot be solved for Linux, or ``None``.
+
+    An env is a clone when its history's ``# cmd:`` line says so
+    (:func:`clone_source`) or when its requests look like a clone's
+    (:func:`looks_cloned`). A clone's requests are another platform's exact
+    builds, which no linux-64 solve can satisfy.
+
+    Args:
+        env_name: The env's name, for the message.
+        env_path: The conda env prefix.
+        from_history: The env's ``conda env export --from-history`` text.
+        platform: The platform to name when no request carries one (the
+            host's, or the one the env's explicit list was captured for).
+
+    Returns:
+        The refusal, naming the source env when the history gives it, or
+        ``None`` for an env that is not a clone.
+    """
+    source = clone_source(env_path)
+    if source is None and not looks_cloned(from_history):
+        return None
+    named = [subdir for subdir, _ in _request_subdirs(from_history)
+             if subdir is not None and subdir != "noarch"]
+    built_for = named[0] if named else platform
+    remedy = ("or create the copy from its requested packages pinned to "
+              "their versions.")
+    if source is None:
+        return (f"conda env {env_name} looks cloned: its history asks for "
+                f"every package as a {built_for} build, so it cannot be "
+                f"solved for Linux. Register the env it was copied from "
+                f"instead, {remedy}")
+    return (f"conda env {env_name} was cloned from {source}. A clone's "
+            f"history asks for every package as a {built_for} build, so it "
+            f"cannot be solved for Linux. Register {source} instead, {remedy}")
+
 
 #: Seconds each conda call of a solve capture may take before it is stopped.
 CONDA_TIMEOUT_S = 300.0
@@ -397,7 +557,9 @@ def pinned_spec(from_history: str, installed: list[dict]) -> SolveSpec:
         specs are one ``[channel::]name=<installed version>`` per request,
         in the export's order: a request with no ``channel::`` of its own is
         pinned to the channel it came from, unless that is Anaconda's
-        ``defaults`` or one the image cannot reach.
+        ``defaults`` or one the image cannot reach. A request's own channel
+        loses a trailing conda platform folder (``conda-forge/win-64::pkg``
+        is pinned as ``conda-forge::pkg``).
 
     Raises:
         ValueError: The export cannot be read, or a requested package is not
@@ -430,7 +592,11 @@ def pinned_spec(from_history: str, installed: list[dict]) -> SolveSpec:
                 f"package is installed in it, so there is no version to pin. "
                 f"Install it again, or remove it from the env, then register."
             )
-        requests.append((name, match["channel"], package))
+        # `conda-forge/win-64::pkg` asks the channel's win-64 folder; the
+        # linux-64 solve asks the channel itself.
+        own_channel = (_split_subdir(match["channel"])[0]
+                       if match["channel"] else None)
+        requests.append((name, own_channel, package))
 
     listed = [str(c) for c in doc.get("channels") or []]
     solve_from = _solve_channels(listed, [p for _, _, p in requests],

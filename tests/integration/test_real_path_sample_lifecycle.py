@@ -425,6 +425,7 @@ def test_a_directory_sample_reaches_the_archive(uninitialised_project):
     )
 
 
+@pytest.mark.usefixtures("quiet_update_check")
 @pytest.mark.integration
 @requires_docker
 @workflow(
@@ -567,6 +568,7 @@ def test_pipeline_restores_a_sample_it_never_staged(
     assert not registered_path.exists() and not sentinel.exists()
 
 
+@pytest.mark.usefixtures("quiet_update_check")
 @pytest.mark.integration
 @requires_docker
 @workflow(purpose="A pipeline over a sample whose content is in neither the "

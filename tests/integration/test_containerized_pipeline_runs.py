@@ -35,6 +35,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import requires_docker
+from tests.integration.conftest import environ_with_home, turn_update_check_off
 from tests.fixtures.conftest import (
     register_sample_row,
     register_test_method,
@@ -222,6 +223,9 @@ def _materialize_project(tmp_path: Path, image_digest: str, monkeypatch) -> Path
     pj = proj / "pipeline.json"
     pj.write_text(json.dumps(enriched))
 
+    # The run-pipeline subprocess below would start wfc's update check.
+    turn_update_check_off(proj)
+
     # Final commit so the working tree is clean and run-pipeline sees a
     # committed state (Snakefile generation records git SHAs).
     subprocess.run(["git", "add", "."], cwd=proj, check=True, capture_output=True)
@@ -234,7 +238,7 @@ def _materialize_project(tmp_path: Path, image_digest: str, monkeypatch) -> Path
 
 
 def test_two_node_container_pipeline_propagates_input_paths(
-    tmp_path: Path, minimal_image: str, monkeypatch
+    tmp_path: Path, minimal_image: str, monkeypatch, subprocess_home: Path
 ) -> None:
     """End-to-end: wfc run-pipeline orchestrates producer->consumer via Snakemake;
     each step dispatches into its own container; consumer reads producer's
@@ -248,7 +252,7 @@ def test_two_node_container_pipeline_propagates_input_paths(
     """
     proj = _materialize_project(tmp_path, minimal_image, monkeypatch)
 
-    env = os.environ.copy()
+    env = environ_with_home(subprocess_home)
     env["WFC_PROJECT_ROOT"] = str(proj)
     env["DATABASE_URL"] = f"sqlite:///{proj / '.wfc' / 'wfc.db'}"
     env.pop("PYTHONPATH", None)

@@ -44,6 +44,7 @@ _EXPECTED = [
 ]
 
 
+@pytest.mark.usefixtures("quiet_update_check")
 @workflow(purpose="One malformed document (unknown top-level and node keys, an "
                   "undeclared parameter, a missing required one, bool for int "
                   "and for float, an enum and a max breach) is refused with the "
@@ -98,6 +99,7 @@ def test_one_malformed_document_gets_the_same_verdict_at_every_door(
     assert [line.strip() for line in lines[1:]] == _EXPECTED
 
 
+@pytest.mark.usefixtures("quiet_update_check")
 @workflow(purpose="A method registered through register-method whose method.yaml "
                   "declares a second required input `ref`: a document that "
                   "connects only `data` is refused with one line naming the "

@@ -11,7 +11,8 @@ import pytest
 from tests.conftest import requires_docker
 from tests.fixtures.fakes import fake_subprocess_run, real_subprocess_run
 
-pytestmark = [pytest.mark.integration, requires_docker]
+pytestmark = [pytest.mark.integration, requires_docker,
+              pytest.mark.usefixtures("quiet_update_check")]  # doctor runs the update check
 
 
 def test_doctor_on_a_real_project_shows_the_binds_row_ok(

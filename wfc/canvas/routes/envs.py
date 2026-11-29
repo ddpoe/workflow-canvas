@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException
 from sqlmodel import select
 
 from ...execution import run_tallies
-from ...persistence import Method, Module, get_session
+from ...persistence import Method, Module, get_session, stored_time_utc
 from ..state import _server_project_root
 
 router = APIRouter()
@@ -84,7 +84,8 @@ def get_registry_envs():
             tally = tallies.for_env(spec)
             row["run_count"] = tally.count
             if tally.last_run_at is not None:
-                row["last_run_at"] = tally.last_run_at.isoformat()
+                # A browser reads a zoneless time as its own local time.
+                row["last_run_at"] = stored_time_utc(tally.last_run_at).isoformat()
 
         # Resolve the backend from the env manifest and the package-list
         # state from the current image's captures folder.

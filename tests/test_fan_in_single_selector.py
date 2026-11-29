@@ -201,8 +201,8 @@ def test_collapse_propagates_through_chain(tmp_path):
         ],
         "links": [
             {"source": "sel", "target": "merge", "target_slot": "sources"},
-            {"source": "merge", "target": "filter"},
-            {"source": "filter", "target": "qc"},
+            {"source": "merge", "target": "filter", "target_slot": "data"},
+            {"source": "filter", "target": "qc", "target_slot": "data"},
         ],
         "samples": [],
     }
@@ -361,7 +361,7 @@ def test_end_to_end_fan_in_snakefile(tmp_path, wfc_root):
         ],
         "links": [
             {"source": "sel", "target": "merge", "target_slot": "sources"},
-            {"source": "merge", "target": "filter"},
+            {"source": "merge", "target": "filter", "target_slot": "data"},
         ],
         "samples": [],
     }
@@ -939,7 +939,7 @@ def test_one_predicate_decides_who_carries_the_bundle():
         ],
         "links": [
             {"source": "sel", "target": "merge", "target_slot": "sources"},
-            {"source": "merge", "target": "filter"},
+            {"source": "merge", "target": "filter", "target_slot": "data"},
         ],
         "samples": [],
     }

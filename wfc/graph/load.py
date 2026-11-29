@@ -16,19 +16,25 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import PurePath
+from typing import Any
 
 from axiom_annotations import AutoStep, Step, task
 
 from ..contracts import COLLAPSED_SAMPLE
+from .link_names import link_name_errors, links_named_by_slot
 from .model import PipelineDef, StepDef
 from .order import topo_sort_steps
 from .validation import (
     declared_input_slots,
     fan_in_upstream_errors,
     input_file_counts,
+    link_inputs,
     link_slot_errors,
+    link_target_slot,
+    nameless_link_errors,
     second_selector_errors,
     single_input_errors,
     unwired_input_errors,
@@ -103,7 +109,9 @@ class InboundLink:
     """One link feeding a node's input slot, as the document declares it.
 
     Attributes:
-        target_slot: The fed input slot (``"data"`` when the link names none).
+        target_slot: The fed input slot (``link_target_slot``'s reading), or
+            ``None`` for a link that names no input and whose target is not
+            known to declare exactly one.
         source_id: The source node's document id, as the executor keys
             sidecars.
         raw_source_id: The source node's id as written in the document
@@ -116,7 +124,7 @@ class InboundLink:
         source_node: The source node's document entry.
     """
 
-    target_slot: str
+    target_slot: str | None
     source_id: str
     raw_source_id: str
     source_kind: str
@@ -144,16 +152,45 @@ def document_node(document: dict, node_id: str) -> dict | None:
     return None
 
 
-def inbound_wiring(document: dict, node_id: str) -> list[InboundLink]:
+class UncheckedLinkError(ValueError):
+    """A link that names no input, met where no contract can say which it feeds.
+
+    Attributes:
+        source: The link's source node id.
+        target: The link's target node id.
+    """
+
+    def __init__(self, source: str, target: str):
+        self.source = source
+        self.target = target
+        super().__init__(
+            f"Node '{target}': the link from '{source}' does not name the "
+            f"input it feeds, and nothing here says which input that is. Run "
+            f"the pipeline with wfc run-pipeline, which names the input or "
+            f"refuses the link; or set \"target_slot\" on the link."
+        )
+
+
+def inbound_wiring(document: dict, node_id: str,
+                   declared_inputs: Iterable[str] | None = None,
+                   ) -> list[InboundLink]:
     """The links feeding a node's input slots, in document order.
 
     Pure over the document: no run, no database. ``node_id`` is the fed
     node's document id. A link whose source or target is not a node of the
-    document is ignored.
+    document is ignored. The slot each link feeds is ``link_target_slot``'s
+    reading. The load passes the node's declared inputs; a reader of a
+    prepared document passes none, because preparation has written the
+    input's name on every link into a method node. A link that names no
+    input, read with no declared inputs, comes back with ``target_slot``
+    ``None``: a reader that only displays the document shows it so, and a
+    reader on the run path asks ``checked_inbound_wiring``.
 
     Args:
         document: The pipeline document.
         node_id: The fed node's document id.
+        declared_inputs: The node's declared input names, for a link that
+            names no slot.
 
     Returns:
         One ``InboundLink`` per link into the node.
@@ -170,7 +207,7 @@ def inbound_wiring(document: dict, node_id: str) -> list[InboundLink]:
         kind = src_node.get("type", "method")
         run_id = str(src_node.get("run_id") or "").strip() if kind == "run_reference" else ""
         out.append(InboundLink(
-            target_slot=link.get("target_slot", "data"),
+            target_slot=link_target_slot(link, declared_inputs),
             source_id=src,
             raw_source_id=src,
             source_kind=kind,
@@ -181,7 +218,62 @@ def inbound_wiring(document: dict, node_id: str) -> list[InboundLink]:
     return out
 
 
-def selector_slot(document: dict, node_id: str) -> str | None:
+@dataclass(frozen=True)
+class CheckedInboundLink(InboundLink):
+    """An ``InboundLink`` that names the input it feeds.
+
+    Attributes:
+        target_slot: The fed input slot, never ``None``.
+    """
+
+    target_slot: str
+
+
+def checked_inbound_wiring(document: dict, node_id: str) -> list[CheckedInboundLink]:
+    """The links feeding a node, for a reader on the run path.
+
+    ``inbound_wiring`` with no declared inputs, refusing a link that names
+    no input: such a reader holds no contract, so nothing can say which
+    input the link feeds.
+
+    Args:
+        document: The prepared pipeline document.
+        node_id: The fed node's document id.
+
+    Returns:
+        One ``CheckedInboundLink`` per link into the node, each naming its input.
+
+    Raises:
+        UncheckedLinkError: A link into the node names no input.
+    """
+    checked: list[CheckedInboundLink] = []
+    for wire in inbound_wiring(document, node_id):
+        if wire.target_slot is None:
+            raise UncheckedLinkError(wire.raw_source_id, node_id)
+        checked.append(CheckedInboundLink(
+            target_slot=wire.target_slot,
+            source_id=wire.source_id,
+            raw_source_id=wire.raw_source_id,
+            source_kind=wire.source_kind,
+            source_slot=wire.source_slot,
+            run_id=wire.run_id,
+            source_node=wire.source_node,
+        ))
+    return checked
+
+
+def _selector_wire(document: dict, node_id: str,
+                   declared_inputs: Iterable[str] | None = None,
+                   ) -> InboundLink | None:
+    """The first selector link into a node, or None when no selector feeds it."""
+    for wire in inbound_wiring(document, node_id, declared_inputs):
+        if wire.source_kind == "input_selector":
+            return wire
+    return None
+
+
+def selector_slot(document: dict, node_id: str,
+                  declared_inputs: Iterable[str] | None = None) -> str | None:
     """The input slot a node reads its sample(s) into, if any.
 
     The one answer to "does this node read a sample": an ``input_selector``
@@ -195,15 +287,24 @@ def selector_slot(document: dict, node_id: str) -> str | None:
     Args:
         document: The pipeline document.
         node_id: The fed node's document id.
+        declared_inputs: The node's declared input names, as
+            ``inbound_wiring`` takes them.
 
     Returns:
-        The target slot of the first selector link into the node (``"data"``
-        when the link names none), or ``None`` when no selector feeds it.
+        The target slot of the first selector link into the node
+        (``link_target_slot``'s reading), or ``None`` when no selector
+        feeds it.
+
+    Raises:
+        UncheckedLinkError: The selector's link names no input and the
+            declared inputs at hand do not settle it.
     """
-    for wire in inbound_wiring(document, node_id):
-        if wire.source_kind == "input_selector":
-            return wire.target_slot or "data"
-    return None
+    wire = _selector_wire(document, node_id, declared_inputs)
+    if wire is None:
+        return None
+    if wire.target_slot is None:
+        raise UncheckedLinkError(wire.raw_source_id, node_id)
+    return wire.target_slot
 
 
 # =============================================================================
@@ -213,15 +314,19 @@ def selector_slot(document: dict, node_id: str) -> str | None:
 @task(purpose="Parse a pipeline document's nodes, links and samples into step "
               "definitions, remembering the system-node facts the later "
               "stages need")
-def parse_document(document: dict) -> ParsedDocument:
+def parse_document(document: dict,
+                   contract_map: Mapping[str, Any] | None = None) -> ParsedDocument:
     """Parse the document into steps plus the remembered system-node facts.
 
     The JSON uses a graph-native format with ``nodes`` and ``links``
     (compatible with LiteGraph.js exports).  ``depends_on`` is derived
     from the links rather than being stored redundantly.
 
-    Links may carry an optional ``target_slot`` field (default ``"data"``)
-    that specifies which named input slot the upstream feeds into.
+    Links may carry an optional ``target_slot`` field that specifies which
+    named input slot the upstream feeds into; a link naming none feeds the
+    input ``link_inputs`` answers for its target's contract (the method's
+    input when it declares exactly one). A link that feeds no input is
+    parsed under no slot and left for the legality stage to refuse.
     ``StepDef.inputs`` is populated from these slots.
 
     Minimal example::
@@ -244,6 +349,9 @@ def parse_document(document: dict) -> ParsedDocument:
 
     Args:
         document: The pipeline document.
+        contract_map: Registration's contract map, for the input a link
+            naming no slot feeds; with ``None`` or ``{}`` such a link feeds
+            no input.
 
     Returns:
         The parsed document: steps, samples and the system-node facts.
@@ -269,6 +377,14 @@ def parse_document(document: dict) -> ParsedDocument:
         raise ValueError(refusal)
     param_sets = raw.get("param_sets") or {}
     explicit_combos = raw.get("explicit_combos", None)
+    # The input each link feeds, by the one reading (a link naming no slot
+    # is read against its target's declared inputs), keyed by the link
+    # object so the filtered link lists below can ask it.
+    declared_inputs = declared_input_slots(all_nodes, contract_map or {})
+    fed_input = {
+        id(lnk): slot
+        for lnk, slot in zip(links, link_inputs(all_nodes, links, contract_map))
+    }
 
     # ── System node extraction ──────────────────────────────────────────────
     # Separate system nodes (input_selector, run_reference) from method nodes.
@@ -333,7 +449,7 @@ def parse_document(document: dict) -> ParsedDocument:
     # target_raw → (selector_raw, target_slot). Carrying the slot here is
     # essential: the selector→method link is filtered out of slot_map below
     # (source is a system node), so without capturing it now we'd lose the
-    # fan-in slot name and default to "data" downstream.
+    # fan-in slot name downstream.
     #
     # ``fan_in_selector_upstream`` and ``upstream_link_counts`` are the
     # legality stage's view of the same wiring: every fan-in selector a node
@@ -352,8 +468,11 @@ def parse_document(document: dict) -> ParsedDocument:
             src_raw = str(lnk["source"])
             tgt_raw = str(lnk["target"])
             if src_raw in fan_in_selectors:
-                target_slot = lnk.get("target_slot", "data")
-                fan_in_direct_upstream[tgt_raw] = (src_raw, target_slot)
+                fed = fed_input[id(lnk)]
+                # A link that feeds no input is refused by ``check_legality``
+                # before this map is read; it names no fan-in slot.
+                if fed is not None:
+                    fan_in_direct_upstream[tgt_raw] = (src_raw, fed)
                 feeds = fan_in_selector_upstream.setdefault(tgt_raw, [])
                 if src_raw not in feeds:
                     feeds.append(src_raw)
@@ -400,8 +519,12 @@ def parse_document(document: dict) -> ParsedDocument:
         if src_id not in deps[tgt_id]:
             deps[tgt_id].append(src_id)
 
-        # Parse target_slot (default "data") and optional source_slot
-        slot = link.get("target_slot", "data")
+        # The fed input (the one reading) and the optional source_slot. A
+        # link that feeds no input is refused by ``check_legality`` before
+        # any step is used, so it gives its target no input here.
+        slot = fed_input[id(link)]
+        if slot is None:
+            continue
         source_slot = link.get("source_slot", None)
         if src_id not in slot_map[tgt_id][slot]:
             slot_map[tgt_id][slot].append(src_id)
@@ -454,7 +577,9 @@ def parse_document(document: dict) -> ParsedDocument:
             slot_outputs=n.get("slot_outputs", {}),
             slot_types=n.get("slot_types", {}),
             input_source_slots=input_source_slots_for_step,
-            selector_slot=selector_slot(document, raw_id),
+            selector_slot=getattr(
+                _selector_wire(document, raw_id, declared_inputs.get(raw_id)),
+                "target_slot", None),
         ))
 
     return ParsedDocument(
@@ -471,8 +596,8 @@ def parse_document(document: dict) -> ParsedDocument:
         per_sample_selector_upstream=per_sample_selector_upstream,
         fan_in_selector_upstream=fan_in_selector_upstream,
         upstream_link_counts=upstream_link_counts,
-        input_file_counts=input_file_counts(
-            all_nodes, raw.get("links", []), slot_key="target_slot", default_slot="data"),
+        input_file_counts=input_file_counts(all_nodes, raw.get("links", []),
+                                            contract_map),
         links=list(raw.get("links", [])),
     )
 
@@ -662,8 +787,9 @@ def reference_link_error(ref_id: str, info: dict,
 @task(purpose="Bind the referenced runs' resolved outputs and sample into the "
               "parsed document: merge each reference's sample, and inject the "
               "output each reference link names -- or the run's only output "
-              "when it names none -- onto its consumer's slot")
-def bind_references(parsed: ParsedDocument, reference_outputs: dict[str, dict]) -> None:
+              "when it names none -- onto the input the link feeds")
+def bind_references(parsed: ParsedDocument, reference_outputs: dict[str, dict],
+                    contract_map: Mapping[str, Any] | None = None) -> None:
     """Bind resolved reference outputs into the parsed document, in place.
 
     ``reference_outputs`` is what the caller's resolver returns for the
@@ -678,10 +804,17 @@ def bind_references(parsed: ParsedDocument, reference_outputs: dict[str, dict]) 
     several or none. The output a link takes must be readable: one in
     ``unreadable_slots`` fails the load (:func:`reference_link_error`).
 
+    The output is carried under the input the link feeds, which is
+    ``link_inputs``' reading. A link that feeds no input carries nothing:
+    the legality stage refuses the document for it.
+
     Args:
         parsed: The parse stage's result; ``samples`` and the steps'
             ``run_ref_inputs`` are mutated.
         reference_outputs: Resolved outputs keyed by reference node id.
+        contract_map: Registration's contract map, for the input a link
+            naming no slot feeds; with ``None`` or ``{}`` such a link feeds
+            no input.
 
     Raises:
         ValueError: A reference link is invalid for its referenced run, or
@@ -712,6 +845,13 @@ def bind_references(parsed: ParsedDocument, reference_outputs: dict[str, dict]) 
         step_by_raw_id: dict[str, StepDef] = {}
         for n_raw, s in zip(parsed.nodes, parsed.steps):
             step_by_raw_id[str(n_raw["id"])] = s
+        # The input each link feeds, by the one reading, keyed by the link
+        # object: the reference links are the document's own.
+        fed_input = {
+            id(lnk): slot
+            for lnk, slot in zip(
+                parsed.links, link_inputs(parsed.nodes, parsed.links, contract_map))
+        }
 
         for rl in parsed.reference_links:
             ref_id = str(rl["source"])
@@ -726,21 +866,18 @@ def bind_references(parsed: ParsedDocument, reference_outputs: dict[str, dict]) 
                            else next(iter(output_paths.values())))
             if output_path and tgt_raw_id in step_by_raw_id:
                 tgt_step = step_by_raw_id[tgt_raw_id]
-                # Label the ref-input with the canvas link's ``target_slot``
-                # so ``--ref-input <slot>=<path>`` lands the artifact in the
+                # Label the ref-input with the input the link feeds, so
+                # ``--ref-input <slot>=<path>`` lands the artifact in the
                 # slot the downstream method actually reads. A second link
                 # onto an already-present slot APPENDS: the slot is the
                 # method's contract and N references wired into it are N
                 # artifacts under that one name, not N invented slots the
-                # method never declared. A link that names no target_slot
-                # gets a synthetic ``run_ref_{i}`` label instead — one per
-                # such link.
-                target_slot = rl.get("target_slot") or ""
-                if target_slot:
-                    label = target_slot
-                else:
-                    label = f"run_ref_{len(tgt_step.run_ref_inputs)}"
-                tgt_step.run_ref_inputs.setdefault(label, []).append(output_path)
+                # method never declared. A link that feeds no input carries
+                # nothing here: no name is made up for it, and the legality
+                # stage refuses the document.
+                label = fed_input.get(id(rl))
+                if label is not None:
+                    tgt_step.run_ref_inputs.setdefault(label, []).append(output_path)
 
 
 # =============================================================================
@@ -752,32 +889,51 @@ def bind_references(parsed: ParsedDocument, reference_outputs: dict[str, dict]) 
               "selector, a method node fed by more than one fan-in selector, "
               "or a fan-in selector beside another upstream on one consumer, "
               "or more than one file into an input that takes one, or a link "
-              "naming a slot its node's version does not declare, or a "
-              "required input nothing is connected to (all six rules shared, "
-              "message for message, with structural validation)")
+              "naming a slot its node's version does not declare, or a link "
+              "end named twice and differently, or a link naming no input "
+              "into a method that does not declare exactly one, or a "
+              "required input nothing is connected to (all eight rules shared, "
+              "message for message, with structural validation); then a link "
+              "naming no input that no contract at hand can settle")
 def check_legality(parsed: ParsedDocument, contract_map: dict | None = None) -> None:
     """Refuse illegal wirings over the parsed steps.
 
     Args:
         parsed: The parse stage's result, references bound.
         contract_map: Registration's contract map; the link-slot,
-            unwired-input and single-input rules read each node's declared
-            slots from it (``None`` or ``{}`` skips those rules).
+            nameless-link, unwired-input and single-input rules read each
+            node's declared slots from it (``None`` or ``{}`` skips those
+            rules).
 
     Raises:
-        ValueError: The DAG contains a cycle, a link names a slot its
-            node's version does not declare, a required input (one not
+        ValueError: The DAG contains a cycle, a link names one of its ends
+            twice and differently, a link names a slot its
+            node's version does not declare, a link names no input and
+            its target method does not declare exactly one, a required input (one not
             ``required: false``) has no link into it, a method node has more than
             one per-sample selector upstream, a method node has more than
             one fan-in selector upstream, or a fan-in selector is not the
             sole upstream of its consumer.
+        UncheckedLinkError: A link into a method node names no input and
+            the map holds no contract for that node to settle it (a
+            ``ValueError``).
     """
     # Cycle detection (topological sort via Kahn's algorithm)
     topo_sort_steps(parsed.steps)
 
+    # A link end named twice and differently -- the rule, and the message,
+    # structural validation gives.
+    errors = link_name_errors(parsed.links)
+
     # A link naming a slot its node's version does not declare -- the rule,
     # and the message, structural validation gives.
-    errors = link_slot_errors(parsed.nodes, parsed.links, contract_map) if contract_map else []
+    if contract_map:
+        errors.extend(link_slot_errors(parsed.nodes, parsed.links, contract_map))
+
+    # A link naming no input into a method that does not declare exactly
+    # one -- the rule, and the message, structural validation gives.
+    if contract_map:
+        errors.extend(nameless_link_errors(parsed.nodes, parsed.links, contract_map))
 
     # A required input nothing is connected to -- the rule, and the
     # message, structural validation gives.
@@ -803,6 +959,15 @@ def check_legality(parsed: ParsedDocument, contract_map: dict | None = None) -> 
             parsed.input_file_counts, declared_input_slots(parsed.nodes, contract_map)))
     if errors:
         raise ValueError(errors[0])
+
+    # A link naming no input that no rule above could read against a
+    # contract (no map, or no contract for its target): nothing says which
+    # input it feeds, so no definition is built from it.
+    method_ids = {str(n.get("id")) for n in parsed.nodes}
+    fed = link_inputs(parsed.nodes, parsed.links, contract_map)
+    for lnk, slot in zip(parsed.links, fed):
+        if slot is None and str(lnk.get("target")) in method_ids:
+            raise UncheckedLinkError(str(lnk.get("source")), str(lnk.get("target")))
 
 
 # =============================================================================
@@ -923,19 +1088,25 @@ def load_pipeline(
             collapsed step consumes a per-sample method step's outputs, or
             the document resolves to zero samples.
     """
-    口 = AutoStep(step_num=1, name="Parse the document")
-    parsed = parse_document(document)
+    口 = Step(step_num=1, name="Name every link end by its slot",
+             purpose="A link's sourceHandle and targetHandle are read as its "
+                     "source_slot and target_slot, so every stage below reads "
+                     "the slot keys alone")
+    document = links_named_by_slot(document)
 
-    口 = AutoStep(step_num=2, name="Bind references")
-    bind_references(parsed, reference_outputs)
+    口 = AutoStep(step_num=2, name="Parse the document")
+    parsed = parse_document(document, contract_map)
 
-    口 = AutoStep(step_num=3, name="Order and legality")
+    口 = AutoStep(step_num=3, name="Bind references")
+    bind_references(parsed, reference_outputs, contract_map)
+
+    口 = AutoStep(step_num=4, name="Order and legality")
     check_legality(parsed, contract_map)
 
-    口 = AutoStep(step_num=4, name="Propagate sample collapse; reject a collapsed step over per-sample outputs")
+    口 = AutoStep(step_num=5, name="Propagate sample collapse; reject a collapsed step over per-sample outputs")
     propagate_collapse(parsed)
 
-    口 = Step(step_num=5, name="Refuse zero samples; assemble the definition",
+    口 = Step(step_num=6, name="Refuse zero samples; assemble the definition",
              purpose="A pipeline with method steps but no samples would be a "
                      "zero-job DAG that silently exits 0 -- fail loudly")
     # Defensive: a pipeline with method steps but no samples produces a

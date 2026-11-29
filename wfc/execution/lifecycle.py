@@ -45,6 +45,7 @@ from ..persistence import (
 )
 from ..persistence import project_root as project_root_of_run
 from ..storage import end_pipeline_samples
+from .pipeline_record import cancel_requested, read_pipeline_record
 
 
 def sweep_legacy_workspace(project_root: Path) -> bool:
@@ -115,7 +116,8 @@ def freeze_launch_documents(
     ``wfc run-step`` (through ``WFC_PIPELINE_JSON``) resolve
     ``.wfc/runs/pipelines/<pid>/pipeline.json`` and expect literals, so the
     substituted form freezes there; the pre-substitution form goes beside
-    it as ``pipeline.editable.json``, as the canvas submission path writes
+    it as ``pipeline.editable.json``, its link ends named by slot
+    (``links_named_by_slot``), as the canvas submission path writes
     it. The canvas server pre-writes both and passes the frozen file as
     *pipeline_path*, so nothing is written when it already is that file.
 
@@ -141,9 +143,13 @@ def freeze_launch_documents(
     except OSError:
         already_frozen = False
     if not already_frozen:
+        from ..graph import links_named_by_slot
+
         frozen_doc.write_text(json.dumps(substituted, indent=2), encoding="utf-8")
+        # The editable copy is the document as handed in, its link ends
+        # named by slot (Graph's conversion); nothing else of it changes.
         layout.pipeline_editable_doc_path(project_root, pipeline_id).write_text(
-            json.dumps(document, indent=2), encoding="utf-8"
+            json.dumps(links_named_by_slot(document), indent=2), encoding="utf-8"
         )
     return FrozenLaunch(pipeline_id=pipeline_id, log_dir=log_dir, frozen_doc=frozen_doc)
 
@@ -377,11 +383,12 @@ def _store_outcome(project_root: str | Path | None, pipeline_id: str) -> None:
 
 
 @task(purpose="Engine-failure sequence: flip in-flight rows to failed unless the "
-              "caller cancelled, write the cancelled rows -- a target with no "
+              "caller cancelled or the record carries a cancel request, write the cancelled rows -- a target with no "
               "failed ancestor reads engine_failed, carrying the engine's "
               "message, when the user did not cancel and no step failed, and "
               "not_run otherwise -- remove the samples the pipeline restored, "
-              "store the pipeline's status and end, drain the push worker, "
+              "store the pipeline's status and end, drain the push worker "
+              "(not waiting on its tail after a cancel, read the same way), "
               "and raise the engine's failure message",
       inputs="pipeline id, project root, the engine's outcome, the push-worker "
              "handle, the cancellation probe",
@@ -408,8 +415,12 @@ def finish_failed(
         outcome: The engine's outcome (a non-zero exit). Its ``message`` is
             raised as it is; this sequence builds no text.
         worker: The push-worker handle to drain.
-        is_cancelled: Optional probe; when it answers True the cancel
-            handler owns row state and ``fail_pipeline`` is skipped.
+        is_cancelled: Optional probe, asked once; when it answers True, or
+            the pipeline's record carries a cancel request, the run was
+            cancelled: the cancel handler owns row state and
+            ``fail_pipeline`` is skipped, the walk writes its rows with the
+            user reason, and the push worker is stopped without waiting on
+            its tail.
         pipeline_doc_hash: The launch's document hash, stamped on the rows
             the pipeline-end walk writes.
 
@@ -417,9 +428,12 @@ def finish_failed(
         RuntimeError: Always -- the pipeline failure, ``outcome.message``.
     """
     # If the caller signalled cancellation (e.g. canvas cancel
-    # endpoint), the cancel handler owns row state -- skip
-    # fail_pipeline so it doesn't overwrite ``cancelled`` rows.
-    was_cancelled = bool(is_cancelled and is_cancelled())
+    # endpoint), or the pipeline's record carries a cancel request, the
+    # cancel handler owns row state -- skip fail_pipeline so it doesn't
+    # overwrite ``cancelled`` rows. Decided once, here, for the skipped
+    # failure, the walk and the push-worker drain alike.
+    was_cancelled = (bool(is_cancelled and is_cancelled())
+                     or cancel_requested(project_root, pipeline_id))
     # Flip in-flight rows to 'failed' BEFORE the walk so BFS can
     # find them as failed ancestors. Best-effort -- the walk is
     # still useful even if fail_pipeline hit an issue.
@@ -460,8 +474,8 @@ def finish_failed(
     # -- Store the pipeline's status and end, after its last row write --
     口 = AutoStep(step_num=2, name="Store the pipeline's status and end")
     _store_outcome(project_root, pipeline_id)
-    cancelled = bool(is_cancelled and is_cancelled())
-    drain_push_worker(worker, cancel=cancelled)
+    # The same answer as above: a cancelled run does not wait on the push tail.
+    drain_push_worker(worker, cancel=was_cancelled)
     raise RuntimeError(outcome.message)
 
 
@@ -672,6 +686,58 @@ def fail_pipeline(pipeline_id: str, *, message: str | None = None,
         print(f"No in-flight runs to mark for pipeline {pipeline_id}")
     print("Workspace preserved for debugging")
     return ids
+
+
+@task(purpose="Fail a pipeline's in-flight runs unless its record carries a "
+              "cancel request: a cancelled pipeline's rows belong to the cancel, "
+              "so nothing is changed and one line says so",
+      inputs="pipeline id; the project root (the active project when None)",
+      outputs="the ids of the rows failed, or None when a cancel was requested "
+              "and nothing was changed",
+      critical="a pipeline with no record, or one whose record cannot be "
+               "read (which is printed), is failed: only a set flag holds the "
+               "failure back. A cancelled pipeline is never found without "
+               "its record while a row of it is running: its owner removes "
+               "the record under the close-out lock, after the cancel has "
+               "cancelled the running rows")
+def fail_unless_cancelled(pipeline_id: str, *,
+                          project_root: str | Path | None = None) -> list[int] | None:
+    """Fail a pipeline's running rows, unless a cancel was requested for it.
+
+    The engine's failure handler calls this when the engine stops. A cancel
+    stops the engine too, after setting the flag on the pipeline's record,
+    so a record with the flag means a cancel. The flag is only as good as
+    the record's lifetime: the pipeline's owner removes the record under the
+    close-out lock, which a cancel holds until it has cancelled the running
+    rows. So a handler that runs during a cancel finds the record and its
+    flag, and one that runs after the record is gone finds no running row
+    to fail. A pipeline that never had a record (a Snakefile run by hand) is
+    failed as an engine failure.
+
+    A record that cannot be read counts as no cancel request; one line on
+    stderr says what was met.
+
+    Args:
+        pipeline_id: The pipeline.
+        project_root: The wfc project root (the active project when None).
+
+    Returns:
+        The ids of the rows failed, or None when the record carries a cancel
+        request and no row, draft step or stored status was changed.
+    """
+    try:
+        record = read_pipeline_record(project_root or project_root_of_run(), pipeline_id)
+        cancelled = bool(record is not None and record.cancel_requested)
+    except Exception as exc:  # noqa: BLE001 - no record to ask means no cancel request
+        print(f"[fail_pipeline] could not read pipeline {pipeline_id}'s record, "
+              f"so no cancel request is assumed: {exc}", file=sys.stderr)
+        cancelled = False
+    if cancelled:
+        print(f"Pipeline {pipeline_id} was cancelled: its runs are left as they are")
+        return None
+    口 = AutoStep(step_num=1, name="Fail the running rows")
+    failed = fail_pipeline(pipeline_id, project_root=project_root)
+    return failed
 
 
 def _target_key(node_id: str, sample: str,
@@ -1237,20 +1303,25 @@ def _write_cancelled_rows(pipeline_id: str, project_root: str,
 
 @dataclass
 class PipelineSummary:
-    """A pipeline's outcome, counted from its run rows.
+    """A pipeline's outcome, counted from its run rows and its draft steps.
 
     Attributes:
         pipeline_id: The pipeline.
-        completed: Rows that ran and completed (no reused result).
-        cached: Completed rows that reused a cached run.
-        failed: Failed rows, including claim refusals the walk recorded.
-        cancelled: Cancelled rows.
-        running: Rows still in flight.
-        status: The pipeline's status by ``pipeline_status`` over the rows:
-            ``running``, ``succeeded``, ``failed``, ``cancelled`` or
-            ``mixed``.
+        completed: Rows and draft steps that ran and completed (no reused
+            result).
+        cached: Completed rows that reused a cached run (a draft step never
+            does).
+        failed: Failed rows, including claim refusals the walk recorded, and
+            failed draft steps.
+        cancelled: Cancelled rows and draft steps.
+        running: Rows and draft steps still in flight.
+        status: The pipeline's status by ``pipeline_status`` over the rows
+            and the draft steps together: ``running``, ``succeeded``,
+            ``failed``, ``cancelled`` or ``mixed``.
         failures: ``{"run_id", "sample", "error"}`` per failed row, in run
-            id order.
+            id order, then ``{"run_id": None, "draft", "sample", "error"}``
+            per failed draft step, ``draft`` being its draft string.
+        draft_steps: How many of the counted steps are draft steps.
     """
 
     pipeline_id: str
@@ -1261,21 +1332,40 @@ class PipelineSummary:
     running: int
     status: str
     failures: list[dict]
+    draft_steps: int = 0
 
     @property
     def total(self) -> int:
-        """Every row the pipeline holds."""
+        """Every row and draft step the pipeline holds."""
         return (self.completed + self.cached + self.failed + self.cancelled
                 + self.running)
 
+    @property
+    def counts_line(self) -> str:
+        """The summary's one line of counts.
+
+        ``Total: N (K draft steps) | Passed: … | Failed: … | Cached: … |
+        Cancelled: …``; the brackets are left out when no step is a draft.
+        """
+        drafts = ""
+        if self.draft_steps:
+            noun = "draft step" if self.draft_steps == 1 else "draft steps"
+            drafts = f" ({self.draft_steps} {noun})"
+        return (f"Total: {self.total}{drafts} | Passed: {self.completed} | "
+                f"Failed: {self.failed} | Cached: {self.cached} | "
+                f"Cancelled: {self.cancelled}")
+
 
 def summarize_pipeline(pipeline_id: str) -> PipelineSummary:
-    """Count a pipeline's outcome from its run rows.
+    """Count a pipeline's outcome from its run rows and its draft steps.
 
     The rows are the one record every surface reads -- the canvas status
     route and the history view count the same table -- so a summary read
     after the pipeline-end walk counts claim refusals and cancellations the
-    way they do.
+    way they do. The draft steps the pipeline still has in its drafts'
+    ``draft-run.json`` are counted with them, each read as the stored
+    pipeline outcome reads it (``pipeline_outcome.draft_step_run``: a step
+    with no status is running).
 
     Args:
         pipeline_id: Pipeline execution ID.
@@ -1283,6 +1373,9 @@ def summarize_pipeline(pipeline_id: str) -> PipelineSummary:
     Returns:
         The summary.
     """
+    from .draft import pipeline_draft_refs
+    from .pipeline_outcome import draft_step_run
+
     with get_session() as session:
         rows = session.exec(
             select(Run).where(Run.pipeline_id == pipeline_id).order_by(col(Run.id))
@@ -1297,13 +1390,24 @@ def summarize_pipeline(pipeline_id: str) -> PipelineSummary:
         if r.status == "failed":
             failures.append({"run_id": r.id, "sample": r.sample,
                              "error": r.error_message})
-    status = pipeline_status((r.status, r.cancel_reason) for r in rows)
+    outcomes = [(r.status, r.cancel_reason) for r in rows]
+    drafted = pipeline_draft_refs(pipeline_id)
+    for draft_ref, step in drafted:
+        step_status, reason, _finished = draft_step_run(step)
+        outcomes.append((step_status, reason))
+        if step_status in counts:
+            counts[step_status] += 1
+        if step_status == "failed":
+            failures.append({
+                "run_id": None, "sample": step.get("sample"),
+                "draft": draft_ref, "error": step.get("error_message")})
+    status = pipeline_status(outcomes)
     return PipelineSummary(pipeline_id=pipeline_id, status=status,
-                           failures=failures, **counts)
+                           failures=failures, draft_steps=len(drafted), **counts)
 
 
 def pipeline_summary(pipeline_id: str) -> int:
-    """Print a pipeline's summary, counted from its run rows.
+    """Print a pipeline's summary, counted from its run rows and draft steps.
 
     Args:
         pipeline_id: Pipeline execution ID.
@@ -1318,15 +1422,16 @@ def pipeline_summary(pipeline_id: str) -> int:
     print("=" * 60)
     print(f"Pipeline ID: {pipeline_id}")
     print(f"Status: {summary.status}")
-    print(f"Total runs: {summary.total}  |  Passed: {summary.completed}  |  "
-          f"Failed: {summary.failed}  |  Cached: {summary.cached}  |  "
-          f"Cancelled: {summary.cancelled}")
+    print(summary.counts_line)
     print()
 
     if summary.failures:
         print("FAILED RUNS:")
         for f in summary.failures:
-            print(f"  - run {f['run_id']} sample={f['sample']}")
+            if f.get("draft"):
+                print(f"  - {f['draft']}")
+            else:
+                print(f"  - run {f['run_id']} sample={f['sample']}")
             if f.get("error"):
                 print(f"    Error: {f['error']}")
         print()

@@ -4,9 +4,10 @@ A conda env captured live on Windows or macOS is registered from a spec
 pinned to the host's versions. This module hands ``register`` that payload
 (what live capture produces; the capture half is covered by
 ``tests/test_conda_solve_capture.py``) and builds it for real against the
-pinned micromamba base: the solve, the read-back of the image's own
-explicit list through the hardened copy-out, the record, and the staged
-``.wfc/build/`` context.
+pinned micromamba base: the list-only solve build that writes the solved
+explicit list to the host, the image build that reuses that solve, the
+record, and the staged ``.wfc/build/`` context. No container of the project
+is left, since none is created.
 
 ``integration``-marked (deselected by default), skips cleanly without a
 reachable Docker daemon, and ``slow``: the first run solves and downloads a
@@ -108,3 +109,17 @@ def test_a_solved_conda_env_records_the_images_list(tmp_project, capsys):
     assert (folder / layout.CAPTURE_DOCKERFILE_FILENAME).read_text("utf-8") == recipe
     build_dir = layout.env_build_dir(tmp_project, "solved")
     assert build_dir.joinpath("Dockerfile").read_text("utf-8") == recipe
+
+    口 = Step(step_num=4, name="No container of this project exists",
+             purpose="The registration created none: the daemon lists no "
+                     "container, running or not, with the project's label")
+    import subprocess
+
+    from wfc.environments.containers import PROJECT_LABEL, project_label
+
+    listed = subprocess.run(
+        ["docker", "ps", "--all", "--quiet", "--filter",
+         f"label={PROJECT_LABEL}={project_label(tmp_project)}"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        check=True, timeout=60)
+    assert listed.stdout.strip() == ""

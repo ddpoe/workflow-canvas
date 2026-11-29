@@ -36,6 +36,7 @@ import pytest
 from axiom_annotations import workflow, Step
 
 from tests.conftest import requires_docker
+from tests.integration.conftest import environ_with_home, turn_update_check_off
 from tests.fixtures.conftest import (
     register_sample_row,
     register_test_method,
@@ -263,7 +264,8 @@ def test_bash_method_runs_in_container(
             "payload; both steps record non-null cache keys",
 )
 def test_python_to_r_pipeline_hands_off_across_languages(
-    tmp_path: Path, minimal_image: str, r_image: str, monkeypatch
+    tmp_path: Path, minimal_image: str, r_image: str, monkeypatch,
+    subprocess_home: Path,
 ) -> None:
     """End-to-end mixed-language pipeline: a Python producer writes a file, an
     R consumer (byo rocker env registered via the production byo path with
@@ -384,9 +386,11 @@ def test_python_to_r_pipeline_hands_off_across_languages(
     )
     enriched = _enrich_pipeline(pipeline_input)
     (proj / "pipeline.json").write_text(json.dumps(enriched))
+    # The run-pipeline subprocess below would start wfc's update check.
+    turn_update_check_off(proj)
     _commit_all(proj)
 
-    env = os.environ.copy()
+    env = environ_with_home(subprocess_home)
     env["WFC_PROJECT_ROOT"] = str(proj)
     env["DATABASE_URL"] = f"sqlite:///{proj / '.wfc' / 'wfc.db'}"
     env.pop("PYTHONPATH", None)

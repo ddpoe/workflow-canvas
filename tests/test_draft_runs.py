@@ -350,6 +350,7 @@ def _add_required_input(folder, name: str) -> None:
 def test_a_refusal_before_launch_keeps_the_previous_draft_run(git_project,
                                                               monkeypatch, breaker):
     from wfc.execution.draft import DraftLaunchRefusedError
+    from tests.harness.project import commit_everything
     from wfc.execution.validation import PipelineRefusedError
     from wfc.registration import read_draft
 
@@ -373,6 +374,9 @@ def test_a_refusal_before_launch_keeps_the_previous_draft_run(git_project,
                     document, monkeypatch)
     obs.project.pipeline_json.write_text(json.dumps(document), encoding="utf-8")
     written = obs.project.pipeline_json.read_text(encoding="utf-8")
+    # The edited pipeline file is committed, as a user commits before a run:
+    # run_pipeline refuses a tree with uncommitted tracked changes.
+    commit_everything(git_project)
     with pytest.raises((PipelineRefusedError, DraftLaunchRefusedError, ValueError)) as refused:
         _run_pipeline(obs.project, "pipe-refused", monkeypatch)
 
@@ -581,6 +585,96 @@ def test_draft_mode_steps_are_never_recorded_and_say_what_happened(git_project,
     row = _row(pid)
     assert (row.status, row.draft_mode, row.draft_step_count) == ("mixed", True, 3)
     assert row.ended_at is not None
+
+
+@workflow(purpose="The pipeline summary counts draft steps with the run rows: for "
+                  "a pipeline with two recorded runs and three draft steps, one "
+                  "failed, its status and draft-step count are the stored "
+                  "pipeline outcome's, the line reads 'Total: 5 (3 draft steps)' "
+                  "and the failed draft step is listed by its draft string")
+def test_the_pipeline_summary_counts_draft_steps_as_the_stored_outcome_does(
+        git_project, monkeypatch, capsys):
+    from wfc.execution import run_pipeline
+    from wfc.execution.draft import spell_draft_ref
+    from wfc.execution.lifecycle import pipeline_summary, summarize_pipeline
+
+    _images(monkeypatch)
+    pid = "pipe-draft-sum"
+    scenario = Scenario(
+        nodes=[selector(),
+               node("a", inputs=[wire(SELECTOR_ID)], outputs={"table": ".csv"}),
+               node("mid", inputs=[wire("a", source_slot="table")],
+                    outputs={"table": ".csv"},
+                    behavior_by_sample={"S1": exits(1)}),
+               node("low", inputs=[wire("mid", source_slot="table")])],
+        samples=["S1", "S2"], pipeline_id=pid, drafts=("mid",))
+    mid = scenario.node_by_id("mid")
+    obs = run_scenario(scenario, root=git_project, monkeypatch=monkeypatch,
+                       pipeline_end=False)
+    gen_patch, _ = mocked_snakemake(1)
+    with gen_patch, fake_engine_process(returncode=1, only_snakemake=True), \
+            pytest.raises(RuntimeError):
+        run_pipeline(pipeline_path=str(obs.project.pipeline_json),
+                     project_root=str(git_project), pipeline_id=pid)
+    capsys.readouterr()
+
+    summary, row = summarize_pipeline(pid), _row(pid)
+    assert (summary.status, summary.draft_steps) == (row.status, row.draft_step_count)
+    assert (summary.total, summary.completed, summary.failed) == (5, 4, 1)
+    pipeline_summary(pid)
+    printed = capsys.readouterr().out
+    assert ("Total: 5 (3 draft steps) | Passed: 4 | Failed: 1 | Cached: 0 | "
+            "Cancelled: 0") in printed
+    assert (f"  - {spell_draft_ref(mid.module, mid.method_name, 'mid', 'S1')}"
+            in printed)
+
+
+def test_the_summary_line_writes_one_draft_step_in_the_singular():
+    from wfc.execution.lifecycle import PipelineSummary
+
+    one = PipelineSummary(pipeline_id="p", completed=1, cached=0, failed=0,
+                          cancelled=0, running=0, status="succeeded", failures=[],
+                          draft_steps=1)
+    assert one.counts_line == ("Total: 1 (1 draft step) | Passed: 1 | Failed: 0 | "
+                               "Cached: 0 | Cancelled: 0")
+
+
+@workflow(purpose="run-pipeline and check-pipeline each say once that a node "
+                  "runs its method's draft, a warning naming the newest "
+                  "registered version when the method has one; a document with "
+                  "no draft node gets no such line from either")
+def test_run_pipeline_and_check_pipeline_name_a_node_that_runs_a_draft(
+        tmp_project, monkeypatch, capsys):
+    from wfc.cli_render import verdict_lines
+    from wfc.execution.validation import check_pipeline
+    from wfc.registration import read_draft
+
+    _images(monkeypatch)
+    drafted = _chain("pipe-note", drafts=("mid",))
+    mid = drafted.node_by_id("mid")
+    obs = run_scenario(drafted, root=tmp_project, monkeypatch=monkeypatch)
+    folder = read_draft(mid.module, mid.method_name, tmp_project).folder
+    line = (f"Node 'mid' runs the draft of {mid.module}.{mid.method_name} "
+            f"(folder {folder}); newest registered version is v1")
+
+    capsys.readouterr()
+    _run_pipeline(obs.project, "pipe-note-2", monkeypatch)
+    printed = capsys.readouterr().out
+    assert printed.count(f"[run_pipeline] WARNING: {line}") == 1
+    assert printed.count("runs the draft of") == 1
+    verdict = check_pipeline(obs.project.pipeline_json, tmp_project)
+    assert verdict["valid"], verdict
+    assert verdict["warnings"].count(line) == 1 and verdict["draftNotices"] == []
+    assert verdict_lines(verdict).count(f"WARNING: {line}") == 1
+
+    plain = run_scenario(_chain("pipe-plain"), root=tmp_project,
+                         monkeypatch=monkeypatch)
+    capsys.readouterr()
+    _run_pipeline(plain.project, "pipe-plain-2", monkeypatch)
+    assert "runs the draft of" not in capsys.readouterr().out
+    verdict = check_pipeline(plain.project.pipeline_json, tmp_project)
+    assert verdict["draftNotices"] == []
+    assert not any("runs the draft of" in w for w in verdict["warnings"])
 
 
 # --- Parallel draft steps of one draft ------------------------------------------

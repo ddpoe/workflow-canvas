@@ -114,12 +114,11 @@ async function runBehaviorRow(
     // free of Playwright imports.
     switch (name) {
       case 'cancelledByUpstreamFailure': {
-        // Wait for B to land in `cancelled`, then click into the
-        // Inspector and assert the causality-banner names the upstream
-        // node.  inspector/MethodPanel.svelte
-        // exits the empty-state branch when `cancellationBanner` is set,
-        // so a cancelled-because-upstream node with `runId === null`
-        // renders the banner instead of the placeholder.
+        // Wait for B to land in `cancelled`, then select it and assert
+        // the causality-banner names the upstream node.  The banner sits
+        // above the Inspector's tab strip, so it shows as the Inspector
+        // opens (Config), and the Output tab's label carries the
+        // cancelled square.
         await expect(page.locator('[data-id="method_a"]')).toContainText(
           /failed/i,
           { timeout: 8_000 },
@@ -129,19 +128,25 @@ async function runBehaviorRow(
           { timeout: 8_000 },
         );
         await page.locator('[data-id="method_b"]').click();
-        await page.getByRole('button', { name: /output/i }).click();
         const banner = page.locator(
           '.causality-banner[data-banner-kind="upstream"]',
         );
         await expect(banner).toBeVisible({ timeout: 5_000 });
-        // Banner text: "Cancelled because Method A failed (run #run-a-1)."
-        // The upstream label is looked up from the canvas $nodes store;
-        // a regression that drops `upstream_node_id` from the polling
-        // payload would make the lookup return undefined and the label
-        // would fall back to the raw id.
-        await expect(banner).toContainText('Cancelled because');
+        await expect(page.locator('.inspector .tabs .tab.active')).toHaveText('Config');
+        await expect(
+          page.locator('.inspector .tabs .tab', { hasText: 'Output' }),
+        ).toHaveText('Output■ (cancelled)');
+        // Banner text: "Upstream step failed: Method A r_run-a-1", the
+        // run a link into History. The upstream label is looked up from
+        // the canvas $nodes store; a regression that drops
+        // `upstream_node_id` from the polling payload would make the
+        // lookup return undefined and the label would fall back to the
+        // raw id.
+        await expect(banner).toContainText('Upstream step failed');
         await expect(banner).toContainText('Method A');
-        await expect(banner).toContainText('run-a-1');
+        await expect(
+          banner.getByRole('button', { name: 'r_run-a-1' }),
+        ).toBeVisible();
         break;
       }
 
@@ -166,14 +171,15 @@ async function runBehaviorRow(
         await expect(errBox).toBeVisible({ timeout: 5_000 });
         await expect(errBox).toContainText('was not handed it');
         await page.locator('[data-id="method_b"]').click();
-        await page.getByRole('button', { name: /output/i }).click();
+        await expect(errBox).toHaveCount(0);
         const banner = page.locator(
           '.causality-banner[data-banner-kind="upstream"]',
         );
         await expect(banner).toBeVisible({ timeout: 5_000 });
-        await expect(banner).toContainText('Cancelled because');
+        await expect(page.locator('.inspector .tabs .tab.active')).toHaveText('Config');
+        await expect(banner).toContainText('Upstream step failed');
         await expect(banner).toContainText('Method A');
-        await expect(banner).toContainText('7');
+        await expect(banner).toContainText('r_7');
         // Polling stopped at the terminal frame: no status request lands
         // across several polling intervals.
         const settled = statusCalls;
@@ -283,9 +289,8 @@ async function runBehaviorRow(
         await expect(errBox).toContainText('method_b raised RuntimeError');
         // C's upstream-cause banner renders even though C never
         // heartbeated.  Banner names B as the
-        // upstream that failed.
+        // upstream that failed; it too sits above the tab strip.
         await page.locator('[data-id="method_c"]').click();
-        await page.getByRole('button', { name: /output/i }).click();
         const cBanner = page.locator(
           '.causality-banner[data-banner-kind="upstream"]',
         );

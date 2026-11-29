@@ -179,19 +179,33 @@ def _home_archive_leak_guard():
 
     The update check's answer, ``~/.wfc/update-check.json``, is held to the
     same rule: the session fails when it appeared or was written during the
-    run. A test reaches it only under ``redirect_home``.
+    run. So is the record of the last update line the CLI printed,
+    ``~/.wfc/update-notice.json``.
+
+    ``Path.home()`` does not reach the developer's home in a test:
+    ``_a_home_of_its_own`` points it at an empty directory for every test.
+    This guard is the backstop for the routes that fixture does not cover:
+    a subprocess, which reads the home from its environment, and a lookup
+    of the environment itself (``expanduser``). It reads the real home
+    here, at session start, before any test's redirect.
 
     The full rule and the suite's other invariants are in
     ``tests/test_suite_invariants.py``.
     """
     archives = Path.home() / ".wfc" / "archives"
-    update_cache = Path.home() / ".wfc" / "update-check.json"
+    update_files = {
+        "update-check answer": Path.home() / ".wfc" / "update-check.json",
+        "update-line record": Path.home() / ".wfc" / "update-notice.json",
+    }
 
-    def update_cache_mtime() -> float | None:
-        try:
-            return update_cache.stat().st_mtime
-        except OSError:
-            return None
+    def update_file_mtimes() -> dict[str, float | None]:
+        mtimes: dict[str, float | None] = {}
+        for label, path in update_files.items():
+            try:
+                mtimes[label] = path.stat().st_mtime
+            except OSError:
+                mtimes[label] = None
+        return mtimes
 
     def listing() -> list[str]:
         if not archives.is_dir():
@@ -209,18 +223,21 @@ def _home_archive_leak_guard():
         return None
 
     before = set(listing())
-    cache_before = update_cache_mtime()
+    files_before = update_file_mtimes()
     started = time.time()
     yield
-    cache_after = update_cache_mtime()
-    if cache_after is not None and cache_after != cache_before and cache_after >= started:
-        raise AssertionError(
-            "SUITE INVARIANT 4 — this run wrote wfc's update-check answer in "
-            f"the developer's home: {update_cache}. A test that runs the "
-            "update check must point the home at a temp directory first "
-            "(tests.fixtures.fakes.redirect_home); delete the file once the "
-            "test is fixed."
-        )
+    for label, after_mtime in update_file_mtimes().items():
+        if (after_mtime is not None and after_mtime != files_before[label]
+                and after_mtime >= started):
+            raise AssertionError(
+                f"SUITE INVARIANT 4 — this run wrote wfc's {label} in "
+                f"the developer's home: {update_files[label]}. Path.home() is "
+                "redirected for every test, so this came another way: a test "
+                "that runs wfc in a subprocess must pass an environment with "
+                "the home redirected (USERPROFILE on Windows, HOME on POSIX) "
+                "and turn the check off in its project ([updates] check = "
+                "false). Delete the file once the test is fixed."
+            )
     after = listing()
     added = [name for name in after if name not in before]
     grew = []
@@ -257,6 +274,66 @@ def _home_archive_leak_guard():
             "tests.fixtures.conftest.init_test_project, which does it for you. "
             "Delete the directories listed above once the call site is fixed."
         )
+
+
+#: The one sentence the guard below fails with; ``{what}`` names what was
+#: reached.
+REACHED_BEFORE_A_TEST = (
+    "SUITE INVARIANT 4 — {what} was reached before a test's own home was set: "
+    "a fixture wider than one test runs before it, so give that fixture a "
+    "home of its own (redirect_home) or make it function-scoped."
+)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _no_real_home_or_network_before_a_test():
+    """Fail a fixture wider than one test that reaches the real ``~/.wfc/`` or the network.
+
+    Each test's own home and network guard (``_a_home_of_its_own``,
+    ``_no_unfaked_update_check_requests``) are function-scoped, so a module-
+    or session-scoped fixture runs before them, with ``Path.home()`` still
+    the developer's and the update check's request still real. This guard
+    covers that window, from session start: the registered fakes
+    ``refuse_real_home_derivations`` and ``refuse_release_http_outside_a_test``
+    stand at wfc's derivations of ``~/.wfc/`` and at the check's request,
+    and a call that reaches either fails at once with one sentence
+    (``REACHED_BEFORE_A_TEST``). Inside a test nothing changes: the home is
+    redirected, so the derivations go through, and the per-test network
+    guard patches over this one.
+
+    The home it guards is the one of session start. Only wfc's own folder
+    is guarded: git's global identity, Docker's and conda's config are read
+    from the real home as before.
+
+    A call on another thread (the about route's background check) cannot
+    fail its fixture, so it is recorded and fails the session at its end.
+    """
+    import threading
+
+    from tests.fixtures.fakes import (
+        refuse_real_home_derivations,
+        refuse_release_http_outside_a_test,
+    )
+    from wfc import release
+
+    off_the_main_thread: list[str] = []
+
+    def reached(what: str) -> None:
+        sentence = REACHED_BEFORE_A_TEST.format(what=what)
+        if threading.current_thread() is not threading.main_thread():
+            off_the_main_thread.append(sentence)
+        pytest.fail(sentence, pytrace=False)
+
+    guard = pytest.MonkeyPatch()
+    refuse_real_home_derivations(guard, Path.home(), reached)
+    refuse_release_http_outside_a_test(guard, reached)
+    try:
+        yield
+        release.wait_for_update_check(UPDATE_CHECK_SETTLE_S)
+    finally:
+        guard.undo()
+    if off_the_main_thread:
+        pytest.fail("\n".join(dict.fromkeys(off_the_main_thread)), pytrace=False)
 
 
 # =============================================================================
@@ -406,21 +483,56 @@ UPDATE_CHECK_SETTLE_S = 10.0
 
 
 @pytest.fixture(autouse=True)
-def _no_unfaked_update_check_requests(monkeypatch):
+def _a_home_of_its_own(monkeypatch, tmp_path_factory):
+    """Point ``Path.home()`` at an empty directory of the test's own, in every test.
+
+    wfc keeps per-user state under the home: the update check's answer and
+    the update line's record (``~/.wfc/update-check.json``,
+    ``update-notice.json``) and init's default archive. Left real, a test
+    that runs a wfc command reads the developer's own files, so the same
+    test passes on a machine whose cached answer is fresh and fails on one
+    without, and can write there. The registered fake ``redirect_home``
+    stands at ``pathlib.Path.home`` in every test, integration included: the
+    home is empty when the test starts, so no cached answer exists and what
+    the network guard below catches is the same on every machine.
+
+    Only ``Path.home()`` in the test process moves. No environment variable
+    is set, so git, Docker, conda and every subprocess see the real home; a
+    test that runs wfc in a subprocess redirects the home in the environment
+    it passes. A test that wants a home it can name calls
+    ``redirect_home(monkeypatch, ...)`` itself; the later patch wins.
+
+    Returns:
+        The directory ``Path.home()`` answers.
+    """
+    from tests.fixtures.fakes import redirect_home
+
+    return redirect_home(monkeypatch, tmp_path_factory.mktemp("home"))
+
+
+@pytest.fixture(autouse=True)
+def _no_unfaked_update_check_requests(monkeypatch, _a_home_of_its_own):
     """Fail the test that lets the update check reach the network.
 
     ``wfc.release``'s update check is the one place wfc sends a request on
-    its own (PyPI's JSON, the public changelog), and the canvas's about
-    route starts it on a background thread. Left real, a test opening the
-    canvas would reach PyPI. The registered fake ``refuse_release_http``
-    stands at that seam in every test, integration included: a request it
-    refuses raises as an offline machine does, so the check's own handling
-    stays real, and the test that made it fails here, naming the URL.
+    its own (PyPI's JSON, the public changelog). The canvas's about route
+    starts it on a background thread, ``wfc doctor`` runs it, and ``wfc
+    run-pipeline``, ``wfc register-env`` and ``wfc try`` start it. Left
+    real, a test opening the canvas or running one of those commands would
+    reach PyPI. The registered fake ``refuse_release_http`` stands at that
+    seam in every test, integration included: a request it refuses raises
+    as an offline machine does, so the check's own handling stays real, and
+    the test that made it fails here, naming the URL.
+
+    Every test's home is empty when it starts (``_a_home_of_its_own``), so
+    a check that runs never finds a cached answer: it always sends its
+    request and is refused, on every machine.
 
     A test that wants answers calls ``fake_release_http(monkeypatch, ...)``
-    itself; the later patch wins. The check a test started is waited for
-    before the patches are undone, so no thread outlives its test and
-    reaches the real seam.
+    itself; the later patch wins. A test about something else that runs one
+    of the commands allowed to ask takes the ``quiet_update_check`` fixture.
+    The check a test started is waited for before the patches are undone, so
+    no thread outlives its test and reaches the real seam or the real home.
     """
     from tests.fixtures.fakes import refuse_release_http
     from wfc import release
@@ -433,10 +545,38 @@ def _no_unfaked_update_check_requests(monkeypatch):
             "this test let wfc's update check send a request it did not fake: "
             + ", ".join(refused)
             + ". Arm tests.fixtures.fakes.fake_release_http(monkeypatch, "
-            "answers) with the answers the test needs, or turn the check off "
-            "([updates] check = false).",
+            "answers) with the answers the test needs, take the "
+            "quiet_update_check fixture when the test is about something "
+            "else, or turn the check off ([updates] check = false).",
             pytrace=False,
         )
+
+
+@pytest.fixture
+def quiet_update_check(_no_unfaked_update_check_requests, monkeypatch):
+    """Let a command's update check find nothing newer.
+
+    For a test about something else that runs a command allowed to ask PyPI:
+    ``wfc doctor`` (it runs the check) and ``wfc run-pipeline``, ``wfc
+    register-env`` and ``wfc try`` (they start it). The registered fake
+    ``default_update_check`` answers PyPI's JSON with "no release exists",
+    over the suite's refusal: every other request still fails the test. The
+    check keeps its answer where production's own path puts it, under the
+    home every test already has to itself (``_a_home_of_its_own``).
+
+    Asked for at the narrowest scope: ``pytestmark =
+    pytest.mark.usefixtures("quiet_update_check")`` in a module about one of
+    those commands, the same mark on the test when a few tests of a larger
+    file run one. It is not armed for every test: a command that is not
+    allowed to ask must still fail the guard above.
+
+    Returns:
+        The requests answered, in order: ``{"url", "timeout", "headers"}``
+        each.
+    """
+    from tests.fixtures.fakes import default_update_check
+
+    return default_update_check(monkeypatch)
 
 
 # =============================================================================

@@ -21,9 +21,9 @@ class StepDef:
     across nodes, set it explicitly.
 
     ``inputs`` maps named input slots to the upstream node_ids that
-    feed them.  For single-input methods the slot is ``"data"``.
-    For fan-in methods (e.g. csv_merge) a slot like ``"sources"``
-    may list multiple upstream node_ids.
+    feed them.  The slot is the input each link names, or the method's
+    only declared input for a link that names none.  A slot (e.g.
+    csv_merge's ``"sources"``) may list multiple upstream node_ids.
     """
     method_name: str
     module_name: str              # owning module (qualifies method lookup)
@@ -49,10 +49,11 @@ class StepDef:
     run_ref_inputs: dict[str, list[str]] = field(default_factory=dict)
     # Named static input paths from run_reference nodes.
     # Maps a slot label to the LIST of artifact paths wired into it, in
-    # document order. The label is the canvas link's ``target_slot`` — so the
-    # downstream method reads the artifacts under the same slot name its
-    # contract declares — with a ``run_ref_{i}`` fallback for untyped legacy
-    # edges (one synthetic label per untyped link). Several references may
+    # document order. The label is the input the link feeds (the link's
+    # ``target_slot``, or the method's input when it declares exactly one)
+    # — so the downstream method reads the artifacts under the same slot
+    # name its contract declares. A link that feeds no input is carried
+    # under no label: the load refuses its document. Several references may
     # target one slot: each contributes another path to that label's list,
     # which is emitted as one ``--ref-input <slot>=<path>`` occurrence each
     # and accumulated back into a single slot by the materialize phase. Same

@@ -20,7 +20,9 @@ Index by boundary:
   real_subprocess_run), fake_docker_build_process, stub_binary_lookup,
   always_busy_socket, fake_os_rename, fake_path_replace, refuse_path_unlink,
   refuse_path_unlink_once, refuse_path_write, fake_os_replace,
-  fake_os_chmod, recording_file_copy, redirect_home, stub_interactive_prompt,
+  fake_os_chmod, recording_file_copy, redirect_home,
+  refuse_real_home_derivations (the real home's ~/.wfc/ from session start,
+  for a fixture wider than one test), stub_interactive_prompt,
   stub_prompt_interrupt (Ctrl-C at the prompt), stub_terminal,
   stub_server_bind, stub_wall_clock, fake_conda_list_explicit,
   fake_conda_solve_capture, stub_host_conda_platform, fake_pip_freeze,
@@ -55,7 +57,9 @@ Index by boundary:
 
 **release_http** -- the update check's HTTPS GETs (PyPI's JSON, the public changelog).
   fake_release_http (canned answers, requests recorded), refuse_release_http
-  (the suite-wide network guard; armed for every test by conftest).
+  (the suite-wide network guard; armed for every test by conftest),
+  refuse_release_http_outside_a_test (the same seam from session start,
+  for a fixture wider than one test).
 
 **engine** -- the method process, the Snakemake spawn, the phases.
   stub_method_process (the harness's stub rung), mocked_snakemake,
@@ -63,7 +67,12 @@ Index by boundary:
   stub_runtime_phases, lose_claimed_script, register_during_claim,
   register_after_claim, short_claim_stall_window, deny_process_kill,
   short_log_stream_wall, interrupt_method_process (the container launch
-  interrupted, as Ctrl-C does).
+  interrupted, as Ctrl-C does), fake_locking_engine (an engine that can
+  hold its lock; what it saw is a LockingEngine), leave_engine_lock (the
+  pair of lock files an engine holds and a killed one leaves), fake_process_table
+  (the machine's process table, as TableProcess entries), fake_runs_where
+  (the mark of where this process runs), shift_recorded_creation (the
+  creation time an engine start puts on record, moved).
 
 **seams** -- production functions replaced at a module attribute.
   stub_registry_seam, stub_pipeline_submission, stub_transport,
@@ -126,7 +135,14 @@ from .engine import (
     NOT_A_RUN_ID,
     refuse_claim_after_load,
     deny_process_kill,
+    LockingEngine,
+    TableProcess,
     fake_engine_process,
+    fake_locking_engine,
+    leave_engine_lock,
+    fake_process_table,
+    fake_runs_where,
+    shift_recorded_creation,
     interrupt_method_process,
     short_log_stream_wall,
     lose_claimed_script,
@@ -140,7 +156,12 @@ from .engine import (
     stub_runtime_phases,
 )
 from .gh import stub_gh
-from .release_http import fake_release_http, refuse_release_http
+from .release_http import (
+    default_update_check,
+    fake_release_http,
+    refuse_release_http,
+    refuse_release_http_outside_a_test,
+)
 from .process import (
     always_busy_socket,
     canned_process,
@@ -156,6 +177,7 @@ from .process import (
     real_subprocess_run,
     recording_file_copy,
     redirect_home,
+    refuse_real_home_derivations,
     refuse_path_unlink,
     refuse_path_unlink_once,
     refuse_path_write,
@@ -247,6 +269,7 @@ __all__ = [
     "real_subprocess_run", "fake_docker_build_process", "stub_binary_lookup",
     "always_busy_socket", "fake_os_rename", "fake_path_replace",
     "refuse_path_unlink", "refuse_path_unlink_once", "refuse_path_write", "fake_os_replace", "fake_os_chmod", "recording_file_copy", "redirect_home",
+    "refuse_real_home_derivations",
     "stub_interactive_prompt", "stub_prompt_interrupt", "stub_terminal",
     "stub_server_bind", "stub_wall_clock",
     "fake_conda_list_explicit", "fake_conda_solve_capture",
@@ -267,9 +290,14 @@ __all__ = [
     # gh
     "stub_gh",
     # release_http
-    "fake_release_http", "refuse_release_http",
+    "default_update_check", "fake_release_http", "refuse_release_http",
+    "refuse_release_http_outside_a_test",
     # engine
     "stub_method_process", "mocked_snakemake", "fake_engine_process",
+    "fake_locking_engine", "LockingEngine", "leave_engine_lock",
+    "fake_process_table",
+    "fake_runs_where", "shift_recorded_creation",
+    "TableProcess",
     "stub_pipeline_stage", "stub_record_writers", "stub_runtime_phases",
     "lose_claimed_script", "register_during_claim", "register_after_claim",
     "short_claim_stall_window",

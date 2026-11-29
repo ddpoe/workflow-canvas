@@ -16,7 +16,6 @@ subprocess.
 from __future__ import annotations
 
 import json
-import os
 import uuid
 from pathlib import Path
 
@@ -24,6 +23,7 @@ import pytest
 from axiom_annotations import Step, workflow
 
 from tests.conftest import requires_docker
+from tests.integration.conftest import environ_with_home, turn_update_check_off
 from tests.fixtures.conftest import (
     init_test_project,
     register_sample_row,
@@ -95,7 +95,8 @@ def _method_node(document: Path) -> dict:
                   "the unpinned document runs the newer version under another "
                   "key")
 def test_rerunning_the_frozen_copy_after_a_newer_version_gives_the_same_keys(
-        tmp_path: Path, minimal_image: str, monkeypatch) -> None:
+        tmp_path: Path, minimal_image: str, monkeypatch,
+        subprocess_home: Path) -> None:
     from wfc.registration.method_version import read_version_list
 
     tag = f"local/wfc-test-frozen-{uuid.uuid4().hex[:8]}:one"
@@ -116,7 +117,10 @@ def test_rerunning_the_frozen_copy_after_a_newer_version_gives_the_same_keys(
         monkeypatch.setenv("WFC_PROJECT_ROOT", str(proj))
         monkeypatch.setenv("DATABASE_URL", f"sqlite:///{proj / '.wfc' / 'wfc.db'}")
         init_test_project(proj)
-        env = os.environ.copy()
+        # register-env and run-pipeline, run in subprocesses below, would
+        # start wfc's update check.
+        turn_update_check_off(proj)
+        env = environ_with_home(subprocess_home)
         env.pop("PYTHONPATH", None)
 
         image_ids.append(_build_image(tmp_path / "image", tag, "frozen"))

@@ -121,9 +121,17 @@ def test_pickers_list_samples_and_completed_runs(canvas_client, canvas_db, provi
     runs = canvas_client.get("/api/wfc/completed-runs")
 
     assert samples.status_code == 200, samples.text
-    assert samples.json() == [{
+    listed = samples.json()
+    # The time names its zone: a browser hours away from UTC, which reads a
+    # zoneless time as its own local time, reads the moment that was stored.
+    from datetime import UTC, timedelta, timezone
+    answered = datetime.fromisoformat(listed[0].pop("registered_at"))
+    if answered.tzinfo is None:
+        answered = answered.replace(tzinfo=timezone(timedelta(hours=-5)))
+    assert answered == datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
+    assert listed == [{
         "name": "s1", "file_type": "tif", "registered_path": "s1.tif",
-        "file_size": 10, "registered_at": "2026-01-02 03:04:05.000000",
+        "file_size": 10,
         "description": None, "file_count": None,
     }]
     assert runs.status_code == 200, runs.text

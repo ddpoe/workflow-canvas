@@ -29,6 +29,8 @@ from tests.fixtures.fakes import (
 )
 from wfc.environments.packages import PIP_FREEZE_DELIMITER
 
+pytestmark = pytest.mark.usefixtures("quiet_update_check")
+
 CONDA_LIST = ("@EXPLICIT\n"
               "https://conda.anaconda.org/conda-forge/linux-64/"
               "python-3.11.0-h.conda#0a\n")
@@ -177,3 +179,59 @@ def test_dry_run_of_a_file_with_no_pip_section_renders_as_before(
         backend, env_name="tools", pip_freeze_content="")
     assert _register_from("tools", path, backend) == 0, capsys.readouterr().err
     assert docker.contexts[-1]["Dockerfile"] == dockerfile
+
+
+@workflow(purpose="register-env --dry-run with an installed env is refused "
+                  "with advice the user can follow on their host: a conda env "
+                  "on Windows or macOS is told the recipe is known only after "
+                  "the Linux solve and to register without --dry-run, a conda "
+                  "env on linux-64 to name an explicit list with --from, a "
+                  "pixi env to name its pixi.lock with --from; no conda, pixi "
+                  "or Docker call is made and nothing is written")
+@pytest.mark.parametrize(("spec", "host", "advice"), [
+    ("conda:imaging", "win-64",
+     "--dry-run cannot show an installed conda env's recipe on this host: it "
+     "is known only after the Linux solve. Register it without --dry-run and "
+     "follow the phases; the log keeps every step."),
+    ("conda:imaging", "osx-arm64",
+     "--dry-run cannot show an installed conda env's recipe on this host: it "
+     "is known only after the Linux solve. Register it without --dry-run and "
+     "follow the phases; the log keeps every step."),
+    ("conda:imaging", "linux-64",
+     "--dry-run cannot read an installed conda env. Save its explicit list "
+     "(conda list --explicit --md5 --name imaging > imaging.txt), then pass "
+     "--from imaging.txt --backend conda --dry-run."),
+    ("pixi:proj:default", "win-64",
+     "--dry-run cannot read an installed pixi env. Name its pixi.lock "
+     "instead: --from <path to pixi.lock> --backend pixi --dry-run."),
+    ("pixi:proj:default", "linux-64",
+     "--dry-run cannot read an installed pixi env. Name its pixi.lock "
+     "instead: --from <path to pixi.lock> --backend pixi --dry-run."),
+], ids=["conda-on-windows", "conda-on-macos", "conda-on-linux",
+        "pixi-on-windows", "pixi-on-linux"])
+def test_dry_run_with_an_installed_env_is_refused_with_advice_for_the_host(
+        tmp_project, monkeypatch, capsys, spec, host, advice):
+    from tests.fixtures.fakes import (fake_subprocess_run, real_subprocess_run,
+                                      stub_host_conda_platform)
+    from wfc.cli import cli_main
+
+    docker = _Docker(monkeypatch)
+    stub_host_conda_platform(monkeypatch, host)
+
+    def no_env_tools(cmd, *args, **kwargs):
+        argv = cmd if isinstance(cmd, (list, tuple)) else [cmd]
+        if Path(str(argv[0])).stem.lower() in ("conda", "pixi", "docker"):
+            raise AssertionError(f"unexpected call {cmd}")
+        return real_subprocess_run(cmd, *args, **kwargs)
+
+    fake_subprocess_run(monkeypatch, no_env_tools)
+    before = _tree(tmp_project)
+
+    rc = cli_main(["register-env", "tools", spec, "--dry-run"])
+
+    out, err = capsys.readouterr()
+    assert rc == 1
+    assert err.strip() == f"ERROR: {advice}"
+    assert out == ""
+    assert docker.contexts == []
+    assert _tree(tmp_project) == before

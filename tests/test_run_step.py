@@ -825,7 +825,7 @@ class TestPipelineSummary:
                          "runs succeeded and some failed, so the pipeline is "
                          "mixed")
         assert "Status: mixed" in result.stdout
-        assert ("Total runs: 5  |  Passed: 2  |  Failed: 1  |  Cached: 1  |  "
+        assert ("Total: 5 | Passed: 2 | Failed: 1 | Cached: 1 | "
                 "Cancelled: 1") in result.stdout
         assert "FAILED RUNS:" in result.stdout
         words = result.stdout.replace(str(obs.project.root), "<root>")
@@ -837,7 +837,8 @@ class TestPipelineSummary:
         """pipeline-summary for a pipeline with no run rows reports zero runs."""
         result = cli("pipeline-summary", "--pipeline-id", "test-summary-empty")
         assert result.returncode == 0, f"pipeline-summary failed: {result.stderr}"
-        assert "Total runs: 0" in result.stdout
+        assert ("Total: 0 | Passed: 0 | Failed: 0 | Cached: 0 | "
+                "Cancelled: 0") in result.stdout
 
 
 # =============================================================================

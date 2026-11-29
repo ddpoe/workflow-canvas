@@ -43,6 +43,10 @@ class NodeRunState(BaseModel):
     error_sample: str | None = None
     tally: dict[str, int] | None = None
     run_ids: list[str] | None = None
+    # The node's newest run that records a start time and reused no run
+    # (a reuse ran nothing and has no log); None when it has none. The
+    # Inspector shows this run's output.
+    newest_started_run_id: str | None = None
     upstream_node_id: str | None = None
     upstream_run_id: str | None = None
     cancelled_due_to_run_id: str | None = None
@@ -51,9 +55,9 @@ class NodeRunState(BaseModel):
     # cancelled row. The Inspector reads it,
     # not the cause link, to tell a stop from a target never started.
     cancel_reason: str | None = None
-    # Cache-hit surface. Set when
-    # the newest Run row for this node that has ``cache_source_run_id``
-    # populated (the cache-hit audit row). Frontend uses these to emit
+    # Cache-hit surface. Set on a completed node every one of whose Run
+    # rows has ``cache_source_run_id`` populated (nothing ran for it),
+    # from its newest such row. Frontend uses these to emit
     # CACHE_HIT into the per-node state machine and to render the
     # cache-hit banner in InspectorPanel without spawning a streaming
     # actor for a run that has nothing to stream.

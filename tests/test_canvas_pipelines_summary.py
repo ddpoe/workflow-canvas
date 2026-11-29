@@ -121,12 +121,17 @@ def test_the_pipelines_summary_gives_each_pipeline_its_status_and_expected_count
              purpose="One entry per pipeline")
     summaries = {s["pipelineId"]: s for s in
                  _get(git_project, monkeypatch, "/api/wfc/pipelines")}
-    # The name and start are the stored row's, as the launch wrote them.
+    # The name and start are the stored row's, as the launch wrote them; the
+    # start names its zone (UTC), so a browser reads the moment it was stored.
+    from datetime import UTC, datetime
+
     from wfc.canvas.draft_views import pipeline_rows
     rows = pipeline_rows()
     for pid, summary in summaries.items():
         started = rows[pid].started_at
-        assert summary.pop("startedAt") == (started.isoformat() if started else None)
+        answered = datetime.fromisoformat(summary.pop("startedAt"))
+        assert answered.utcoffset() is not None
+        assert answered == started.replace(tzinfo=UTC)
         assert summary.pop("name") == rows[pid].name
     # Neither pipeline ran in draft mode: no drafts, no draft steps.
     recorded_only = {"draftMode": False,
@@ -177,6 +182,214 @@ def test_a_finished_pipeline_reads_the_same_on_the_canvas_and_in_history(
                                  "user_cancel": "cancelled",
                                  "failure_beside_success": "mixed"}[ending]
     assert CANVAS_OVERALL_STATUS[summary["status"]] == canvas.overall_status
+
+
+@workflow(purpose="A node with a completed and a cancelled sample reads "
+                  "cancelled on the status route, with the reason its "
+                  "cancelled row records and no cache-hit mark though its "
+                  "completed sample was a cache hit; the pipeline's overall "
+                  "status is still the one History gives, worked out from "
+                  "every row")
+def test_a_node_with_a_completed_and_a_cancelled_sample_reads_cancelled(
+    git_project, monkeypatch,
+):
+    from tests.fixtures.fakes import seed_active_job
+    from tests.harness import completed, observe_after_pipeline
+    from wfc.canvas.run_state import CANVAS_OVERALL_STATUS
+    from wfc.execution.lifecycle import cancel_pipeline
+
+    pid = "p-stopped-midway"
+    口 = Step(step_num=1, name="Stop the pipeline with a on its second sample",
+             purpose="a's S1 is a cache hit on a run seeded ahead; the stop "
+                     "catches a's S2 in flight; b and c never start")
+    scn = dataclasses.replace(_scenario(pid, fail=False),
+                              prior_runs=[completed("a", sample="S1")])
+    obs = run_scenario(scn, root=git_project, monkeypatch=monkeypatch,
+                       interrupted=A_S2, pipeline_end=False)
+    cancel_pipeline(pid, str(git_project))
+    _end_pipeline(obs.project, pid, monkeypatch, exit_code=1, cancelled=True)
+    a_rows = {(r["sample"], r["status"], r["cache_source_run_id"] is not None)
+              for r in observe_after_pipeline(obs).rows_for_node("a")
+              if r["id"] > obs.baseline_run_id}
+    assert {(s, st) for s, st, _ in a_rows} == {("S1", "completed"),
+                                                ("S2", "cancelled")}
+    assert ("S1", "completed", True) in a_rows, "the premise: S1 was a cache hit"
+
+    口 = Step(step_num=2, name="Read the status route and History",
+             purpose="The job record carries the step map a submission stores")
+    summary = next(s for s in _get(git_project, monkeypatch, "/api/wfc/pipelines")
+                   if s["pipelineId"] == pid)
+    client = canvas_client(git_project, monkeypatch)
+    seed_active_job(pid, alive=False, step_map=dict(STEP_MAP))
+    resp = client.get(f"/api/workflow/status/{pid}")
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+
+    口 = Step(step_num=3, name="The node reads cancelled, stopped by the user",
+             purpose="Its completed sample does not make it read completed, "
+                     "and the cache-hit mark belongs to a completed node only")
+    a = body["node_states"]["a"]
+    assert (a["status"], a["cancel_reason"]) == ("cancelled", "user")
+    assert not a.get("cache_hit") and not a.get("original_run_id")
+    assert a["tally"]["completed"] >= 1 and a["tally"]["cancelled"] == 1
+
+    口 = Step(step_num=4, name="The pipeline reads as History reads it",
+             purpose="The overall status comes from every row's status and "
+                     "reason, not from the nodes' one word")
+    assert summary["status"] == "mixed"
+    assert body["overall_status"] == CANVAS_OVERALL_STATUS[summary["status"]]
+
+
+@workflow(purpose="The status route names, for each node, its newest run that "
+                  "started: a node with a completed and a cancelled sample "
+                  "gets one, and a node whose rows were all cancelled before "
+                  "they started gets none")
+def test_the_status_route_names_each_nodes_newest_started_run(
+    git_project, monkeypatch,
+):
+    from sqlmodel import select
+
+    from tests.fixtures.fakes import seed_active_job
+    from tests.harness import completed
+    from wfc.execution.lifecycle import cancel_pipeline
+    from wfc.persistence import Run, get_session
+
+    pid = "p-stopped-with-a-started-run"
+    口 = Step(step_num=1, name="Stop the pipeline with a on its second sample",
+             purpose="a's S1 completed and its S2 is stopped in flight; b "
+                     "never starts, so the pipeline's end writes its rows")
+    scn = dataclasses.replace(_scenario(pid, fail=False),
+                              prior_runs=[completed("a", sample="S1")])
+    obs = run_scenario(scn, root=git_project, monkeypatch=monkeypatch,
+                       interrupted=A_S2, pipeline_end=False)
+    cancel_pipeline(pid, str(git_project))
+    _end_pipeline(obs.project, pid, monkeypatch, exit_code=1, cancelled=True)
+    with get_session() as s:
+        rows = s.exec(select(Run).where(Run.pipeline_id == pid)).all()
+    by_node: dict[str, list[Run]] = {}
+    for r in rows:
+        by_node.setdefault(r.node_id, []).append(r)
+    assert {r.status for r in by_node["a"]} == {"completed", "cancelled"}
+    assert by_node["b"] and all(
+        r.status == "cancelled" and r.started_at is None for r in by_node["b"]
+    ), "the premise: b's rows were cancelled before they started"
+
+    口 = Step(step_num=2, name="Read the status route",
+             purpose="The job record carries the step map a submission stores")
+    client = canvas_client(git_project, monkeypatch)
+    seed_active_job(pid, alive=False, step_map=dict(STEP_MAP))
+    resp = client.get(f"/api/workflow/status/{pid}")
+    assert resp.status_code == 200, resp.text
+    states = resp.json()["node_states"]
+
+    口 = Step(step_num=3, name="a names its newest started run, b names none",
+             purpose="Both nodes read cancelled; only a has a run with output")
+    started = [r for r in by_node["a"]
+               if r.started_at is not None and r.cache_source_run_id is None]
+    newest = max(started, key=lambda r: r.started_at)
+    assert states["a"]["status"] == "cancelled"
+    assert states["a"]["newest_started_run_id"] == str(newest.id)
+    assert states["b"]["status"] == "cancelled"
+    assert states["b"]["newest_started_run_id"] is None
+
+
+def _status_states(root: Path, monkeypatch, pid: str) -> dict:
+    """The status route's node states for ``pid``, its job record seeded."""
+    from tests.fixtures.fakes import seed_active_job
+
+    client = canvas_client(root, monkeypatch)
+    seed_active_job(pid, alive=False, step_map=dict(STEP_MAP))
+    resp = client.get(f"/api/workflow/status/{pid}")
+    assert resp.status_code == 200, resp.text
+    return resp.json()["node_states"]
+
+
+def _rows_by_node(pid: str) -> dict:
+    """The pipeline's run rows, by node id."""
+    from sqlmodel import select
+
+    from wfc.persistence import Run, get_session
+
+    with get_session() as s:
+        rows = s.exec(select(Run).where(Run.pipeline_id == pid)).all()
+    by_node: dict[str, list] = {}
+    for r in rows:
+        by_node.setdefault(r.node_id, []).append(r)
+    return by_node
+
+
+@workflow(purpose="A pipeline run again: a node whose one row reused a run and "
+                  "whose other was cancelled before it ran names no newest "
+                  "started run, since the reuse ran nothing; a node every one "
+                  "of whose rows reused a run reads completed with the "
+                  "cache-hit mark")
+def test_a_reused_row_is_not_a_started_run_and_an_all_reused_node_is_marked(
+    git_project, monkeypatch,
+):
+    口 = Step(step_num=1, name="Run the pipeline twice",
+             purpose="a fails on S1 both times; the second time a's S2, b's "
+                     "S2 and both of c's samples reuse the first time's runs, "
+                     "and b's S1 is cancelled by a's failure before it starts")
+    run_scenario(_scenario("p-first", fail=True), root=git_project,
+                 monkeypatch=monkeypatch)
+    run_scenario(_scenario("p-again", fail=True), root=git_project,
+                 monkeypatch=monkeypatch)
+    rows = _rows_by_node("p-again")
+    b_rows = {(r.sample, r.status, r.cache_source_run_id is not None,
+               r.started_at is not None) for r in rows["b"]}
+    assert b_rows == {("S2", "completed", True, True),
+                      ("S1", "cancelled", False, False)}, "the premise"
+    assert all(r.cache_source_run_id is not None for r in rows["c"]), "the premise"
+
+    口 = Step(step_num=2, name="Read the status route",
+             purpose="The job record carries the step map a submission stores")
+    states = _status_states(git_project, monkeypatch, "p-again")
+
+    口 = Step(step_num=3, name="b names no started run; c is a cache hit",
+             purpose="b reads cancelled and the page then says the node did "
+                     "not run; c reads completed with the mark")
+    assert states["b"]["status"] == "cancelled"
+    assert states["b"]["newest_started_run_id"] is None
+    assert not states["b"].get("cache_hit")
+    assert states["c"]["status"] == "completed"
+    assert states["c"]["cache_hit"] is True
+    assert states["c"]["original_run_id"] in {
+        str(r.cache_source_run_id) for r in rows["c"]}
+
+
+@workflow(purpose="A completed node one of whose samples reused a run and one "
+                  "ran carries no cache-hit mark, and names the row that ran "
+                  "as its newest started run")
+def test_a_completed_node_one_of_whose_samples_ran_is_not_marked_a_cache_hit(
+    git_project, monkeypatch,
+):
+    pid = "p-half-reused"
+    口 = Step(step_num=1, name="Run the pipeline over S1, then over both samples",
+             purpose="The first pipeline runs a on S1 alone; the second "
+                     "reuses that run for S1 and runs a on S2")
+    run_scenario(dataclasses.replace(_scenario("p-half-reused-first", fail=False),
+                                     samples=["S1"]),
+                 root=git_project, monkeypatch=monkeypatch)
+    run_scenario(_scenario(pid, fail=False), root=git_project, monkeypatch=monkeypatch)
+    # Every row of a the route reads: the reuse and the run that ran.
+    a_rows = _rows_by_node(pid)["a"]
+    [ran] = [r for r in a_rows if r.cache_source_run_id is None]
+    assert sorted((r.sample, r.status, r.cache_source_run_id is not None)
+                  for r in a_rows) == [("S1", "completed", True),
+                                       ("S2", "completed", False)], "the premise"
+
+    口 = Step(step_num=2, name="Read the status route",
+             purpose="The job record carries the step map a submission stores")
+    states = _status_states(git_project, monkeypatch, pid)
+
+    口 = Step(step_num=3, name="a reads completed, unmarked, naming the run that ran",
+             purpose="The mark means nothing ran for the node; its Output "
+                     "tab shows the log of the sample that ran")
+    a = states["a"]
+    assert a["status"] == "completed"
+    assert not a.get("cache_hit")
+    assert a.get("original_run_id") is None and a.get("cache_key") is None
+    assert a["newest_started_run_id"] == str(ran.id)
 
 
 @workflow(purpose="A pipeline that ended with fewer rows than its frozen "

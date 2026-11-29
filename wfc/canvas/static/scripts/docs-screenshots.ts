@@ -34,6 +34,7 @@ import * as path from 'node:path';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { box, clearLabels, drawCallouts, sideLabels, textBox, type Box, type CalloutBox } from './docs-labels.js';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(scriptDir, '../../../..');
@@ -46,9 +47,24 @@ async function settle(page: Page, ms = 600): Promise<void> {
   await page.waitForTimeout(ms);
 }
 
-async function shot(target: Page | Locator, name: string): Promise<void> {
-  await target.screenshot({ path: path.join(OUT, name) });
+async function shot(target: Page | Locator, name: string, clip?: Box): Promise<void> {
+  const file = path.join(OUT, name);
+  if (clip) await (target as Page).screenshot({ path: file, clip });
+  else await target.screenshot({ path: file });
   console.log(`  ✓ ${name}`);
+}
+
+/** Press History's Descendants card zoom (in or out) until it reads `percent`. */
+async function setDescendantsZoom(page: Page, percent: number): Promise<void> {
+  const level = page.getByTestId('descendants-zoom-level');
+  for (let i = 0; i < 30; i++) {
+    const now = parseInt((await level.innerText()).replace('%', ''), 10);
+    if (now === percent) return;
+    const dir = now < percent ? 'Zoom in' : 'Zoom out';
+    await page.locator(`[data-testid="descendants-zoom"] button[aria-label="${dir}"]`).click();
+    await page.waitForTimeout(80);
+  }
+  throw new Error(`The Descendants zoom never read ${percent}%`);
 }
 
 async function openHistoryLineages(page: Page): Promise<void> {
@@ -80,7 +96,12 @@ async function captureMain(base: string): Promise<void> {
   });
   // History's Descendants cards open at 100%, not Fit, so the shot shows
   // more than one sample's tree (the zoom box still shows in its corner).
-  await page.addInitScript(() => localStorage.setItem('wfc.history.descendantsZoom', '100'));
+  // The Registry's contract column opens at 50% of the panel, not 30%, so
+  // the parameters' descriptions are not cut with "…".
+  await page.addInitScript(() => {
+    localStorage.setItem('wfc.history.descendantsZoom', '100');
+    localStorage.setItem('wfc.registry.contractWidth', '50');
+  });
 
   // ---- Builder with the demo pipeline loaded --------------------
   console.log('Builder…');
@@ -175,20 +196,117 @@ async function captureMain(base: string): Promise<void> {
   await page.locator('.tabs button.tab', { hasText: 'Registry' }).click();
   await page.locator('.sub-tab', { hasText: 'Methods' }).click();
   await page.waitForSelector('[data-testid="method-row"]', { timeout: 15_000 });
-  await page.getByTestId('method-row').first().click();
+  // preprocess, with both its params opened to their details (description,
+  // required); inputs and outputs stay closed.
+  await page.locator('[data-testid="method-row"][data-method-key$="::__demo__preprocess"]').click();
   await page.getByTestId('contract-tables').waitFor({ timeout: 15_000 });
+  const paramTable = page.locator('[data-testid="contract-table"][data-kind="param"]');
+  const paramToggles = paramTable.getByTestId('row-toggle');
+  const paramCount = await paramToggles.count();
+  for (let i = 0; i < paramCount; i++) {
+    const toggle = paramToggles.nth(i);
+    if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click();
+  }
+  await page.waitForFunction(
+    n => document.querySelectorAll(
+      '[data-testid="contract-table"][data-kind="param"] [data-testid="contract-details"]').length === n,
+    paramCount,
+    { timeout: 15_000 },
+  );
+  await settle(page, 300);
+  // A description is a disabled button unless its text is cut; a cut one is
+  // opened, so the shot still shows its whole text.
+  const descriptions = paramTable.getByTestId('contract-description');
+  for (let i = 0; i < await descriptions.count(); i++) {
+    const d = descriptions.nth(i);
+    if (await d.isEnabled()) {
+      console.warn(`  ! a param description is cut ("${(await d.innerText()).trim()}"): opening it`);
+      await d.click();
+    }
+  }
   await settle(page);
   await shot(page, 'registry-methods.png');
 
   // ---- History: Descendants and Pipelines -----------------------
   // history-descendants.png is also the first History picture on "A Tour of
   // the Demo" (tutorials/wfc-demo, section "History"), whose text says it
-  // shows a tree of five run cards for each sample after the first run.
+  // shows a tree of five run cards for each sample after the first run.  It
+  // is labelled: the first sample's heading, its first run, the run that
+  // used that run's output, and the next sample's tree.
   console.log('History…');
   await page.locator('.tabs button.tab', { hasText: 'History' }).click();
   await page.waitForSelector('.tree-card', { timeout: 20_000 });
   await settle(page);
+  const success = await summaryCount(page, 'success');
+  const cached = await summaryCount(page, 'cached');
+  if (await page.locator('.status-summary .summary-success').count() === 0) {
+    console.warn('  ! History shows no status summary: the run counts could not be checked');
+  } else if (success !== 15 || cached !== 0) {
+    console.warn(`  ! History shows ${success} success / ${cached} cached, not 15 / 0: ` +
+      `the History shots will not match the tour (run the demo exactly once with its defaults)`);
+  }
+  const sections = page.locator('.descendants-view .section');
+  const first = sections.nth(0);
+  const firstCards = await first.locator('.tree-card').evaluateAll(
+    els => els.map(e => e.getBoundingClientRect().right),
+  );
+  const column = Math.max(...firstCards) + 80;
+  await sideLabels(page, [
+    { box: await textBox(first.locator('.section-label')), text: 'Sample: the runs below started from it' },
+    { box: await box(first.locator('.tree-row').nth(0).locator('.tree-card')), text: 'Run: one step on this sample' },
+    { box: await box(first.locator('.tree-row').nth(1).locator('.tree-card')), text: 'Run that used the output of the run above it' },
+    { box: await textBox(sections.nth(1).locator('.section-label')), text: 'The next sample’s tree' },
+  ], column);
+  await page.waitForTimeout(200);
   await shot(page, 'history-descendants.png');
+  await clearLabels(page);
+
+  // ---- One Descendants card with its parts named (crop) ---------
+  // history-card-parts.png: ctrl_01's label run at 200% card zoom, alone on
+  // the view's background, with a label beside each part of the card.  No
+  // card has been clicked yet, so none carries the selection glow.
+  console.log('Card parts…');
+  await setDescendantsZoom(page, 200);
+  await settle(page, 300);
+  const card = page.locator('.descendants-view .section')
+    .filter({ has: page.locator('.section-label', { hasText: 'ctrl_01' }) })
+    .locator('.tree-card', { hasText: '__demo__label' }).first();
+  await card.evaluate(el => {
+    el.closest('.tree-row')?.setAttribute('data-tour-keep', '');
+    const style = document.createElement('style');
+    style.dataset.tourLabel = '1';
+    // Hide the rest of the view and move the row clear of the left edge, so
+    // the left labels have room (the row's zoom doubles its margin on screen).
+    style.textContent =
+      '.descendants-view .section:not(:has([data-tour-keep])),' +
+      '.descendants-view .section-label,' +
+      '.descendants-view .tree-row:not([data-tour-keep]),' +
+      '.tree-row[data-tour-keep] > .caret,' +
+      '.tree-row[data-tour-keep] > .caret-spacer,' +
+      '.tree-row[data-tour-keep] > .connector,' +
+      '.descendants-view .zoom-box { display: none !important; }' +
+      '.tree-row[data-tour-keep] { padding-left: 0 !important; margin: 40px 0 0 110px !important; }';
+    document.head.appendChild(style);
+  });
+  await page.waitForTimeout(300);
+  const u = 2;  // the card zoom
+  const cardBox = await box(card);
+  const line2 = await textBox(card.locator('.card-line2'));
+  const parts: CalloutBox[] = [
+    { box: await box(card.locator('.status-dot')), text: 'Status', side: 'left' },
+    { box: await box(card.locator('.kv').filter({ has: page.locator('.card-nid') })), text: 'Run name', side: 'left' },
+    { box: { x: cardBox.x, y: line2.y, width: 4 * u, height: line2.height }, text: 'Module colour', side: 'left' },
+    { box: await box(card.locator('.card-method')), text: 'Method', side: 'right' },
+    { box: await box(card.locator('.kv').filter({ has: page.locator('.card-version') })), text: 'Method version', side: 'right' },
+    { box: line2, text: 'Started, and how long it took', side: 'right' },
+  ];
+  const clip = await drawCallouts(page, cardBox, parts, u);
+  await page.waitForTimeout(200);
+  await shot(page, 'history-card-parts.png', clip);
+  await clearLabels(page);
+  await page.evaluate(() => document.querySelectorAll('[data-tour-keep]').forEach(e => e.removeAttribute('data-tour-keep')));
+  await setDescendantsZoom(page, 100);
+  await settle(page, 300);
 
   await page.locator('.view-switcher .seg', { hasText: 'Pipelines' }).click();
   await page.waitForSelector('.pipeline-row', { timeout: 15_000 });

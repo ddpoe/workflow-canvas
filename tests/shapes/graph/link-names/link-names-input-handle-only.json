@@ -1,0 +1,106 @@
+{
+  "id": "link-names-input-handle-only",
+  "case": "link-names",
+  "note": "The link names its input as targetHandle alone: it is read as target_slot.",
+  "document": {
+    "name": "link-names-input-handle-only",
+    "nodes": [
+      {
+        "id": "s",
+        "type": "input_selector",
+        "method": "",
+        "module": "",
+        "params": {},
+        "samples": [
+          "s1"
+        ],
+        "source": "registered",
+        "fan_mode": "out"
+      },
+      {
+        "id": "j",
+        "type": "method",
+        "method": "join",
+        "module": "mod",
+        "params": {}
+      }
+    ],
+    "links": [
+      {
+        "source": "s",
+        "target": "j",
+        "targetHandle": "data"
+      }
+    ],
+    "samples": [
+      "s1"
+    ]
+  },
+  "contract_map": {
+    "mod.join": {
+      "output_slots": {
+        "out": {
+          "type": "csv"
+        }
+      },
+      "input_slots": {
+        "data": {
+          "required": true
+        },
+        "other": {
+          "required": false
+        }
+      },
+      "script_path": "methods/join/join.py",
+      "env": "container:base"
+    },
+    "mod.split": {
+      "output_slots": {
+        "left": {
+          "type": "csv"
+        },
+        "right": {
+          "type": "csv"
+        }
+      },
+      "input_slots": {
+        "data": {
+          "required": true
+        }
+      },
+      "script_path": "methods/split/split.py",
+      "env": "container:base"
+    },
+    "mod.filter": {
+      "output_slots": {
+        "out": {
+          "type": "csv"
+        }
+      },
+      "input_slots": {
+        "data": {
+          "required": true
+        }
+      },
+      "script_path": "methods/filter/filter.py",
+      "env": "container:base"
+    }
+  },
+  "reference_outputs": {},
+  "expect": {
+    "links": [
+      {
+        "source": "s",
+        "target": "j",
+        "target_slot": "data"
+      }
+    ],
+    "errors": []
+  },
+  "package": {
+    "answers": true
+  },
+  "client": {
+    "answers": true
+  }
+}

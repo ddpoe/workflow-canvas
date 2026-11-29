@@ -22,6 +22,8 @@ from tests.fixtures.fakes import (fake_subprocess_run, refusing_process,
                                   stub_binary_lookup)
 from wfc.environments import uv, verbs
 
+pytestmark = pytest.mark.usefixtures("quiet_update_check")
+
 FIXTURES = Path(__file__).parent / "fixtures" / "uv"
 UV_ON_PATH = "/usr/local/bin/uv"
 

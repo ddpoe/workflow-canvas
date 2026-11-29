@@ -4,9 +4,9 @@
  * actor → coarse RunStatus collapse (`stateValueToRunStatus`).
  *
  * These two helpers enforce the richer-chart-than-backend invariant:
- * the actor knows
- * `cancelled.becauseUpstream` vs `cancelled.becauseUser`; the backend
- * only stores `cancelled`. Tests pin the mapping explicitly.
+ * the actor has one `cancelled` outcome per cancel reason; the backend
+ * stores `cancelled` and the row's reason. Tests pin the mapping
+ * explicitly.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createActor, setup, type EventObject } from 'xstate';
@@ -89,10 +89,22 @@ describe('runStatusToNodeState', () => {
       cancel_reason: 'upstream_failed',
       cancelled_due_to_run_id: 'run-99',
     }));
-    expect(evt).toEqual({
+    expect(evt).toStrictEqual({
       type: 'UPSTREAM_FAILED',
-      upstreamNodeId: '?',
+      upstreamNodeId: undefined,
       upstreamRunId: 'run-99',
+    });
+  });
+
+  it('cancelled upstream_failed with no upstream id at all → UPSTREAM_FAILED naming neither', () => {
+    const evt = runStatusToNodeState(row({
+      status: 'cancelled',
+      cancel_reason: 'upstream_failed',
+    }));
+    expect(evt).toStrictEqual({
+      type: 'UPSTREAM_FAILED',
+      upstreamNodeId: undefined,
+      upstreamRunId: undefined,
     });
   });
 
@@ -117,10 +129,20 @@ describe('runStatusToNodeState', () => {
     });
   });
 
-  it('a node the pipeline ended before it started never reads as stopped by the user', () => {
-    // No cause, reason not_run: the node is left as it is (no outcome)
-    // rather than reported as the user's stop.
-    expect(runStatusToNodeState(row({ status: 'cancelled', cancel_reason: 'not_run' }))).toBeNull();
+  it('every cancelled row answers the event naming its reason; only `user` is the user\'s stop', () => {
+    const cancelled = (cancel_reason?: string | null) =>
+      runStatusToNodeState(row({ status: 'cancelled', cancel_reason }));
+    expect(cancelled('not_run')).toEqual({ type: 'NOT_RUN' });
+    expect(cancelled('interrupted')).toEqual({ type: 'INTERRUPTED' });
+    expect(cancelled('engine_failed')).toEqual({ type: 'ENGINE_FAILED' });
+    // A reason the canvas does not know keeps the server's text; a row
+    // with no reason carries none.
+    expect(cancelled('paused')).toEqual({ type: 'CANCELLED', cancelReason: 'paused' });
+    expect(cancelled(null)).toEqual({ type: 'CANCELLED' });
+    expect(cancelled()).toEqual({ type: 'CANCELLED' });
+    const stops = ['user', 'upstream_failed', 'not_run', 'interrupted', 'engine_failed', 'paused', null]
+      .filter(reason => cancelled(reason)?.type === 'USER_STOP');
+    expect(stops).toEqual(['user']);
   });
 
   // Cache-hit wins over status.
@@ -197,6 +219,12 @@ describe('stateValueToRunStatus', () => {
 
   it('cancelled.becauseUpstream → cancelled (collapses subroots)', () => {
     expect(stateValueToRunStatus({ cancelled: 'becauseUpstream' })).toBe('cancelled');
+  });
+
+  it('every other cancelled outcome → cancelled (the same grey mark)', () => {
+    for (const outcome of ['notRun', 'interrupted', 'engineFailed', 'unknownReason']) {
+      expect(stateValueToRunStatus({ cancelled: outcome })).toBe('cancelled');
+    }
   });
 });
 
@@ -577,6 +605,66 @@ describe('pollNodeStatus — terminal gating on thread_alive', () => {
     await vi.advanceTimersByTimeAsync(1000);
     await vi.advanceTimersByTimeAsync(300);
     expect(events.filter(e => e.type === 'PIPELINE_DONE')).toHaveLength(1);
+    stop();
+  });
+});
+
+// ── pollNodeStatus — the run a node's first heartbeat carries ──────────
+//
+// The Output tab streams the log of the run the heartbeat names. A row
+// that reused another run ran nothing and has no log, so the heartbeat
+// names the answer's newest started run (which is never a reuse row) when
+// it names one, else the first of the node's run ids.
+
+describe("pollNodeStatus — the run a node's first heartbeat carries", () => {
+  let fetchMock: { restore: () => void } | undefined;
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    fetchMock?.restore();
+    fetchMock = undefined;
+    vi.useRealTimers();
+  });
+
+  const heartbeats = (events: EventObject[]) =>
+    events.filter(e => e.type === 'NODE_HEARTBEAT') as Array<
+      EventObject & { nodeId: string; runId: string }
+    >;
+
+  it('names the newest started run of a completed node one of whose samples was reused and one ran', async () => {
+    // Run ids newest first: 31 reused a run, 30 ran.
+    const frames = [
+      statusFrame(
+        'completed',
+        {
+          half: {
+            status: 'completed',
+            tally: { running: 0, completed: 2, failed: 0 },
+            run_ids: ['31', '30'],
+            newest_started_run_id: '30',
+          },
+        },
+        false,
+      ),
+    ];
+    fetchMock = installFetchMock(frames);
+    const { events, stop } = startPollNodeStatus('poll-job', ['half']);
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(heartbeats(events).map(e => [e.nodeId, e.runId])).toEqual([['half', '30']]);
+    stop();
+  });
+
+  it('names the first run id when the answer names no newest started run', async () => {
+    const frames = [
+      statusFrame('running', { a: { status: 'running', run_ids: ['7', '6'] } }, true),
+    ];
+    fetchMock = installFetchMock(frames);
+    const { events, stop } = startPollNodeStatus('poll-job', ['a']);
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(heartbeats(events).map(e => [e.nodeId, e.runId])).toEqual([['a', '7']]);
     stop();
   });
 });

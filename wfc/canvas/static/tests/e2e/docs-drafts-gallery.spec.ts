@@ -293,9 +293,9 @@ const PIPELINE = {
     { id: NODE_SUMMARIZE, type: 'method', method: 'summarize', module: MODULE, params: {}, position: { x: 910, y: 240 } },
   ],
   links: [
-    { source: 'node_1', target: 'node_2', sourceHandle: 'output', targetHandle: 'data' },
-    { source: 'node_2', target: NODE_FILTER, sourceHandle: 'normalized', targetHandle: 'data' },
-    { source: NODE_FILTER, target: NODE_SUMMARIZE, sourceHandle: 'filtered', targetHandle: 'data' },
+    { source: 'node_1', target: 'node_2', source_slot: 'output', target_slot: 'data' },
+    { source: 'node_2', target: NODE_FILTER, source_slot: 'normalized', target_slot: 'data' },
+    { source: NODE_FILTER, target: NODE_SUMMARIZE, source_slot: 'filtered', target_slot: 'data' },
   ],
   samples: SAMPLES,
 };

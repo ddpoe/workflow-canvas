@@ -42,6 +42,7 @@
  *     run panel opening re-fits down.
  */
 import { expect, test, type Page } from '@playwright/test';
+import { CAPTURE_GALLERY } from '../../playwright.config';
 
 interface MockWfcRun {
   id: string;
@@ -302,6 +303,36 @@ test.describe('History descendants view (smoke)', () => {
     await page.locator('.status-chip', { hasText: 'Success' }).click();
     await expect(page.locator('.tree-card', { hasText: 'quantify' })).toHaveCount(0);
     await expect(page.locator('.tree-card')).toHaveCount(3);
+  });
+
+  test('Test I: each cancelled card says why its own run was cancelled', async ({ page }) => {
+    // A failed load, and under it one run cancelled for each of three reasons.
+    const runs = [
+      mkRun({ id: 'cload', method: 'load_tiles', dataSource: 'sample_c', status: 'failed', timestamp: T0 }),
+      { ...mkRun({ id: 'cseg', method: 'segment', dataSource: 'sample_c', status: 'cancelled', parentRunIds: ['cload'], upstreamRunIds: ['cload'], timestamp: T0 + 1 }),
+        cancelReason: 'upstream_failed', cancelledDueToRunId: 'cload', cancelledDueToMethod: 'load_tiles', cancelledDueToSample: 'sample_c' },
+      { ...mkRun({ id: 'cquant', method: 'quantify', dataSource: 'sample_c', status: 'cancelled', parentRunIds: ['cload'], upstreamRunIds: ['cload'], timestamp: T0 + 2 }),
+        cancelReason: 'user' },
+      { ...mkRun({ id: 'cplot', method: 'plot', dataSource: 'sample_c', status: 'cancelled', parentRunIds: ['cload'], upstreamRunIds: ['cload'], timestamp: T0 + 3 }),
+        cancelReason: 'not_run' },
+    ];
+    await setupHistoryRoutes(page, runs);
+    // Tall enough that the failed card and its three cancelled cards are whole.
+    await page.setViewportSize({ width: 1280, height: 1000 });
+    await page.goto('/?fixture=history-descendants');
+    await page.waitForSelector('.view-switcher', { timeout: 10_000 });
+    await expect(page.locator('.tree-card')).toHaveCount(4, { timeout: 5_000 });
+    for (const card of await page.locator('.tree-card').all()) await expect(card).toBeInViewport({ ratio: 1 });
+
+    const line = (method: string) => page.locator('.tree-card', { hasText: method }).locator('.card-line2');
+    await expect(line('segment')).toHaveText('cancelled — Upstream step failed');
+    await expect(line('quantify')).toHaveText('cancelled — Stopped by you');
+    await expect(line('plot')).toHaveText('cancelled — Not run: the pipeline ended before it started');
+
+    // The picture is written only when the gallery is asked for and a folder is named.
+    if (CAPTURE_GALLERY && process.env.PW_GALLERY_OUT) {
+      await page.screenshot({ path: `${process.env.PW_GALLERY_OUT}/descendants-cancel-reasons.png` });
+    }
   });
 
   test('Test H: the card zoom sits lower right, Fits within 100–150%, scales only the cards, and cards still click', async ({ page }) => {

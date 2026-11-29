@@ -65,6 +65,10 @@ def test_run_pipeline_substitutes_variables_before_the_load(git_project, monkeyp
     )
     variables = {"cut": {"type": "number", "value": 0.9}}
     _bind(project.pipeline_json, {"$var": "cut"}, variables)
+    # The edited pipeline file is committed, as a user commits before a run:
+    # run_pipeline refuses a tree with uncommitted tracked changes.
+    from tests.harness.project import commit_everything
+    commit_everything(project.root)
 
     Step(step_num=2, name="Run through run_pipeline with the Snakemake spawn stubbed",
          purpose="Substitution, the load, the freeze and generation all run "

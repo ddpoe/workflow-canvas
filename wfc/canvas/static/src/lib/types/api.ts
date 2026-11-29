@@ -2557,6 +2557,8 @@ export interface components {
             error_run_id?: string | null;
             /** Error Sample */
             error_sample?: string | null;
+            /** Newest Started Run Id */
+            newest_started_run_id?: string | null;
             /** Original Run Id */
             original_run_id?: string | null;
             /**
@@ -2843,10 +2845,14 @@ export interface components {
             source: string;
             /** Sourcehandle */
             sourceHandle?: string | null;
+            /** Source Slot */
+            source_slot?: string | null;
             /** Target */
             target: string;
             /** Targethandle */
             targetHandle?: string | null;
+            /** Target Slot */
+            target_slot?: string | null;
         };
         /** PipelineNode */
         PipelineNode: {

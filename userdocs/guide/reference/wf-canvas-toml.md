@@ -1,4 +1,4 @@
-<!-- generated from pm_mvp::docs/consumer/reference/wf-canvas-toml @ 0a53dabafa70; do not edit -->
+<!-- generated from pm_mvp::docs/consumer/reference/wf-canvas-toml @ 4c18c2861acc; do not edit -->
 
 # wf-canvas.toml
 
@@ -116,7 +116,7 @@ Each value is a positive whole number of MB, written without quotes or a decimal
 
 ## [updates]
 
-Whether the canvas checks for a newer wfc, and whether betas are offered.
+Whether wfc checks for a newer version, and whether betas are offered.
 
 ```toml
 [updates]
@@ -124,8 +124,8 @@ check = true
 # prereleases = true
 ```
 
-- `check` (default true) turns the update check on or off. Once a day the canvas asks PyPI, the Python package index, whether a newer wfc is out, and reads the new version's notes from wfc's public changelog. The request carries only `wfc/<version>`; nothing about your project is sent. A newer version shows in the menu under the version label beside the canvas's title, with the `pip` command that installs it. wfc never installs anything by itself. Offline, the check stays silent and asks again later. Set `check = false` to stop it: the canvas then sends nothing.
-- `prereleases` (no default) says whether betas are offered. Without it, betas follow the wfc you installed: a beta install is offered betas and stable releases, a stable install stable releases only. Set `prereleases = true` to be offered betas either way, or `prereleases = false` for stable releases only.
+- `check` (default true) turns the update check on or off. At most once a day wfc asks PyPI, the Python package index, whether a newer wfc is out, and reads the new version's notes from wfc's public changelog. The request carries only `wfc/<version>`; nothing about your project is sent. A newer version shows in the canvas menu under the version label beside the canvas's title, in the `Version:` row of `wfc doctor`, and as one line on stderr after other commands (at most once a day for each new version), each with the `pip` command that installs it. wfc never installs anything by itself. Offline, the canvas and the stderr line stay silent and ask again later; `wfc doctor` says `could not check` and why. Set `check = false` to stop it: wfc then sends nothing, and doctor's row says the check is off.
+- `prereleases` (no default) says whether betas are offered. Without it, betas follow the wfc you installed: a beta install is offered betas and stable releases, a stable install stable releases only. Set `prereleases = true` to be offered betas either way, or `prereleases = false` for stable releases only. `prereleases` is read the same way by the canvas, doctor and the terminal line; there is no environment variable.
 
 The menu's last line says which of these applies: "Stable releases only", "Stable and beta releases" or "Update check is off", and the setting that changes it.
 

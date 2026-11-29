@@ -77,6 +77,54 @@ def test_docker_build_drops_the_provenance_attestation(monkeypatch, tmp_path):
     assert cmd.index("--provenance=false") < cmd.index(str(tmp_path))
 
 
+def test_both_builds_ask_for_plain_progress_whatever_the_user_set(
+        monkeypatch, tmp_path):
+    """The image build and the build to a folder run with
+    BUILDKIT_PROGRESS=plain, so the step lines wfc reads keep their shape
+    for a user whose own environment sets another progress mode."""
+    from wfc.environments import docker as docker_runner
+
+    monkeypatch.setenv("BUILDKIT_PROGRESS", "rawjson")
+    image, to_folder = {}, {}
+    fake_docker_build_process(monkeypatch, returncode=0, captured=image)
+    docker_runner.build(tmp_path, "myimage:tag")
+    fake_docker_build_process(monkeypatch, returncode=0, captured=to_folder)
+    docker_runner.build(tmp_path, None, target="explicit-list",
+                        output_dir=tmp_path / "list")
+
+    assert image["env"]["BUILDKIT_PROGRESS"] == "plain"
+    assert to_folder["env"]["BUILDKIT_PROGRESS"] == "plain"
+    # No flag of the user's is overridden in the argv: only the environment.
+    assert not [arg for arg in image["cmd"] + to_folder["cmd"]
+                if arg.startswith("--progress")]
+
+
+def test_a_build_to_a_folder_whose_path_holds_a_comma_quotes_the_destination(
+        monkeypatch, tmp_path):
+    """Docker reads --output as comma-separated fields, so a folder such as
+    ``C:\\Users\\Doe, Jane\\...`` is passed as one quoted field; a path with
+    no comma is passed as it always was."""
+    import csv
+
+    from wfc.environments import docker as docker_runner
+
+    def output_arg(folder) -> str:
+        captured: dict = {}
+        fake_docker_build_process(monkeypatch, returncode=0, captured=captured)
+        docker_runner.build(tmp_path, None, target="explicit-list",
+                            output_dir=folder)
+        cmd = captured["cmd"]
+        return cmd[cmd.index("--output") + 1]
+
+    plain = tmp_path / "list"
+    assert output_arg(plain) == f"type=local,dest={plain}"
+
+    for folder in (tmp_path / "Doe, Jane" / "list", tmp_path / 'a "b", c'):
+        arg = output_arg(folder)
+        # Read back as Docker reads it: two fields, the folder whole.
+        assert next(csv.reader([arg])) == ["type=local", f"dest={folder}"]
+
+
 def test_docker_build_raises_runtimeerror_on_nonzero(monkeypatch, tmp_path):
     """Non-zero docker exit must raise RuntimeError with the build-output
     tail surfaced (the real error text, not a wrapped CalledProcessError).

@@ -139,6 +139,7 @@ def _pushed(project: Path, fingerprint: str) -> Path:
     return project / ".wfc" / "captures" / ENV / fingerprint / "pushed.json"
 
 
+@pytest.mark.usefixtures("quiet_update_check")
 @pytest.mark.parametrize("labels", [
     {},
     {SOURCE_LABEL: "https://github.com/Other/Repo"},
@@ -185,6 +186,7 @@ def test_an_unlabelled_image_is_pushed_as_a_labelled_copy_with_its_fingerprint(
     assert image_json.read_bytes() == image_record
 
 
+@pytest.mark.usefixtures("quiet_update_check")
 @workflow(purpose="With a GitHub remote, a labelled copy whose content "
                   "renders another env fingerprint is refused naming both "
                   "fingerprints: nothing is pushed and no pushed.json is "
@@ -215,6 +217,7 @@ def test_a_labelled_copy_with_other_content_is_refused_and_nothing_is_recorded(
     assert _git(tmp_project, "rev-parse", "HEAD") == head
 
 
+@pytest.mark.usefixtures("quiet_update_check")
 @pytest.mark.parametrize("remote, base, labels", [
     ("https://gitlab.com/Lab/Tools.git", "ghcr.io/lab/tools", {}),
     ("git@github.com:Lab/Tools.git", None, {SOURCE_LABEL: GITHUB_URL}),

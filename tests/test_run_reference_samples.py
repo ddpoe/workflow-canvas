@@ -183,7 +183,7 @@ def test_load_pipeline_raises_when_pipeline_resolves_to_zero_samples():
             },
         ],
         "links": [
-            {"source": "ref_1", "target": "method_1"},
+            {"source": "ref_1", "target": "method_1", "target_slot": "data"},
         ],
         "samples": [],
     }
@@ -248,12 +248,12 @@ def test_multi_output_per_edge_source_slot():
     }
 
 
-def test_link_naming_no_output_takes_the_referenced_run_s_only_output():
-    """A reference link that names no output binds the run's one output.
+def _reference_link_naming_neither_end() -> tuple[dict, dict]:
+    """A reference feeding ``analysis.foo`` by a link naming no output and no input.
 
-    The rule an unnamed link between two methods already follows, applied to
-    a reference: with one output there is one answer, so the link needs no
-    ``source_slot``.
+    Returns:
+        The document, and the resolver's answer for its reference: a run
+        with one output.
     """
     pipeline_json = {
         "nodes": [
@@ -284,15 +284,67 @@ def test_link_naming_no_output_takes_the_referenced_run_s_only_output():
         "output_paths": {"measurements": "/work/run62/measurements.csv"},
         "sample": "SJ011",
     }
+    return pipeline_json, one_output
+
+
+def test_link_naming_neither_end_binds_the_only_output_to_the_only_input():
+    """A reference link naming no output and no input, where each has one answer.
+
+    The rule an unnamed link between two methods already follows, applied to
+    a reference: the run has one output, so the link needs no
+    ``source_slot``; the method declares one input, so the artifact is
+    carried under that input's name.
+    """
+    pipeline_json, one_output = _reference_link_naming_neither_end()
+    one_input = {"analysis.foo": {"input_slots": {"table": {"type": ".csv"}},
+                                  "output_slots": {"out": {"type": ".csv"}}}}
     pipeline = load_pipeline(
-        pipeline_json, contract_map={},
+        pipeline_json, contract_map=one_input,
         reference_outputs={"ref_1": one_output},
     )
     assert pipeline.samples == ["SJ011"]
-    # A link with no target_slot takes the synthetic label.
     assert pipeline.steps[0].run_ref_inputs == {
-        "run_ref_0": ["/work/run62/measurements.csv"],
+        "table": ["/work/run62/measurements.csv"],
     }
+
+
+@pytest.mark.parametrize("contract_map, refusal", [
+    pytest.param(
+        {},
+        "Node 'method_1': the link from 'ref_1' does not name the input it "
+        "feeds, and nothing here says which input that is. Run the pipeline "
+        "with wfc run-pipeline, which names the input or refuses the link; or "
+        "set \"target_slot\" on the link.",
+        id="no-contract"),
+    pytest.param(
+        {"analysis.foo": {"input_slots": {"table": {"type": ".csv"},
+                                          "mask": {"type": ".csv"}},
+                          "output_slots": {"out": {"type": ".csv"}}}},
+        "Node 'method_1': the link from 'ref_1' does not name the input it "
+        "feeds (analysis.foo's inputs: table, mask). Name it: set "
+        "\"target_slot\" on the link in the pipeline file, or connect the "
+        "link to an input in the canvas.",
+        id="several-inputs"),
+])
+def test_reference_link_naming_no_input_with_no_one_answer_is_refused(
+        contract_map, refusal):
+    """Where nothing settles the input, the load refuses and names the link.
+
+    The reference's artifact is carried under no made-up name: the binding
+    stage leaves the step with no reference input, and the document builds
+    no pipeline at all.
+    """
+    from wfc.graph import bind_references, parse_document
+
+    pipeline_json, one_output = _reference_link_naming_neither_end()
+    parsed = parse_document(pipeline_json, contract_map)
+    bind_references(parsed, {"ref_1": one_output}, contract_map)
+    assert parsed.steps[0].run_ref_inputs == {}
+
+    with pytest.raises(ValueError) as refused:
+        load_pipeline(pipeline_json, contract_map=contract_map,
+                      reference_outputs={"ref_1": one_output})
+    assert str(refused.value) == refusal
 
 
 @workflow(

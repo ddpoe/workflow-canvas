@@ -11,7 +11,7 @@ the job's step map, its thread's liveness and its recorded error as values.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -27,10 +27,47 @@ from ..execution import (
     PIPELINE_SUCCEEDED,
     pipeline_status,
 )
-from ..persistence import Run, RunOutput, get_session
+from ..persistence import (
+    CANCEL_REASON_ENGINE_FAILED,
+    CANCEL_REASON_INTERRUPTED,
+    CANCEL_REASON_NOT_RUN,
+    CANCEL_REASON_UPSTREAM_FAILED,
+    CANCEL_REASON_USER,
+    Run,
+    RunOutput,
+    get_session,
+)
 
 # The newest failure's message is capped so the Inspector panel stays compact.
 _ERROR_MESSAGE_CAP = 600
+
+# Which reason a node reports when its cancelled rows carry several: the
+# first of these that any row carries. A reason not listed ranks after them.
+_CANCEL_REASON_ORDER = (
+    CANCEL_REASON_UPSTREAM_FAILED,
+    CANCEL_REASON_USER,
+    CANCEL_REASON_ENGINE_FAILED,
+    CANCEL_REASON_INTERRUPTED,
+    CANCEL_REASON_NOT_RUN,
+)
+
+
+def _reported_cancel_reason(reasons: Iterable[str]) -> str | None:
+    """Pick the one reason a node reports from those its cancelled rows carry.
+
+    Args:
+        reasons: The reasons the node's cancelled rows carry, in any order.
+
+    Returns:
+        The first reason of ``_CANCEL_REASON_ORDER`` that is present;
+        otherwise the first, alphabetically, of the unlisted reasons;
+        ``None`` when there is no reason at all.
+    """
+    present = set(reasons)
+    for reason in _CANCEL_REASON_ORDER:
+        if reason in present:
+            return reason
+    return min(present, default=None)
 
 
 @dataclass(frozen=True)
@@ -53,6 +90,8 @@ class RunRecord:
         cancel_reason: Why a cancelled row was cancelled (``user``,
             ``upstream_failed``, ``not_run``, ``interrupted``,
             ``engine_failed``).
+        started: Whether the row records a start time. A row cancelled
+            before it ran records none.
     """
 
     run_id: int | None
@@ -65,6 +104,7 @@ class RunRecord:
     cancelled_due_to_run_id: int | None = None
     cause_node_id: str | None = None
     cancel_reason: str | None = None
+    started: bool = False
 
 
 @dataclass(frozen=True)
@@ -108,18 +148,24 @@ class NodeTallies:
         run_ids: Each node's run ids, newest first.
         errors: The newest failed or cancelled row that carries a message:
             ``message`` (capped), ``run_id``, ``sample``, ``status``.
-        cache_hits: The newest row that reused a cached run:
-            ``original_run_id``, ``cache_key``.
+        cache_hits: For a node every one of whose rows reused a cached run
+            (nothing ran for it), the newest such row's
+            ``original_run_id`` and ``cache_key``.
         push_counts: Output count per push status, for nodes whose runs
             have outputs.
         cancel_causes: The failed run behind the newest cancelled row that
             names one.
-        cancel_reasons: The reason of the newest cancelled row that records
-            one.
+        cancel_reasons: The one reason each node reports: of the reasons
+            its cancelled rows record, the first by a fixed order (upstream
+            failure, the user's stop, engine failed, interrupted, not run),
+            whichever row is newest.
         cancel_reason_counts: Cancelled-row count per recorded reason, for
             nodes with a cancelled row that records one; every row counts,
             not only the newest, so the pipeline status rule sees each
             row's reason.
+        newest_started: The id of each node's newest row that records a
+            start time and reused no run (a reuse ran nothing and has no
+            log); a node with no such row has no entry.
     """
 
     counts: dict[str, dict[str, int]]
@@ -131,6 +177,7 @@ class NodeTallies:
     cancel_causes: dict[str, CancelCause] = field(default_factory=dict)
     cancel_reasons: dict[str, str] = field(default_factory=dict)
     cancel_reason_counts: dict[str, dict[str, int]] = field(default_factory=dict)
+    newest_started: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -149,7 +196,13 @@ class PipelineStatus:
 
 
 def _aggregate_tally(tally: dict[str, int]) -> str:
-    """Collapse a per-sample tally into a single display state."""
+    """Collapse a per-sample tally into a single display state.
+
+    A running sample outranks everything; then a failed one (``mixed``
+    beside completed samples, else ``failed``); then a cancelled one, so a
+    node with completed and cancelled samples reads ``cancelled`` and shows
+    why; a node reads ``completed`` only when every sample completed.
+    """
     if tally.get("running", 0) > 0:
         return "running"
     completed = tally.get("completed", 0)
@@ -159,15 +212,10 @@ def _aggregate_tally(tally: dict[str, int]) -> str:
         return "mixed"
     if failed > 0:
         return "failed"
-    if completed > 0:
-        return "completed"
-    # No running, no failures, no completions — if any rows exist
-    # they're cancelled. Without this branch the node collapses to
-    # "unknown" and overall_status falls through to the "running"
-    # fallback, leaving a fully-cancelled pipeline reporting
-    # in-flight forever.
     if cancelled > 0:
         return "cancelled"
+    if completed > 0:
+        return "completed"
     return "unknown"
 
 
@@ -238,6 +286,7 @@ def read_pipeline_rows(pipeline_id: str) -> tuple[list[RunRecord], list[OutputRe
                 cancelled_due_to_run_id=cause,
                 cause_node_id=run_id_to_node.get(cause) if cause is not None else None,
                 cancel_reason=r.cancel_reason,
+                started=r.started_at is not None,
             ))
         if run_id_to_node:
             outputs = session.exec(
@@ -286,9 +335,12 @@ def read_draft_step_records(pipeline_id: str, root: Path | None) -> list[RunReco
 
 @task(
     purpose="Tally each node's rows: status counts and the collapsed display "
-            "state, run ids newest first, the newest failure, the newest cache "
+            "state, run ids newest first, the newest run that started, the "
+            "newest failure, the newest cache "
             "hit, the failed run behind the newest cancellation, its "
-            "cancelled rows per reason, and the push-status counts of its "
+            "cancelled rows per reason and the one reason it reports (the "
+            "first present of upstream failure, the user's stop, engine "
+            "failed, interrupted, not run), and the push-status counts of its "
             "outputs; a row that recorded no node is not tallied",
     inputs="Run records (newest first) and output records",
     outputs="NodeTallies keyed by node id",
@@ -319,9 +371,9 @@ def tally_nodes(
     # Most-recent failed/cancelled run per node so the canvas can show a
     # one-liner on the node without the user having to open the log stream.
     errors: dict[str, dict[str, Any]] = {}
-    # Cache-hit detection. A node is rendered as a cache hit from its newest
-    # Run row that carries ``cache_source_run_id`` (the audit row written by
-    # the engine when cache reuse skipped real execution).
+    # Cache-hit detection. A row that carries ``cache_source_run_id`` is the
+    # audit row written when cache reuse skipped real execution; a node is
+    # rendered as a cache hit only when every one of its rows is one.
     cache_hits: dict[str, dict[str, Any]] = {}
     # Per-node push aggregates, counted across all RunOutput rows belonging
     # to runs in this pipeline.
@@ -330,13 +382,17 @@ def tally_nodes(
     # canvas can tell a node cancelled by an upstream failure from one the
     # user stopped.
     cancel_causes: dict[str, CancelCause] = {}
-    # The reason of the newest cancelled row per node, which is what tells
-    # the user's stop, an upstream failure and a target never started apart.
-    cancel_reasons: dict[str, str] = {}
     # Every cancelled row's reason per node, counted: the pipeline status
-    # rule reads each row's reason, and a node's newest one need not stand
-    # for its older rows.
+    # rule reads each row's reason, and the one reason a node reports is
+    # picked from them by a fixed order, not by which row is newest.
     cancel_reason_counts: dict[str, dict[str, int]] = {}
+    # The newest row per node that records a start: the run whose output
+    # the Inspector shows for a node that reads cancelled. Rows arrive
+    # newest first, so the first started row seen is the newest.
+    newest_started: dict[str, str] = {}
+    # The nodes with a row that reused no run: something ran for them, so
+    # they carry no cache-hit mark.
+    ran: set[str] = set()
 
     for ro in outputs:
         bucket = push_counts.setdefault(
@@ -360,10 +416,17 @@ def tally_nodes(
         ids = run_ids.setdefault(key, [])
         if run.run_id is not None:  # a draft step has no run row
             ids.append(str(run.run_id))
+            # A row that reused another run records a start but ran
+            # nothing and has no log, so it is never the started run.
+            if (run.started and run.cache_source_run_id is None
+                    and key not in newest_started):
+                newest_started[key] = str(run.run_id)
         # Most-recent first: capture cache-hit info from the first
         # row we see for each node that carries ``cache_source_run_id``,
         # the audit-row signal that this run reused another run's outputs.
-        if key not in cache_hits and run.cache_source_run_id is not None:
+        if run.cache_source_run_id is None:
+            ran.add(key)
+        elif key not in cache_hits:
             cache_hits[key] = {
                 "original_run_id": str(run.cache_source_run_id),
                 "cache_key": run.cache_key or "",
@@ -377,9 +440,6 @@ def tally_nodes(
                 run_id=str(run.cancelled_due_to_run_id),
                 node_id=run.cause_node_id,
             )
-        if (key not in cancel_reasons and status == "cancelled"
-                and run.cancel_reason is not None):
-            cancel_reasons[key] = run.cancel_reason
         if status == "cancelled" and run.cancel_reason is not None:
             by_reason = cancel_reason_counts.setdefault(key, {})
             by_reason[run.cancel_reason] = by_reason.get(run.cancel_reason, 0) + 1
@@ -401,20 +461,25 @@ def tally_nodes(
         status={node: _aggregate_tally(t) for node, t in counts.items()},
         run_ids=run_ids,
         errors=errors,
-        cache_hits=cache_hits,
+        cache_hits={node: hit for node, hit in cache_hits.items() if node not in ran},
         push_counts=push_counts,
         cancel_causes=cancel_causes,
-        cancel_reasons=cancel_reasons,
+        # A node is in the counts only with at least one reason, so the pick
+        # names one; a node whose pick is None gets no entry.
+        cancel_reasons={node: reason for node, by_reason in cancel_reason_counts.items()
+                        if (reason := _reported_cancel_reason(by_reason)) is not None},
         cancel_reason_counts=cancel_reason_counts,
+        newest_started=newest_started,
     )
 
 
 @task(
     purpose="Project each canvas method node that has rows onto its state, "
-            "looked up by its own node id: status, tally and run ids; the "
+            "looked up by its own node id: status, tally, run ids and the "
+            "newest run that started; the "
             "newest error when failed or mixed; the failed run and its node "
             "behind a cancellation; the cancelled rows per reason; the cache "
-            "hit; the push state and counts",
+            "hit of a node that reads completed; the push state and counts",
     inputs="The step map (node id -> method name) and the node tallies",
     outputs="Node states for the method nodes that have rows, in step-map order",
 )
@@ -450,6 +515,10 @@ def project_node_states(
                 # run_ids newest-first so consumers can treat run_ids[0] as
                 # "most recent attempt".
                 "run_ids": list(tallies.run_ids.get(node_id, [])),
+                # The newest run that started, or None when none did: a
+                # node whose rows were all cancelled before they ran has no
+                # run with output to show.
+                "newest_started_run_id": tallies.newest_started.get(node_id),
             }
             # Per-node error surface.  Attached for
             # ``failed`` and ``mixed`` states so the Inspector can show the
@@ -479,14 +548,14 @@ def project_node_states(
             reason_counts = tallies.cancel_reason_counts.get(node_id)
             if reason_counts:
                 entry["cancel_reason_tally"] = dict(reason_counts)
-            # Cache-hit surface.  Attached from the node's newest Run row
-            # that carries ``cache_source_run_id``, regardless of the
-            # aggregated ``status`` above — typically ``completed`` for a
-            # clean cache hit.  Frontend reads these via
-            # ``runStatusToNodeState`` and emits CACHE_HIT into the
-            # per-node state machine.
+            # Cache-hit surface.  Attached only to a node every one of whose
+            # rows reused a run (nothing ran for it), from its newest such
+            # row, and only when it reads ``completed``: the frontend reads the mark before the
+            # status (``runStatusToNodeState`` emits CACHE_HIT into the
+            # per-node state machine), so a cancelled, failed, mixed or
+            # running node that carried it would read as a cache hit.
             ch = tallies.cache_hits.get(node_id)
-            if ch is not None:
+            if ch is not None and status == "completed":
                 entry["cache_hit"] = True
                 entry["original_run_id"] = ch["original_run_id"]
                 if ch.get("cache_key"):

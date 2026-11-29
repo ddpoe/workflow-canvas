@@ -41,6 +41,11 @@ import pytest
 from axiom_annotations import Step, workflow
 
 from tests.conftest import requires_docker
+from tests.integration.conftest import (
+    environ_with_home,
+    make_subprocess_home,
+    turn_update_check_off,
+)
 from tests.fixtures.conftest import (
     init_test_project,
     register_sample_row,
@@ -143,7 +148,10 @@ def _init(proj: Path) -> dict:
     _git(proj, "config", "core.fileMode", "false")
     (proj / ".gitattributes").write_text("* -text\n", encoding="utf-8")
     init_test_project(proj)
-    env = os.environ.copy()
+    # register-env and run-pipeline, run in subprocesses, would start wfc's
+    # update check: it is off in the project, and their home is beside it.
+    turn_update_check_off(proj)
+    env = environ_with_home(make_subprocess_home(proj.parent / "subprocess-home"))
     env.pop("PYTHONPATH", None)
     return env
 

@@ -35,6 +35,8 @@ from tests.fixtures.fakes import (
 from tests.fixtures.routes import init_test_project
 from wfc.environments import progress
 
+pytestmark = pytest.mark.usefixtures("quiet_update_check")
+
 ATTRIBUTES_LINE = ".wfc/captures/** -text"
 
 

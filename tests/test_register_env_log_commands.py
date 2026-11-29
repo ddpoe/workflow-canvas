@@ -2,8 +2,8 @@
 
 A conda env on a Windows host is registered through the production verb
 (``wfc.environments.verbs.register_env``) with a registry base set, so the
-registration runs the solve build, the copy-out, the explicit-list build, a
-push and the commit. Docker is faked at its subprocess edges
+registration runs the solve build (list-only), the image build, a push and
+the commit. Docker is faked at its subprocess edges
 (``subprocess.run`` for every docker call but the build, ``subprocess.Popen``
 for the build); git runs for real, its ``Popen`` spied, so each command the
 log should hold is the one handed to the process.
@@ -15,7 +15,7 @@ import json
 import shlex
 import subprocess
 import threading
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 from axiom_annotations import Step, workflow
 
@@ -41,19 +41,46 @@ LINUX_LIST = ("@EXPLICIT\n"
               "https://conda.anaconda.org/conda-forge/linux-64/"
               "python-3.11.0-h.conda#0a\n")
 FIXTURES = Path(__file__).parent / "fixtures" / "conda_solve"
+#: The file the solve recipe's explicit-list stage holds.
+LIST_NAME = "linux-64-explicit-list.txt"
+#: A build's output whose solve steps were all taken from the build cache
+#: (the shape Docker 29 prints; the base's FROM step reads DONE).
+SOLVE_REUSED = (
+    "#7 [solve 1/4] FROM docker.io/mambaorg/micromamba@sha256:fb18",
+    "#7 DONE 0.1s",
+    "#8 [solve 2/4] COPY solve-spec.yml /opt/",
+    "#8 CACHED",
+    "#9 [solve 3/4] RUN --mount=type=cache,target=/opt/conda/pkgs micromamba install",
+    "#9 CACHED",
+    "#10 [solve 4/4] RUN mkdir -p /opt/wfc && micromamba env export",
+    "#10 CACHED",
+    "#12 exporting to image",
+    "#12 DONE 3.2s",
+)
+
 
 class _Edges:
-    """The Docker daemon at its subprocess edges, and git's spawns, recorded."""
+    """The Docker daemon at its subprocess edges, and git's spawns, recorded.
 
-    def __init__(self, monkeypatch, conda_root: Path) -> None:
+    Every build streams *build_output*; a build asked for a local output
+    writes the solved list into its folder.
+    """
+
+    def __init__(self, monkeypatch, conda_root: Path, *,
+                 build_output: tuple[str, ...] = SOLVE_REUSED) -> None:
         self._runs: list[list[str]] = []
         self._conda_root = conda_root
         fake_subprocess_run(monkeypatch, self._run)
-        self._spawns = record_spawns(monkeypatch)
+        self._spawns = record_spawns(monkeypatch, build_output=build_output,
+                                     local_output={LIST_NAME: LINUX_LIST})
 
     @property
     def docker(self) -> list[list[str]]:
         return [*self._runs, *self._spawns.docker_builds]
+
+    @property
+    def build_envs(self) -> list[dict]:
+        return self._spawns.docker_build_envs
 
     @property
     def git(self) -> list[list[str]]:
@@ -80,12 +107,7 @@ class _Edges:
                     "Config": {"Env": ["PATH=/usr/bin"], "User": "",
                                "WorkingDir": "/", "Labels": {}}}))(argv)
             return canned_process(stdout="[]")(argv)
-        if argv[1] == "cp":
-            source = PurePosixPath(argv[2].split(":", 1)[1])
-            (Path(argv[3]) / source.name).write_text(LINUX_LIST, encoding="utf-8",
-                                                     newline="\n")
-            return ok(argv)
-        if argv[1] in ("create", "rm", "tag"):
+        if argv[1] == "tag":
             return ok(argv)
         if argv[1] == "push":
             return canned_process(
@@ -124,10 +146,10 @@ def _logged(argv: list[str]) -> str:
 
 
 @workflow(purpose="register-env's log holds every command wfc ran exactly as "
-                  "it was handed to the process: the solve build and the "
-                  "explicit-list build with --provenance=false, each image "
-                  "inspect with its --format, the copy-out's create, cp and "
-                  "rm, the push's tag and push, and the commit's git calls; "
+                  "it was handed to the process: the list-only solve build "
+                  "and the image build with --provenance=false, each image "
+                  "inspect with its --format, the push's tag and push, and "
+                  "the commit's git calls; "
                   "the build's environment is not logged and stderr names no "
                   "docker command")
 def test_the_log_holds_each_command_as_it_was_run(tmp_project, monkeypatch,
@@ -157,17 +179,20 @@ def test_the_log_holds_each_command_as_it_was_run(tmp_project, monkeypatch,
     assert rc == 0, captured.err
 
     口 = Step(step_num=3, name="Every Docker command is in the log as it ran",
-             purpose="Both builds, the inspects, the copy-out, the tag and the push")
+             purpose="Both builds, the inspects, the tag and the push")
     (log,) = sorted(layout.register_env_log_dir(tmp_project).glob(f"{ENV}-*.log"))
     text = log.read_text(encoding="utf-8")
     for argv in edges.docker:
         assert _logged(argv) in text, argv
     builds = [a for a in edges.docker if a[:2] == ["docker", "build"]]
-    assert builds and all("--provenance=false" in a for a in builds)
-    assert f"{SOURCE_LABEL}=https://github.com/lab/tools-project" in builds[0]
+    assert all("--provenance=false" in a for a in builds)
+    # The solve build, the image build, then the push's labelled copy.
+    list_build, image_build = builds[:2]
+    assert "--output" in list_build and "-t" not in list_build
+    assert f"{SOURCE_LABEL}=https://github.com/lab/tools-project" in image_build
     verbs_seen = [a[1] if a[1] not in ("image",) else
                   f"inspect {a[a.index('--format') + 1]}" for a in edges.docker]
-    for expected in ("create", "cp", "rm", "tag", "push", "inspect {{.Id}}",
+    for expected in ("tag", "push", "inspect {{.Id}}",
                      "inspect {{json .}}"):
         assert expected in verbs_seen, (expected, verbs_seen)
     assert "DOCKER_BUILDKIT" not in text

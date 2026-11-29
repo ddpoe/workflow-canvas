@@ -9,6 +9,7 @@ shapes, so a site's fake is a call with the handler it already wrote.
 
 from __future__ import annotations
 
+import functools
 import os
 import pathlib
 import shutil
@@ -423,9 +424,15 @@ def recording_file_copy():
 
 
 @fake(
-    boundary="pathlib.Path.home -- where init's default DVC archive lands",
-    preserves="everything that reads the home directory, redirected to a "
-              "temp directory",
+    boundary="pathlib.Path.home -- the user's home directory, where wfc "
+             "keeps its per-user state: init's default DVC archive, the "
+             "update check's answer and the update line's record, and where "
+             "the global git identity check runs git. Armed for every test "
+             "by tests/conftest.py with an empty directory of the test's own",
+    preserves="everything that reads the home directory through Path.home, "
+              "redirected to a temp directory; no environment variable is "
+              "set, so git, Docker, conda and every subprocess still read "
+              "the real home",
     not_proven="anything about the real home; the archive-leak invariant "
                "forbids writing there",
     backed_by="undrivable: no test can call Path.home unfaked; the suite's "
@@ -433,6 +440,9 @@ def recording_file_copy():
 )
 def redirect_home(monkeypatch, home: Path) -> Path:
     """Point ``Path.home()`` at a temp directory for the test's duration.
+
+    Armed for every test by ``tests/conftest.py``; a test that calls it
+    itself keeps its own directory (the later patch wins).
 
     Args:
         monkeypatch: An active ``pytest.MonkeyPatch``.
@@ -445,6 +455,71 @@ def redirect_home(monkeypatch, home: Path) -> Path:
     home.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr("pathlib.Path.home", lambda: home)
     return home
+
+
+@fake(
+    boundary="wfc's derivations of its per-user folder ~/.wfc/ under the "
+             "home -- wfc.layout.update_check_path and update_notice_path, "
+             "and the archive wfc.init._resolve_archive_url settles on -- "
+             "when handed the real home before a test's own home is set",
+    preserves="every derivation itself: each is called through and its "
+              "answer returned; one under any other home (every test's "
+              "redirected one) passes untouched. Only a derivation under "
+              "the real home is handed to *reached*, which fails the run",
+    not_proven="a read of the real home that does not go through these "
+               "(a subprocess, os.path.expanduser, git's or Docker's own "
+               "config): the session's archive-leak guard is the backstop",
+    backed_by="pm_mvp::tests.test_suite_invariants::"
+              "test_a_wider_fixture_that_reaches_the_update_check_or_the_real_home_fails",
+)
+def refuse_real_home_derivations(monkeypatch, real_home: Path, reached) -> None:
+    """Hand every derivation of the real home's ``~/.wfc/`` to *reached*.
+
+    Armed once per session by ``tests/conftest.py``, before any fixture
+    runs, with the home of that moment. During a test ``Path.home()`` is
+    redirected (``redirect_home``), so production's derivations go through.
+
+    The archive is checked at what init resolved, not at
+    ``layout.default_archive_url``: init works out the default on every
+    run, an explicit archive or not, and only uses it when none is named.
+
+    Args:
+        monkeypatch: A ``pytest.MonkeyPatch`` that lives as long as the guard.
+        real_home: The developer's home.
+        reached: Called with ``the real home's ~/.wfc/ (<path>)``; expected
+            to raise.
+    """
+    from wfc import init, layout
+
+    def _key(path) -> str:
+        return os.path.normcase(os.path.abspath(str(path)))
+
+    real = _key(real_home)
+    real_wfc = _key(Path(real_home) / ".wfc")
+
+    def _guard(original):
+        @functools.wraps(original)
+        def guarded(home, *args, **kwargs):
+            answer = original(home, *args, **kwargs)
+            if _key(home) == real:
+                reached(f"the real home's ~/.wfc/ ({answer})")
+            return answer
+        return guarded
+
+    for name in ("update_check_path", "update_notice_path"):
+        monkeypatch.setattr(layout, name, _guard(getattr(layout, name)))
+
+    resolve = init._resolve_archive_url
+
+    @functools.wraps(resolve)
+    def resolve_guarded(*args, **kwargs):
+        url = resolve(*args, **kwargs)
+        key = _key(url)
+        if key == real_wfc or key.startswith(real_wfc + os.sep):
+            reached(f"the real home's ~/.wfc/ ({url})")
+        return url
+
+    monkeypatch.setattr(init, "_resolve_archive_url", resolve_guarded)
 
 
 @fake(
@@ -475,7 +550,9 @@ def stub_interactive_prompt(monkeypatch, answer: str = "", *,
 
 
 @fake(
-    boundary="wfc.confirm.stdin_is_interactive -- whether stdin is a "
+    boundary="wfc.confirm.stderr_is_terminal -- whether stderr is a "
+             "terminal (the CLI's update line), when asked for; and "
+             "wfc.confirm.stdin_is_interactive -- whether stdin is a "
              "terminal (the CLI's shared confirm-or-refuse: init's "
              "existing-project confirmation and archive prompt, "
              "register-method's, export-run's, cancel's and push-env's "
@@ -485,8 +562,13 @@ def stub_interactive_prompt(monkeypatch, answer: str = "", *,
     not_proven="that a real terminal is detected as one",
     backed_by="undrivable: no terminal in the suite",
 )
-def stub_terminal(monkeypatch, interactive: bool) -> None:
+def stub_terminal(monkeypatch, interactive: bool, *,
+                  stderr: bool | None = None) -> None:
     """Make the CLI's confirm see stdin as a terminal, or as not one.
+
+    With *stderr* given, ``wfc.confirm.stderr_is_terminal`` answers it too:
+    the CLI prints its update line only when stderr is a terminal. Left
+    out, stderr is what pytest made it, which is not a terminal.
 
     Used by six tests. Five present a terminal and are signed by the user:
     the test that ``init`` in an existing project, with a terminal present,
@@ -505,8 +587,11 @@ def stub_terminal(monkeypatch, interactive: bool) -> None:
     Args:
         monkeypatch: An active ``pytest.MonkeyPatch``.
         interactive: What ``stdin_is_interactive`` answers.
+        stderr: What ``stderr_is_terminal`` answers; None leaves it alone.
     """
     monkeypatch.setattr("wfc.confirm.stdin_is_interactive", lambda: interactive)
+    if stderr is not None:
+        monkeypatch.setattr("wfc.confirm.stderr_is_terminal", lambda: stderr)
 
 
 @fake(

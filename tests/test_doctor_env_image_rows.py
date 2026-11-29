@@ -34,6 +34,8 @@ from tests.fixtures.fakes import (
 from tests.harness import Scenario, build_project, node, selector, wire
 from wfc.environments.docker import ImageNotFoundError
 
+pytestmark = pytest.mark.usefixtures("quiet_update_check")  # doctor runs the update check
+
 ENV = "image-io"
 BASE = "ghcr.io/lab/tools-project"
 HELD = "sha256:" + "c" * 64

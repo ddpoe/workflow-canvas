@@ -143,6 +143,20 @@ def test_a_link_to_an_undeclared_slot_is_refused_naming_node_and_slot():
     assert not [e for e in result["errors"] if "does not declare" in e]
     assert not isinstance(loaded, ValueError)
 
+    # A slotless link into the draft, which declares `table` and no `data`,
+    # feeds `table`: accepted at both moments, and wired under that name.
+    slotless_draft = _document(
+        [_selector(), _method("prep_1", "prep", "draft"), _method("plot_1", "plot")],
+        [_link("sel", "prep_1", None, None),
+         _link("prep_1", "plot_1", "cleaned", None)],
+    )
+    result, loaded = _both_moments(slotless_draft)
+    assert result["valid"] is True, result["errors"]
+    assert not isinstance(loaded, ValueError)
+    by_id = {step.node_id: step for step in loaded.steps}
+    assert by_id["prep_1"].selector_slot == "table"
+    assert by_id["plot_1"].inputs == {"data": ["prep_1"]}
+
 
 @pytest.mark.parametrize("param_sets", [["prep_1"], "fast", 3])
 @workflow(purpose="A top-level param_sets that is not a mapping is refused by "

@@ -30,7 +30,8 @@
   "links": [
     {
       "source": "preprocess",
-      "target": "label"
+      "target": "label",
+      "target_slot": "data"
     }
   ],
   "samples": [

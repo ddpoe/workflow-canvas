@@ -45,6 +45,21 @@ def stdin_is_interactive() -> bool:
         return False
 
 
+def stderr_is_terminal() -> bool:
+    """Return True if stderr is a terminal someone is reading.
+
+    A pipe, a file and the null device are not, by the same rule as
+    :func:`stdin_is_interactive`: on Windows stderr must also be a console,
+    since ``2> NUL`` reports itself a terminal.
+    """
+    try:
+        if sys.stderr is None or not sys.stderr.isatty():
+            return False
+        return _is_console(sys.stderr.fileno())
+    except (ValueError, AttributeError, OSError):
+        return False
+
+
 def _is_console(fd: int) -> bool:
     """Return True if *fd* is a console; any terminal counts off Windows."""
     if sys.platform != "win32":

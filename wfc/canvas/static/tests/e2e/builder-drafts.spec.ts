@@ -29,8 +29,8 @@ const PIPELINE = {
     { id: 'node_3', type: 'method', method: 'plot', module: 'demo', params: {}, position: { x: 560, y: 220 } },
   ],
   links: [
-    { source: 'node_1', target: 'node_2', sourceHandle: 'output', targetHandle: 'data' },
-    { source: 'node_2', target: 'node_3', sourceHandle: 'out', targetHandle: 'data' },
+    { source: 'node_1', target: 'node_2', source_slot: 'output', target_slot: 'data' },
+    { source: 'node_2', target: 'node_3', source_slot: 'out', target_slot: 'data' },
   ],
   samples: SAMPLES,
 };

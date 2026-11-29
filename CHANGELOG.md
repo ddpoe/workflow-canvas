@@ -4,8 +4,48 @@ Notable changes to Workflow Canvas. The format follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
+## [0.8.1] — 2026-11-29
+
+### Upgrading
+- An existing demo keeps its old scripts: run `wfc demo --force` to get the new ones.
+- A pipeline file with a link that names no input (no `target_slot`) into a method with several inputs is now refused at check, with a message that lists the method's inputs; before, it ran with the link feeding an input named `data`. Set `target_slot` on the link, or connect it to an input in the canvas.
+
+### Added
+- `wfc doctor` shows the installed version and whether a newer one is out. Other commands print one line on stderr, at most once a day for each new version, when one is out; scripts, `--json` output and CI never see it. `run-pipeline`, `register-env` and `try` refresh the check in the background once a day. `[updates] check = false` turns it all off.
+
 ### Changed
 - The guide's [Install Workflow Canvas](https://workflow-canvas.readthedocs.io/en/stable/install.html) page ends by creating a project and running `wfc doctor` in it, so the install is checked with Docker and git before the first tutorial.
+- The pipeline summary line starts `Total:` where it said `Total runs:`, and counts steps that ran as drafts: `Total: 6 (2 draft steps) | Passed: ...`.
+- `wfc run-pipeline` refuses a project with uncommitted changes to tracked files before it starts, in the words the canvas and `wfc doctor` use, and writes nothing. Commit or stash first.
+
+### Fixed
+Fixes from converting an analysis into a pipeline:
+- **What wfc prints is true.** `wfc show-run` prints only paths that exist, and for a run that was a cache hit it prints `no logs: cache hit of run N`. The step handoff line reads `resolve_input: RUN-FOLDER (run N)`, not `ARCHIVE`. `wfc run-pipeline` and `wfc check-pipeline` print a line for each node that runs a draft, as a warning when the method has a registered version.
+- **The terminal behaves as the canvas does.** `wfc check-pipeline` and `wfc run-pipeline` give one verdict for a link whichever key names its slot.
+- **Drafts.** A draft node's `folder` can be written relative to the project root. A draft whose `helpers:` lists a file outside its method folder is refused before it runs, naming the file and the fix. A dead `wfc try` no longer blocks the next one; after the next try nothing of the killed try is left.
+- **Registering a conda env from Windows or macOS.** An env made with `conda create --clone` is refused before any build, naming the env it was cloned from. A channel written with a platform suffix (`conda-forge/win-64`) is solved from the channel itself. `--dry-run` with an installed env is still refused, with advice that works on your host. Registration no longer creates a container to read the solved package list; two timed registrations of one env on Windows took 3 min 49 s and 3 min 53 s, against 5 min 09 s before.
+- **The demo.** The demo's steps print what they read, drop and write, so the Inspector's Output tab shows a log on a demo run. The demo's `plot` draws its threshold line only for `intensity`, the column `label` splits on.
+
+Fixes on the canvas and in stopping a run:
+- **Every node shows its own status.** A node the pipeline never reached, or that was interrupted, says why it did not run (not run, interrupted, engine failed, stopped by you, an upstream step failed), in History's words. A node with some samples cancelled reads cancelled, with the reason; a step with some samples reused and some run shows as succeeded. History gives each cancelled run in the Descendants view its own reason.
+- **A connection drawn on the canvas is the one that runs.** A link the canvas draws into an input is not refused by the engine with a misleading message. Links name their ends with `source_slot` and `target_slot`; files with `sourceHandle` and `targetHandle` still load.
+- **Stopping a run.** On Linux, cancelling a running pipeline no longer records its steps as failed. After a stop or a killed server, the next run in the project starts: wfc removes the engine's lock once the engine that held it is gone. `wfc run-pipeline`'s summary after a stop reads the pipeline's final status.
+- **Also fixed.** History lists a pipeline none of whose steps started at the right time. A failed run's error banner no longer covers the canvas. The canvas zooms out to 25%, so a pipeline opened from History fits in view.
+
+### Known issues
+Each is on the guide's Known Issues page with its way around it.
+- `wfc register-env <name> conda:<env> --dry-run` is refused on Windows and macOS (`--dry-run cannot show an installed conda env's recipe on this host …`): register it without `--dry-run` and follow the phases; the log keeps every step. No release is planned for the fix yet.
+- Registering a conda env from Windows or macOS takes about four minutes for an env of about 130 packages, longer for a large one: most of it is the Linux solve and Docker writing the image. Start it in the background; for a new env, a pixi env whose `pixi.lock` includes `linux-64` skips the solve. No release is planned for the fix yet.
+- A step that reads several runs through references, made for different samples, runs once per sample, each time over all the referenced runs; on a first run each of those runs computes (0.8.0's notes called them cache hits). Ignore the extra runs. Planned for 0.9.0.
+- A step can't combine the outputs of a step that runs once per sample (`… is sample-collapsed … a collapsed step cannot consume per-sample outputs of an upstream method step.`): run the per-sample steps as one pipeline, then combine their runs in a second pipeline with a run-reference node for each run. Planned for 0.9.0.
+- Two projects on one computer that register an environment under the same name lose each other's image (`… is not on this machine and was never pushed to a registry, so it cannot be pulled`): name each project's environments `<project>-<env>`. No release is planned for the fix yet.
+- A run fails with `Snakemake could not lock the project directory.` after a lock left from before 0.8.1, by a Snakemake wfc did not start, or by a run inside WSL or a container that restarted mid-run: when nothing is running in the project, delete the folder `.snakemake/locks` once, as the message says. No release is planned for the fix.
+- Two machines cloned from one image that keep the same machine id and name, running pipelines in one shared project folder, can remove each other's lock: don't run one project from two such machines at the same time. No release is planned for the fix.
+- A pipeline that shares a sample with a pipeline already running in the project fails before any step starts (`Snakemake could not lock the project directory. wfc left its lock in place because pipeline <id> may still be running here.`): wait for the first to end, or stop it, then run again; don't delete `.snakemake/locks` while it runs. Planned for 0.9.0.
+- On the canvas page that watched a run, a step with several samples can show as finished after its first sample ends, and its later results don't reach that page: reload the page, or look at the pipeline's runs in History. No release is planned for the fix yet.
+- After Stop, the canvas page that watched the run stops updating: a step that showed as cached, and whose other samples the stop cancelled, still shows as cached there. Reload the page, or look at the pipeline's runs in History. No release is planned for the fix yet.
+- An ended pipeline opened in the canvas from History shows no run statuses: read each step's outcome in History. Planned for 0.9.0.
+- A canvas page whose server stopped stays on queued or running and says nothing: start `wfc canvas` again and read the pipeline's outcome in History. No release is planned for the fix yet.
 
 ## [0.8.0.post1] — 2026-11-10
 

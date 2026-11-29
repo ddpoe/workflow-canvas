@@ -135,6 +135,20 @@ describe('Watch in canvas while another pipeline is watched', () => {
     expect(snap.context.jobId).toBe('pipe-A');
   });
 
+  it('leaves the load\'s notice up when the document has a link the load left out', async () => {
+    fetchPipelineDocument.mockResolvedValueOnce({
+      ...DOC_B,
+      nodes: [...DOC_B.nodes, { id: 'y', type: 'method', method: 'plot', module: 'mod', params: {} }],
+      links: [{ source: 'x', target: 'y', target_slot: 'data', targetHandle: 'other' }],
+    });
+
+    expect(await watchPipelineInCanvas('pipe-B', 'B')).toBe(true);
+
+    expect(pipelineRunActor.getSnapshot().context.jobId).toBe('pipe-B');
+    expect(get(flashToast)).toMatchObject({ kind: 'error' });
+    expect(get(flashToast)?.message).toMatch(/^Left out 1 link that names its input twice/);
+  });
+
   it('is refused with a flash while the canvas is starting its own run', async () => {
     dispatchRun({ nodes: [{ id: 'own' }] });
     await vi.waitFor(() => {

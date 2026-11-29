@@ -14,7 +14,7 @@
     canvasPipelineId,
   } from '../builder/pipeline.js';
   import { showFlash, nodes } from '../builder/stores.js';
-  import { graftToastState, centerOnNodeRequest } from '../shared/uiState.js';
+  import { graftToastState, centerOnNodeRequest, fitPipelineRequest } from '../shared/uiState.js';
   import { get } from 'svelte/store';
 
   interface Props {
@@ -40,12 +40,17 @@
     if (!(await confirmReplaceIfDirty(`lineage of run #${run.id}`))) return;
     try {
       const json = await fetchLineagePipeline(run.id);
-      loadPipeline(json);
+      const loading = loadPipeline(json);
       // Action 2: synthesized lineage is NOT a submitted pipeline, so
       // clear the canvas pipelineId.  Subsequent gates correctly treat
       // the canvas as having no in-flight identity.
       canvasPipelineId.set(null);
-      showFlash(`Loaded lineage for run ${run.id} into canvas`, 'success');
+      // The load's own notice about links it left out stays up in place of this one.
+      const loaded = await loading;
+      // The lineage is on the canvas: bring all of it into view. A load
+      // that failed asks for no fit.
+      fitPipelineRequest.set(true);
+      if (loaded.leftOut.length === 0) showFlash(`Loaded lineage for run ${run.id} into canvas`, 'success');
     } catch (err) {
       // A server refusal (422) shows the server's own words.
       showFlash(lineageFailureMessage(err), 'error');

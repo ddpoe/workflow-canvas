@@ -3,3 +3,9 @@ dist/
 test-results/
 playwright-report/
 playwright/.cache/
+# Review pictures a gallery run writes; the committed galleries are the
+# other folders of tests/e2e/gallery/.
+tests/e2e/gallery/cancel-states/
+tests/e2e/gallery/history-load/
+tests/e2e/gallery/nameless-link/
+tests/e2e/gallery/pipeline-error-banner/

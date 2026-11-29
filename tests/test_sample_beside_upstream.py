@@ -476,6 +476,7 @@ def test_a_lineage_of_a_run_that_never_ran_is_refused_saying_so(git_project,
     assert "no version list records" not in detail
 
 
+@pytest.mark.usefixtures("quiet_update_check")
 @workflow(purpose="wfc run-pipeline over a pipeline the engine reports as "
                   "failed prints one ERROR line on stderr and returns 1, "
                   "with the summary printed and no traceback")

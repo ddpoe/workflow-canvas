@@ -5,7 +5,7 @@ of ``docs/system/layout.json``. The remote and archive derivations take the
 config value and the user's home as values — reading the config and
 ``Path.home()`` stay with the callers. The update check's answer sits beside
 the default archives in the same per-user ``~/.wfc/``, derived the same way
-from a home handed in.
+from a home handed in; so does the record of the last update line printed.
 """
 from __future__ import annotations
 
@@ -19,6 +19,8 @@ DVC_DIR_NAME = ".dvc"
 ARCHIVES_DIR_NAME = "archives"
 #: The file in the user's ``~/.wfc/`` holding the update check's last answer.
 UPDATE_CHECK_FILENAME = "update-check.json"
+#: The file in the user's ``~/.wfc/`` holding the last update line the CLI printed.
+UPDATE_NOTICE_FILENAME = "update-notice.json"
 
 
 def dvc_dir(root: Path) -> Path:
@@ -113,3 +115,19 @@ def update_check_path(home: Path) -> Path:
         The file's path; nothing is created.
     """
     return Path(home) / STATE_DIR_NAME / UPDATE_CHECK_FILENAME
+
+
+def update_notice_path(home: Path) -> Path:
+    """Return the file holding the last update line printed: ``<home>/.wfc/update-notice.json``.
+
+    Per user, beside the update check's answer and separate from it: the
+    check replaces its own file whole, and the day and version of the last
+    line printed in a terminal outlive that.
+
+    Args:
+        home: The user's home directory, handed in as a value.
+
+    Returns:
+        The file's path; nothing is created.
+    """
+    return Path(home) / STATE_DIR_NAME / UPDATE_NOTICE_FILENAME

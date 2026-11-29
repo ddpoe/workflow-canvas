@@ -31,6 +31,8 @@ from tests.fixtures.fakes import (
 )
 from wfc.environments.packages import PIP_FREEZE_DELIMITER
 
+pytestmark = pytest.mark.usefixtures("quiet_update_check")
+
 CONDA_LIST = ("@EXPLICIT\n"
               "https://conda.anaconda.org/conda-forge/linux-64/"
               "python-3.11.0-h.conda#0a\n")

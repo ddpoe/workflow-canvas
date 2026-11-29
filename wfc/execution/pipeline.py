@@ -1,6 +1,9 @@
 """``run_pipeline``: the one entry point that runs a pipeline document.
 
 Substitute the document's variables and load it through the composer; refuse
+the launch, in the git readiness check's own words, when the project's git
+tree cannot be run from (uncommitted changes to tracked files among the
+reasons); refuse
 the whole pipeline, in one message and before any run row, if a named
 sample's content is in neither the local cache nor the archive; make every
 image the nodes run runnable (an image the Docker daemon lacks is pulled
@@ -67,6 +70,8 @@ from .prepare import (
     read_pipeline_document,
     unpinned_resolutions,
 )
+from .recovery import close_out_lock, engine_start, release_idle_engine_lock
+from .validation import draft_node_notices
 
 #: The longest a value is shown in the declared-defaults line before it is cut.
 _DEFAULT_VALUE_WIDTH = 60
@@ -78,6 +83,41 @@ class BindsNotVisibleError(RuntimeError):
     The message names the bind that came up empty, its host path, and
     points to ``wfc doctor``.
     """
+
+
+class GitNotReadyError(RuntimeError):
+    """The project's git tree cannot be run from; nothing was launched or recorded.
+
+    The message is the git readiness check's own message and fix hint.
+    """
+
+
+@task(purpose="The launch's git check: ask the git readiness check once and "
+              "refuse the launch on any fail of it (no git, no repository, no "
+              "commit, uncommitted changes to tracked files, or a git status "
+              "that failed), in the check's own message and fix hint",
+      inputs="project root",
+      outputs="nothing, or GitNotReadyError carrying the check's message and "
+              "fix hint",
+      critical="runs before anything is recorded or pulled; untracked files "
+               "do not block; the claim's own check stays as the backstop")
+def refuse_unready_git(root: Path | str) -> None:
+    """Refuse a launch from a tree the git readiness check fails.
+
+    Args:
+        root: The project root.
+
+    Raises:
+        GitNotReadyError: The check's status is ``fail``, for any of its
+            five reasons (the fifth: ``git status`` itself failed).
+    """
+    # Through the module, so the one rule is the one doctor and the canvas ask.
+    from . import readiness
+
+    check = readiness.check_git(root)
+    if check.status == "fail":
+        raise GitNotReadyError(" ".join(
+            part for part in (check.message, check.fix_hint) if part))
 
 
 def launch_image(refs: dict[tuple[str, str], str], document: dict,
@@ -182,11 +222,13 @@ def _defaults_line(entry: FilledDefaults) -> str:
 
 @workflow(
     purpose="Run a pipeline document end to end: substitute and load, refuse "
+            "a git tree that cannot be run from, refuse "
             "samples whose content is unreachable, make every env runnable, "
             "check the binds a step's container sees, prepare the launch, "
-            "start the push worker, hand the pipeline to the engine, and "
-            "close the run; on an interrupt, stop the pipeline's containers "
-            "instead of closing it",
+            "start the push worker, hand the pipeline to the engine (first "
+            "releasing an engine lock nothing holds), close the run, and "
+            "release the lock the engine left; on an interrupt, stop the "
+            "pipeline's containers instead of closing it",
     inputs="Pipeline JSON path, project root, cores, the launch switches, the "
            "canvas's callbacks",
     outputs="Completed pipeline; all run rows written to DB. Raises on failure",
@@ -265,7 +307,22 @@ def run_pipeline(
     answering True does. The record is removed on every ending except an
     interrupt (``KeyboardInterrupt``, ``SystemExit``): that leaves it in
     place, so once this process is gone the recovery judges the pipeline
-    dead and its close-out writes the rows the end steps did not.
+    dead and its close-out writes the rows the end steps did not. The
+    removal takes the close-out lock, which a cancel holds from before it
+    kills the engine until it has cancelled the running rows: while a
+    cancel is under way the removal waits for it, so the record and its
+    cancel request are there for as long as a row of the pipeline is still
+    running. When a cancel was requested, the pipeline summary is printed
+    under the same lock, so it counts the rows as the cancel left them.
+
+    The engine keeps a lock in the project while it works, and an engine
+    that is stopped may leave it behind. Before the engine is started, a
+    lock found in the project is released when no engine is running there;
+    one that may still be in use is left alone, one line says who is
+    running, and the engine is started all the same. After the record is
+    removed, still under the close-out lock, a lock this pipeline's engine
+    left is released in the same way. An interrupt skips that: the
+    recovery's close-out releases it.
 
     An interrupt also asks Environments to stop every container carrying
     this project's label and the pipeline's label: Docker does not stop a
@@ -303,6 +360,15 @@ def run_pipeline(
             names the node and the field where it has one. Raised before
             ``prepare_launch``, so no run row was written.  (A
             ``ValueError``.)
+        GitNotReadyError: The git readiness check fails for the project:
+            git is not installed, the project is not a repository, it has
+            no commit, tracked files have uncommitted changes (untracked
+            files do not block), or ``git status`` itself failed. Raised
+            once the document is loaded and
+            before the sample, env and draft preflights, so no run row,
+            pipeline entry or frozen document was written and no image was
+            pulled; the message is the check's own message and fix hint.
+            (A ``RuntimeError``.)
         UnreachableSampleError: One or more of the pipeline's samples name
             content that is in neither the local cache nor the archive.
             Raised before ``prepare_launch``, so no run row was written;
@@ -339,7 +405,10 @@ def run_pipeline(
                      "method node to the version it runs, filling every "
                      "declared default it leaves out -- and print one line "
                      "per node the document left unpinned, naming the version "
-                     "it resolved, and one per node or param_sets variant that "
+                     "it resolved, one per node that runs its method's draft, "
+                     "naming the draft's folder (a WARNING naming the newest "
+                     "registered version when there is one), and one per node "
+                     "or param_sets variant that "
                      "runs declared defaults, naming each and its value; first "
                      "(substitution is the caller's obligation, not a load "
                      "step: an unknown name fails here, before anything is "
@@ -355,13 +424,21 @@ def run_pipeline(
         print(f"[run_pipeline] node '{_resolved.node_id}' "
               f"({_resolved.module}/{_resolved.method}) is not pinned: "
               f"runs v{_resolved.label}, the newest version")
+    # Each node that runs a draft; a draft that cannot be read prints none
+    # (the draft preflight refuses it).
+    for _notice in draft_node_notices(_substituted, _bound_root):
+        print(f"[run_pipeline] {'WARNING: ' if _notice.is_warning else ''}"
+              f"{_notice.text}")
     # The declared defaults preparation filled, where they run; an already
     # filled document (the canvas's frozen copy) prints none.
     for _filled in filled_defaults(_document, _substituted):
         print(_defaults_line(_filled))
     loaded = load_pipeline_from_document(_substituted)
 
-    口 = Step(step_num=2, name="Refuse samples whose content is unreachable",
+    口 = AutoStep(step_num=2, name="Refuse a git tree that cannot be run from")
+    refuse_unready_git(_project_root)
+
+    口 = Step(step_num=3, name="Refuse samples whose content is unreachable",
              purpose="Place every named sample in the local-cache x "
                      "push_status table (no network I/O) and refuse the whole "
                      "pipeline in one message, naming every offender and its "
@@ -378,7 +455,7 @@ def run_pipeline(
             loaded.pipeline.samples, _preflight_session, _project_root,
         )
 
-    口 = Step(step_num=3, name="Make every env runnable",
+    口 = Step(step_num=4, name="Make every env runnable",
              purpose="Ask Environments' run-time rule once per distinct "
                      "image the pipeline's nodes run (each node's method "
                      "version's recorded image): present, else pulled once "
@@ -411,15 +488,15 @@ def run_pipeline(
     # The image of the first step the launch dispatches: the first ref the
     # env preflight resolved, or an all-draft pipeline's draft image.
     _first_image = launch_image(_refs, _substituted, Path(_project_root))
-    口 = AutoStep(step_num=4, name="Check the binds a step's container sees")
+    口 = AutoStep(step_num=5, name="Check the binds a step's container sees")
     refuse_unseen_binds(_project_root, _first_image)
 
-    口 = AutoStep(step_num=5, name="Prepare the launch")
+    口 = AutoStep(step_num=6, name="Prepare the launch")
     _launch = prepare_launch(
         Path(_project_root), Path(pipeline_path), _document, _substituted, pipeline_id,
     )
 
-    口 = Step(step_num=6, name="Record the pipeline",
+    口 = Step(step_num=7, name="Record the pipeline",
              purpose="Write the pipeline record into the pipeline run dir: the "
                      "pipeline id, the entry point, this process as the owner "
                      "(pid and creation time), no engine yet, no cancel. When "
@@ -427,9 +504,10 @@ def run_pipeline(
                      "into the record before the caller's registry gets it; "
                      "the endings read a cancel from the caller's probe or the "
                      "record's flag; the record is removed after the end "
-                     "steps, on every ending but an interrupt (Ctrl-C, "
-                     "SystemExit), which leaves it for the recovery to close "
-                     "the pipeline out",
+                     "steps, under the close-out lock (so after a cancel "
+                     "under way has cancelled the running rows), on every "
+                     "ending but an interrupt (Ctrl-C, SystemExit), which "
+                     "leaves it for the recovery to close the pipeline out",
              outputs="The record, or PipelineRecordError",
              critical="A record that cannot be written refuses the pipeline "
                       "here, before the push worker and the engine start and "
@@ -463,19 +541,26 @@ def run_pipeline(
     _interrupted = False
     _push: PushWorker | None = None
     try:
-        口 = AutoStep(step_num=7, name="Start the push worker")
+        口 = AutoStep(step_num=8, name="Start the push worker")
         _push = start_push_worker(Path(_project_root))
 
-        口 = AutoStep(step_num=8, name="Hand the pipeline to the engine")
+        def _engine_start(_engine_file: Path):
+            # The engine starts under the project-wide engine-start lock,
+            # after a lock a dead engine left in the project is released;
+            # a lock something may still hold is left to the engine.
+            return engine_start(_project_root, _launch.pipeline_id)
+
+        口 = AutoStep(step_num=9, name="Hand the pipeline to the engine")
         outcome = invoke_engine(
             loaded.pipeline, _project_root,
             pipeline_id=_launch.pipeline_id, log_dir=_launch.log_dir,
             frozen_doc=_launch.frozen_doc, sample_hashes=loaded.sample_hashes,
             cores=cores, snakefile_path=snakefile_path, capture_output=capture_output,
             keep_going=keep_going, process_registry=_on_engine_started,
+            start_guard=_engine_start,
         )
 
-        口 = Step(step_num=9, name="Close the run",
+        口 = Step(step_num=10, name="Close the run",
                  purpose="On a non-zero exit the failure sequence raises the "
                          "engine's message (once, with the outcome); otherwise the "
                          "success sequence writes the cancelled rows (both stamp "
@@ -498,15 +583,22 @@ def run_pipeline(
                 pipeline_doc_hash=_launch.pipeline_doc_hash,
             )
         finally:
-            口 = Step(step_num=10, name="Print the pipeline summary",
+            口 = Step(step_num=11, name="Print the pipeline summary",
                      purpose="Count the pipeline's run rows and print the summary, "
                              "on both paths, after the pipeline-end walk has "
                              "written its failed and cancelled rows -- the same "
-                             "rows the canvas status route reads",
+                             "rows the canvas status route reads. When a cancel "
+                             "was requested, take the close-out lock first: the "
+                             "cancel holds it until it has cancelled the running "
+                             "rows, so the summary counts the settled rows",
                      critical="Best-effort: a summary that cannot be read never "
                               "replaces the pipeline's own failure")
             try:
-                pipeline_summary(_launch.pipeline_id)
+                if _cancelled():
+                    with close_out_lock(_project_root, _launch.pipeline_id):
+                        pipeline_summary(_launch.pipeline_id)
+                else:
+                    pipeline_summary(_launch.pipeline_id)
             except Exception as _summary_exc:
                 print(f"[run_pipeline] pipeline summary failed: {_summary_exc}")
     except BaseException as _ending:
@@ -520,7 +612,7 @@ def run_pipeline(
             # project's and this pipeline's labels, then let the interrupt
             # through as it was.
             _labels = container_labels(_project_root, pipeline_id=_launch.pipeline_id)
-            口 = AutoStep(step_num=14, name="Stop the pipeline's containers")
+            口 = AutoStep(step_num=12, name="Stop the pipeline's containers")
             _stopped = stop_containers(_labels)
             if _stopped.error is not None:
                 print(f"[run_pipeline] pipeline {_launch.pipeline_id}'s containers "
@@ -528,23 +620,36 @@ def run_pipeline(
         raise
     finally:
         if not _interrupted:
+            # Under the close-out lock, which a cancel holds from before it
+            # kills the engine until it has cancelled the running rows: the
+            # record, and the cancel request on it, stays until then, so the
+            # engine's failure handler never finds a cancelled pipeline with
+            # a running row and no record.
             try:
-                口 = AutoStep(step_num=11, name="Remove the pipeline record, "
-                                               "unless an interrupt cut the end "
-                                               "steps short")
-                remove_pipeline_record(_project_root, _launch.pipeline_id)
+                with close_out_lock(_project_root, _launch.pipeline_id):
+                    口 = AutoStep(step_num=13, name="Remove the pipeline record, "
+                                                   "unless an interrupt cut the "
+                                                   "end steps short, once no "
+                                                   "cancel is under way")
+                    remove_pipeline_record(_project_root, _launch.pipeline_id)
+                    # A killed engine (a cancel) leaves its lock in the
+                    # project. Best-effort: a failure is printed inside.
+                    口 = AutoStep(step_num=14, name="Remove the lock files "
+                                                   "that name only pipelines "
+                                                   "on record here as gone")
+                    release_idle_engine_lock(_project_root)
             except Exception as _remove_exc:
                 print(f"[run_pipeline] could not remove the pipeline record: "
                       f"{_remove_exc}", file=sys.stderr)
             try:
-                口 = AutoStep(step_num=12, name="Store the pipeline's status and "
+                口 = AutoStep(step_num=15, name="Store the pipeline's status and "
                                                "end once the record is gone")
                 store_pipeline_outcome(_project_root, _launch.pipeline_id)
             except Exception as _store_exc:
                 print(f"[run_pipeline] could not store the pipeline's status: "
                       f"{_store_exc}", file=sys.stderr)
         if _push is not None:
-            口 = Step(step_num=13, name="Stop the push worker the endings did not",
+            口 = Step(step_num=16, name="Stop the push worker the endings did not",
                      purpose="On every ending, stop a push worker still "
                              "running: an engine or an archive pass that "
                              "raised reached no drain, so drain it here (not "

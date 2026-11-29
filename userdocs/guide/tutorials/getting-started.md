@@ -1,4 +1,4 @@
-<!-- generated from pm_mvp::docs/consumer/tutorials/getting-started @ eb709d09a19e; do not edit -->
+<!-- generated from pm_mvp::docs/consumer/tutorials/getting-started @ 2ec547ca2e7c; do not edit -->
 
 # Your First Pipeline
 
@@ -260,7 +260,7 @@ wfc checks the pipeline, runs the step in the `first-pipeline` environment's con
 
 ```text
 Status: succeeded
-Total runs: 1  |  Passed: 1  |  Failed: 0  |  Cached: 0  |  Cancelled: 0
+Total: 1 | Passed: 1 | Failed: 0 | Cached: 0 | Cancelled: 0
 ```
 
 Run the same command again. Nothing has changed, so wfc reuses the earlier result instead of running the step, and the summary shows `Cached: 1`. Change `min_quality` in `pipeline.json` and the step runs again.

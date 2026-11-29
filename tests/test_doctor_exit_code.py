@@ -17,6 +17,7 @@ import wfc.execution.readiness as readiness
 
 from tests.conftest import stub_readiness_probes
 
+pytestmark = pytest.mark.usefixtures("quiet_update_check")  # doctor runs the update check
 
 @workflow(purpose="wfc doctor exits 0 when all checks pass")
 def test_doctor_exit_zero_healthy(monkeypatch, capsys):

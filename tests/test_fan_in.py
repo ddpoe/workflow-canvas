@@ -126,8 +126,8 @@ def _two_upstream_document(second_link: dict) -> dict:
             {"id": "c", "method": "c", **method},
         ],
         "links": [
-            {"source": "sel", "target": "a"},
-            {"source": "sel", "target": "b"},
+            {"source": "sel", "target": "a", "target_slot": "data"},
+            {"source": "sel", "target": "b", "target_slot": "data"},
             {"source": "a", "target": "c", "source_slot": "out",
              "target_slot": "merged"},
             second_link,
@@ -150,13 +150,18 @@ def test_mixed_fan_in_records_source_slots_in_link_order():
     assert consumer.input_source_slots == {"merged": ["out", None]}
 
 
-def test_a_link_with_no_target_slot_lands_on_data():
-    """A link naming no target slot is wired onto the consumer's ``data`` slot."""
-    from wfc.graph import load_pipeline
+def test_a_link_with_no_target_slot_and_no_contract_is_refused_naming_the_link():
+    """A link naming no input, loaded with no contract to settle it, builds no pipeline."""
+    from wfc.graph import UncheckedLinkError, load_pipeline
 
     document = _two_upstream_document({"source": "b", "target": "c"})
 
-    pipeline = load_pipeline(document, contract_map={}, reference_outputs={})
+    with pytest.raises(UncheckedLinkError) as refused:
+        load_pipeline(document, contract_map={}, reference_outputs={})
 
-    (consumer,) = [s for s in pipeline.steps if s.node_id == "c"]
-    assert consumer.inputs["data"] == ["b"]
+    assert str(refused.value) == (
+        "Node 'c': the link from 'b' does not name the input it feeds, and "
+        "nothing here says which input that is. Run the pipeline with wfc "
+        "run-pipeline, which names the input or refuses the link; or set "
+        "\"target_slot\" on the link."
+    )

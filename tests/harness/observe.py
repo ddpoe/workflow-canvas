@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -104,6 +105,16 @@ class Observation:
             :func:`read_observation` fills it. A scenario compares it with
             the URL its project was bound with, so rows read from another
             database cannot pass as this scenario's.
+        pipeline_rows: Every ``pipeline_runs`` row, as column dicts.
+        history_pipelines: History's answer for the pipelines list, as the
+            canvas's route gives it, read only when this project's
+            pipeline has a ``pipeline_runs`` row; ``None`` otherwise.
+        history_error: Why History's answer could not be read, when the
+            route did not answer 200.
+        observed_at: The moment the bundle was read, after its rows.
+        earlier_launch_start: At the post-pipeline door, the pipeline's
+            recorded start as the bundle before it held it; ``None`` at the
+            first door.
     """
 
     project: Project
@@ -118,8 +129,23 @@ class Observation:
     baseline_run_id: int = 0
     invariants: Any = None
     database_url: str | None = None
+    pipeline_rows: list[dict] = field(default_factory=list)
+    history_pipelines: list[dict] | None = None
+    history_error: str | None = None
+    observed_at: datetime | None = None
+    earlier_launch_start: datetime | None = None
 
     # -- convenience accessors -------------------------------------------
+
+    def pipeline_row(self) -> dict | None:
+        """Return this project's ``pipeline_runs`` row, or ``None`` without one."""
+        return next((r for r in self.pipeline_rows
+                     if r["pipeline_id"] == self.project.pipeline_id), None)
+
+    def history_pipeline(self) -> dict | None:
+        """Return History's entry for this project's pipeline, when it has one."""
+        return next((s for s in self.history_pipelines or []
+                     if s.get("pipelineId") == self.project.pipeline_id), None)
 
     def exit_code(self, target: Target) -> int | None:
         """Return one target's orchestrator exit code.
@@ -490,7 +516,56 @@ def read_observation(project: Project, runs: dict[Target, TargetRun],
 
     口 = AutoStep(step_num=4, name="Read the outcome sidecars")
     obs.outcomes = read_outcomes(project)
+
+    口 = Step(step_num=5, name="Read the pipeline rows and History's answer",
+             purpose="The pipeline_runs rows as stored, and, for a project "
+                     "whose pipeline was launched, the pipelines list as the "
+                     "canvas's History route answers it",
+             outputs="obs.pipeline_rows, obs.history_pipelines (None when no "
+                     "pipeline was launched), obs.history_error and "
+                     "obs.observed_at, the moment after the last read",
+             critical="History is asked only when this project's pipeline has "
+                      "a row: a run of one target launches no pipeline, and "
+                      "such a test may have moved the environment the route "
+                      "resolves the project from")
+    obs.pipeline_rows = _read_rows("PipelineRun")
+    if obs.pipeline_row() is not None:
+        obs.history_pipelines, obs.history_error = read_history_pipelines(project)
+    obs.observed_at = datetime.now(UTC)
     return obs
+
+
+def read_history_pipelines(project: Project) -> tuple[list[dict] | None, str | None]:
+    """Ask the canvas's History route for the pipelines list.
+
+    The answer comes from the production provider through the production
+    route and its response model. The app is asked without entering its
+    lifespan, so the server's start-up pass (which stores every pipeline's
+    outcome again and closes out interrupted pipelines) does not run: the
+    read changes nothing it observes.
+
+    Args:
+        project: The built project.
+
+    Returns:
+        ``(answer, None)``, or ``(None, why)`` when the route did not answer
+        200.
+    """
+    import pytest
+    from fastapi.testclient import TestClient
+
+    from tests.fixtures.fakes import bind_provider
+    from wfc.canvas import server
+    from wfc.canvas.wfc_provider import WfcProvider
+
+    with pytest.MonkeyPatch.context() as patch:
+        bind_provider(patch, WfcProvider(str(project.root)))
+        response = TestClient(server.app, raise_server_exceptions=False).get(
+            "/api/wfc/pipelines")
+    if response.status_code != 200:
+        return None, f"GET /api/wfc/pipelines answered {response.status_code}: " \
+                     f"{response.text[:500]}"
+    return response.json(), None
 
 
 @task(purpose="Read the per-target outcome sidecars production wrote — the "
@@ -543,4 +618,4 @@ def _read_rows(model_name: str) -> list[dict]:
 
 
 __all__ = ["Observation", "Target", "TargetRun", "max_run_id",
-           "read_observation", "read_output_rows"]
+           "read_history_pipelines", "read_observation", "read_output_rows"]

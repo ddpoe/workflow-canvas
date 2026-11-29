@@ -120,6 +120,67 @@ describe('nodeRunActor', () => {
     actor.stop();
   });
 
+  // A cancelled status row ends the node in the outcome naming its reason,
+  // from every state a run can be cancelled in.
+  const starts: Array<[string, (a: ReturnType<typeof makeActor>) => void]> = [
+    ['idle', () => {}],
+    ['queued', a => a.send({ type: 'RUN', jobId: 'job-1' })],
+    ['running', a => {
+      a.send({ type: 'RUN', jobId: 'job-1' });
+      a.send({ type: 'HEARTBEAT', runId: 'run-1' });
+    }],
+  ];
+  const reasonEvents = [
+    [{ type: 'NOT_RUN' }, 'notRun'],
+    [{ type: 'INTERRUPTED' }, 'interrupted'],
+    [{ type: 'ENGINE_FAILED' }, 'engineFailed'],
+    [{ type: 'CANCELLED', cancelReason: 'paused' }, 'unknownReason'],
+  ] as const;
+
+  for (const [start, reach] of starts) {
+    for (const [event, outcome] of reasonEvents) {
+      it(`${event.type} from ${start} → cancelled.${outcome}`, () => {
+        const actor = makeActor();
+        actor.start();
+        reach(actor);
+        expect(actor.getSnapshot().value).toBe(start);
+        actor.send(event);
+        expect(actor.getSnapshot().value).toEqual({ cancelled: outcome });
+        actor.stop();
+      });
+    }
+  }
+
+  it('the unknown-reason outcome keeps the server\'s reason text, empty when the row has none', () => {
+    const named = makeActor();
+    named.start();
+    named.send({ type: 'CANCELLED', cancelReason: 'paused' });
+    expect(named.getSnapshot().context.cancelReason).toBe('paused');
+    named.stop();
+
+    const unnamed = makeActor();
+    unnamed.start();
+    unnamed.send({ type: 'CANCELLED' });
+    expect(unnamed.getSnapshot().value).toEqual({ cancelled: 'unknownReason' });
+    expect(unnamed.getSnapshot().context.cancelReason).toBeUndefined();
+    unnamed.stop();
+  });
+
+  it('a node the user stopped is not moved by a later event naming another reason', () => {
+    const actor = makeActor();
+    actor.start();
+    actor.send({ type: 'RUN', jobId: 'job-1' });
+    actor.send({ type: 'HEARTBEAT', runId: 'run-1' });
+    actor.send({ type: 'USER_STOP' });
+    for (const [event] of reasonEvents) actor.send(event);
+    actor.send({ type: 'UPSTREAM_FAILED', upstreamNodeId: 'a', upstreamRunId: '1' });
+    const snap = actor.getSnapshot();
+    expect(snap.value).toEqual({ cancelled: 'becauseUser' });
+    expect(snap.context.cancelReason).toBeUndefined();
+    expect(snap.context.upstreamNodeId).toBeUndefined();
+    actor.stop();
+  });
+
   // running.CACHE_HIT routes to `cached`
   // and the streaming child is torn down on state exit (xstate v5
   // invoke semantics).  The streaming child stub captures its dispose
