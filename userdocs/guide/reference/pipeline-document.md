@@ -1,4 +1,4 @@
-<!-- generated from pm_mvp::docs/consumer/reference/pipeline-document @ 7b668b0212fa; do not edit -->
+<!-- generated from pm_mvp::docs/consumer/reference/pipeline-document @ ef3c97fed15b; do not edit -->
 
 # Pipeline Document
 
@@ -63,12 +63,13 @@ A link connects one node's output to another node's input.
 |---|---|
 | `source` | The id of the node the data comes from. |
 | `target` | The id of the node it goes to. |
-| `source_slot` | Which output of the source, by the name its `method.yaml` declares. Needed when the source has several outputs. |
+| `source_slot` | Which output of the source, by the name its `method.yaml` declares. Required when the source method declares several outputs; a link without it reads the method's one output. |
 | `target_slot` | The input this link feeds. Required, unless the target method declares exactly one input, which the link then feeds. A link with no `target_slot` into a method with more than one input, or with none, is refused; the refusal names the link and lists the method's inputs. |
 
 These wirings are refused:
 
 - A method node with no incoming link, in a document that has an input selector or a run reference: there, only input selectors and run references start a pipeline.
+- A link with no `source_slot` out of a method that declares several outputs. The refusal names the source node and the node the link goes to, and lists the outputs to choose from.
 - Two links into one input, unless every link into it comes from a run reference and the input is declared `multiple: true`; then they arrive as a list, in link order.
 - A link that names one end twice and differently (`target_slot` and `targetHandle` with two values). The refusal names the key to keep.
 - A `source_slot` or `target_slot` that names an output or input the node's version of the method does not declare. The refusal names the node and the slot, and lists the declared ones.

@@ -7,9 +7,10 @@ import os
 import zipfile
 from datetime import datetime
 from pathlib import Path, PurePosixPath
+from typing import Annotated
 
-from fastapi import APIRouter, HTTPException
-from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi import APIRouter, Query
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
@@ -28,6 +29,7 @@ from ..previews import (
     preview_artifact,
     preview_image,
 )
+from ..refusals import Refused, refuse
 from ..state import _require_provider, _server_project_root
 from ..wfc_provider import ArtifactPathRefusedError
 
@@ -39,13 +41,13 @@ class ExportArtifactsRequest(BaseModel):
     file_types: list[str] | None = None
 
 
-def _unreadable_outputs(exc: ResolveOutputError) -> HTTPException:
+def _unreadable_outputs(exc: ResolveOutputError) -> Refused:
     """Map a run whose outputs cannot be read to a 409 carrying Storage's message.
 
     Outputs cannot be read when a record is malformed or when their names
     cannot be told apart.
     """
-    return HTTPException(status_code=409, detail=str(exc))
+    return refuse(409, "conflict", str(exc))
 
 
 @router.get("/api/wfc/run/{run_id}/artifacts", response_model=list[RunArtifact],
@@ -80,11 +82,11 @@ def _resolve_artifact(run_id: str, artifact_path: str) -> tuple[dict, Path, str 
     try:
         resolved = provider.get_artifact_content(run_id, artifact_path)
     except ArtifactPathRefusedError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise refuse(400, "invalid_input", str(exc)) from exc
     except ResolveOutputError as exc:
         raise _unreadable_outputs(exc) from exc
     if resolved is None or not resolved[0].exists():
-        raise HTTPException(status_code=404, detail=f"Artifact not found: {artifact_path}")
+        raise refuse(404, "not_found", f"Artifact not found: {artifact_path}")
     return config, resolved[0], resolved[1]
 
 
@@ -119,20 +121,23 @@ def _serve_file(file_path: Path, artifact_path: str) -> FileResponse:
 @router.get("/api/wfc/run/{run_id}/preview/{artifact_path:path}",
             response_model=ArtifactPreview)
 def get_wfc_preview(run_id: str, artifact_path: str,
-                    delimiter: TableDelimiter | None = None, header: bool | None = None):
+                    delimiter: TableDelimiter | None = None, header: bool | None = None,
+                    maxBytes: Annotated[int | None, Query(ge=1)] = None):
     """Preview the start of a table, JSON or text artifact, saying what was cut.
 
     A table shows at most 100 rows read from at most 2 MB, its delimiter and
     header row guessed unless ``delimiter`` or ``header`` is given; text shows
     at most 1 MB; JSON is parsed up to 5 MB, and a larger or invalid file
-    comes back as text with its reason. Any other kind is a 415. An invalid
-    project config is a 409 with ``read_config``'s message.
+    comes back as text with its reason. ``maxBytes`` lowers those byte caps
+    (the MCP ``view`` tool asks for 64 KB). Any other kind is a 415. An
+    invalid project config is a 409 with ``read_config``'s message.
     """
     _, file_path, _ = _resolve_artifact(run_id, artifact_path)
     try:
-        return preview_artifact(file_path, artifact_path, delimiter=delimiter, header=header)
+        return preview_artifact(file_path, artifact_path, delimiter=delimiter, header=header,
+                                max_bytes=maxBytes)
     except NoPreviewError as exc:
-        raise HTTPException(status_code=415, detail=str(exc)) from exc
+        raise refuse(415, "unsupported_media_type", str(exc)) from exc
 
 
 def _project_config() -> dict:
@@ -145,7 +150,7 @@ def _project_config() -> dict:
     try:
         return read_config(_server_project_root())
     except (ValueError, FileNotFoundError) as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise refuse(409, "conflict", str(exc)) from exc
 
 
 def _resolve_image(run_id: str, artifact_path: str) -> tuple[int, PreviewCache, Path, str | None]:
@@ -168,9 +173,9 @@ def _resolve_image(run_id: str, artifact_path: str) -> tuple[int, PreviewCache, 
               "description": "The preview PNG; an SVG as it is, sandboxed."},
         415: {"description": "Not a raster image or SVG, or a file Pillow cannot read."},
         422: {"model": ImageTooLarge,
-              "description": "Converting the image would need more than half of "
-                             "[previews] memory_mb; the body names the memory_mb that "
-                             "admits it (an invalid size is FastAPI's validation error)."},
+              "description": "image_too_large: converting the image would need more than "
+                             "half of [previews] memory_mb; the refusal names the memory_mb "
+                             "that admits it (an invalid size is invalid_request)."},
     },
 )
 async def get_wfc_image(run_id: str, artifact_path: str, size: ImageSize = "view"):
@@ -202,11 +207,11 @@ async def get_wfc_image(run_id: str, artifact_path: str, size: ImageSize = "view
         png = await preview_image(file_path, artifact_path, size, memory_mb,
                                   cache=cache, content=content)
     except (NoPreviewError, ImageUnreadableError) as exc:
-        raise HTTPException(status_code=415, detail=str(exc)) from exc
+        raise refuse(415, "unsupported_media_type", str(exc)) from exc
     except ImageTooLargeError as exc:
-        body = ImageTooLarge(detail=str(exc), width=exc.info.width, height=exc.info.height,
-                             memory_mb_needed=exc.info.memory_mb_needed)
-        return JSONResponse(status_code=422, content=body.model_dump())
+        raise refuse(422, "image_too_large", exc.reason, hint=exc.hint,
+                     width=exc.info.width, height=exc.info.height,
+                     memory_mb_needed=exc.info.memory_mb_needed) from exc
     return Response(content=png, media_type="image/png")
 
 
@@ -226,7 +231,7 @@ def get_wfc_image_info(run_id: str, artifact_path: str, size: ImageSize = "view"
     try:
         return image_info(file_path, artifact_path, size, memory_mb)
     except (NoPreviewError, ImageUnreadableError) as exc:
-        raise HTTPException(status_code=415, detail=str(exc)) from exc
+        raise refuse(415, "unsupported_media_type", str(exc)) from exc
 
 
 # =============================================================================
@@ -311,7 +316,7 @@ def export_wfc_artifacts(request: ExportArtifactsRequest):
     except ResolveOutputError as exc:
         raise _unreadable_outputs(exc) from exc
     if not artifacts:
-        raise HTTPException(status_code=404, detail="No matching files found.")
+        raise refuse(404, "not_found", "No matching files found.")
     buf = _build_artifact_zip(artifacts)
     ts = datetime.now().strftime('%Y-%m-%d_%H%M%S')
     return StreamingResponse(

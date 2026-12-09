@@ -1,4 +1,4 @@
-<!-- generated from pm_mvp::docs/consumer/how-to/run-details @ 5eef3e85017c; do not edit -->
+<!-- generated from pm_mvp::docs/consumer/how-to/run-details @ 9e21163e53bf; do not edit -->
 
 # Look at a Run's Results
 
@@ -34,7 +34,7 @@ The viewer opens over the canvas on the file you clicked. Step to the other file
 - **Text** shows line numbers, and **Wrap** wraps long lines.
 - **PDFs** open in the browser's own PDF viewer, with **Full screen**.
 
-An image too large to preview shows "Too large to preview". Download it, or raise the preview memory limit; see [wf-canvas.toml](../reference/wf-canvas-toml.md).
+An image too large to preview says so and names the preview memory limit that would show it: raise `[previews] memory_mb` (see [wf-canvas.toml](../reference/wf-canvas-toml.md)), or export the run with its outputs and open the file elsewhere.
 
 ![The viewer open on a run's output image, fitted to the window, with its zoom, Full screen and Download controls in the header](../_images/run-detail-viewer.png)
 

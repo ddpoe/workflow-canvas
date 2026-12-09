@@ -94,8 +94,8 @@ def test_every_reader_refuses_a_malformed_entry_naming_the_re_run(
     zipped = client.post("/api/wfc/export-artifacts", json={"run_ids": [str(run_id)]})
     for response in (listing, zipped):
         assert response.status_code == 409, response.text
-        assert re_run in response.json()["detail"]
-        assert "malformed cache entry" in response.json()["detail"]
+        assert re_run in response.json()["message"]
+        assert "malformed cache entry" in response.json()["message"]
 
     # The tree is left as it was: nothing converts a malformed entry.
     from wfc import layout

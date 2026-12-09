@@ -1,4 +1,4 @@
-<!-- generated from pm_mvp::docs/consumer/how-to/draft-from-the-command-line @ abd3360ea3c6; do not edit -->
+<!-- generated from pm_mvp::docs/consumer/how-to/draft-from-the-command-line @ 5ce42dd3db1b; do not edit -->
 
 # Draft from the Command Line
 
@@ -89,5 +89,7 @@ To remove a draft instead, run `wfc delete-draft my_analysis.filter_data`. It re
 ## Next steps
 
 - Every option of these commands: [wfc try](../reference/cli-environments.md#wfc-try), [wfc delete-draft](../reference/cli-pipelines.md#wfc-delete-draft) and [wfc register-method](../reference/cli-registration.md#wfc-register-method).
-- Open a shell or Jupyter with a step's inputs and parameters: `wfc shell --method <dir> --module <module>` and `wfc jupyter --method <dir> --module <module>` ([Environment and Dev-Loop Commands](../reference/cli-environments.md)).
+- Open a shell or Jupyter with a step's inputs and parameters: `wfc shell --method <dir> --module <module>` and `wfc jupyter --method <dir> --module <module>` ([Environment and Dev-Loop Commands](../reference/cli-environments.md)). The session's starter notebook has a first cell that reads them with `RunContext()`.
+- Keep the script as `# %%` cells: the one `.py` file opens as a notebook in VS Code, or in JupyterLab when the env has `jupytext`, and it is still the script `wfc try` runs.
+- Read a draft's results, samples and other runs' outputs in a notebook: [Open Samples and Run Outputs in a Notebook](open-samples-and-outputs-in-a-notebook.md).
 - Use the method in a pipeline: [Wire a Pipeline](wire-a-pipeline.md).

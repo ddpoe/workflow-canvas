@@ -51,5 +51,8 @@ describe('mermaid generator', () => {
     // Watch in canvas: idle and done go straight to polling.
     expect(out).toContain('idle --> polling: ATTACH');
     expect(out).toContain('done --> polling: ATTACH');
+    // Restore an ended pipeline: idle and done land in done.
+    expect(out).toContain('idle --> done: RESTORE');
+    expect(out).toContain('done --> done: RESTORE');
   });
 });

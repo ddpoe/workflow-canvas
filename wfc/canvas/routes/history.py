@@ -6,26 +6,58 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter
 from pydantic import BaseModel
 from sqlmodel import select
 
 from ... import layout
 from ...persistence import Run, get_session
 from ..models import DraftStep, DraftStepDetail, DraftStepsResponse, PipelineCleared
+from ..pipeline_documents import editable_pipeline, lineage_pipeline
+from ..refusals import NoProjectError, Refused, refuse
 from ..state import _require_provider
 
 router = APIRouter()
 
 
+def _list_filters(status: str | None, pipeline: str | None, method: str | None,
+                  sample: str | None, limit: int | None):
+    """The list routes' query as Execution's filters; ``None`` when none is set.
+
+    A method not named ``module.method`` or a limit below 1 is a 400.
+    """
+    from ...execution.pipeline_list import ListFilters
+
+    if (status, pipeline, method, sample, limit) == (None,) * 5:
+        return None
+    try:
+        return ListFilters(status=status, pipeline=pipeline, method=method,
+                           sample=sample, limit=limit)
+    except ValueError as exc:
+        raise refuse(400, "invalid_input", str(exc)) from exc
+
+
 @router.get("/api/wfc/runs")
-def get_wfc_runs():
+def get_wfc_runs(status: str | None = None, pipeline: str | None = None,
+                 method: str | None = None, sample: str | None = None,
+                 limit: int | None = None):
+    """Return the runs, those the filters keep; with none, every run.
+
+    Args:
+        status: Only runs with this status, as listed (``success``,
+            ``failed``, ``running``, ``cancelled``).
+        pipeline: Only this pipeline's runs, by its id.
+        method: Only this method's runs, as ``module.method``.
+        sample: Only runs on this sample.
+        limit: Only the newest this many runs. No default.
+    """
     # Plain `def` (not `async def`) so FastAPI dispatches to a threadpool.
     # The provider method is sync (DB + filesystem I/O); under `async def`
     # it would block the event loop and queue every other request behind
     # it — felt most painfully by the history tab when the user clicks
     # between runs while a slow /artifacts call is in flight.
-    return _require_provider().get_all_runs()
+    filters = _list_filters(status, pipeline, method, sample, limit)
+    return _require_provider().get_all_runs(filters)
 
 
 class PipelineSummary(BaseModel):
@@ -36,6 +68,8 @@ class PipelineSummary(BaseModel):
     status: str
     #: The runs the pipeline's frozen document expects; None without one.
     expected: int | None = None
+    #: How many of its steps completed (ran, or reused a run).
+    done: int = 0
     #: The pipeline's method nodes by document id, in document order.
     nodeOrder: list[str] | None = None
     #: The pipeline's name, else None (shown as its id).
@@ -55,14 +89,24 @@ class PipelineSummary(BaseModel):
 
 
 @router.get("/api/wfc/pipelines", response_model=list[PipelineSummary])
-def get_wfc_pipelines():
-    """Return each pipeline's status and the number of runs it expects.
+def get_wfc_pipelines(status: str | None = None, pipeline: str | None = None,
+                      method: str | None = None, sample: str | None = None,
+                      limit: int | None = None):
+    """Return each pipeline's status, the runs it expects and the steps it completed.
 
     Each pipeline also names whether it ran in draft mode, its drafts, its
     draft-step count, the draft steps that still exist and, once they are
     cleared, the one line that says why.
+
+    Args:
+        status: Only pipelines with this status.
+        pipeline: Only this pipeline, by its id.
+        method: Only pipelines that ran this method (``module.method``).
+        sample: Only pipelines that ran on this sample.
+        limit: Only the newest this many, by start. No default.
     """
-    return _require_provider().get_pipeline_summaries()
+    filters = _list_filters(status, pipeline, method, sample, limit)
+    return _require_provider().get_pipeline_summaries(filters)
 
 
 @router.get("/api/wfc/draft-steps", response_model=DraftStepsResponse)
@@ -78,12 +122,14 @@ def get_wfc_draft_steps(pipeline_id: str | None = None):
     return {"steps": draft_views.draft_steps(root, pipeline_id)}
 
 
-def _draft_step_refused(exc: Exception) -> HTTPException:
+def _draft_step_refused(exc: Exception) -> Refused:
     """A malformed draft string is a 400 showing the full form; a gone step a 404."""
     from ...execution.draft import DRAFT_REF_FORM
 
     text = str(exc)
-    return HTTPException(status_code=400 if DRAFT_REF_FORM in text else 404, detail=text)
+    if DRAFT_REF_FORM in text:
+        return refuse(400, "invalid_input", text)
+    return refuse(404, "not_found", text)
 
 
 @router.get("/api/wfc/draft-step", response_model=DraftStepDetail)
@@ -124,7 +170,7 @@ def get_wfc_draft_step_artifact(ref: str, name: str):
     except DraftRefError as exc:
         raise _draft_step_refused(exc) from exc
     except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise refuse(404, "not_found", str(exc)) from exc
     return FileResponse(path, filename=path.name)
 
 
@@ -132,7 +178,7 @@ def get_wfc_draft_step_artifact(ref: str, name: str):
 def get_wfc_run(run_id: str):
     run = _require_provider().get_run(run_id)
     if run is None:
-        raise HTTPException(status_code=404, detail=f"Run not found: {run_id}")
+        raise refuse(404, "not_found", f"Run not found: {run_id}")
     return run
 
 
@@ -177,23 +223,7 @@ def get_pipeline_editable(pipeline_id: str):
     Falls back to ``pipeline.json`` (post-substitution) for a run that has
     no editable sidecar.
     """
-    provider = _require_provider()
-    base_dir = layout.pipeline_run_dir(provider.project_root, pipeline_id)
-    editable = base_dir / "pipeline.editable.json"
-    fallback = base_dir / "pipeline.json"
-    src = editable if editable.exists() else fallback
-    if not src.exists():
-        raise HTTPException(
-            status_code=404,
-            detail=f"Pipeline editable form not found for {pipeline_id}",
-        )
-    try:
-        return json.loads(src.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError) as exc:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Pipeline editable form for {pipeline_id} unreadable: {exc}",
-        ) from exc
+    return editable_pipeline(pipeline_id)
 
 
 # ---------------------------------------------------------------------------
@@ -218,16 +248,16 @@ def get_pipeline_document(pipeline_id: str):
     provider = _require_provider()
     pipeline_json = layout.pipeline_doc_path(provider.project_root, pipeline_id)
     if not pipeline_json.exists():
-        raise HTTPException(
-            status_code=404,
-            detail=f"Pipeline document not found for {pipeline_id}",
+        raise refuse(
+            404, "not_found",
+            f"Pipeline document not found for {pipeline_id}",
         )
     try:
         return json.loads(pipeline_json.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError) as exc:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Pipeline document for {pipeline_id} is unreadable: {exc}",
+        raise refuse(
+            500, "unreadable",
+            f"Pipeline document for {pipeline_id} is unreadable: {exc}",
         ) from exc
 
 
@@ -249,14 +279,14 @@ def download_pipeline_document(pipeline_id: str):
 
     if not pipeline_id or pipeline_id in {".", ".."} or any(
             sep in pipeline_id for sep in ("/", "\\")):
-        raise HTTPException(status_code=400,
-                            detail=f"Not a pipeline id: {pipeline_id!r}")
+        raise refuse(400, "invalid_input",
+                            f"Not a pipeline id: {pipeline_id!r}")
     provider = _require_provider()
     pipeline_json = layout.pipeline_doc_path(provider.project_root, pipeline_id)
     if not pipeline_json.is_file():
-        raise HTTPException(
-            status_code=404,
-            detail=f"Pipeline document not found for {pipeline_id}",
+        raise refuse(
+            404, "not_found",
+            f"Pipeline document not found for {pipeline_id}",
         )
     return FileResponse(pipeline_json, media_type="application/json",
                         filename=f"{pipeline_id}.pipeline.json")
@@ -274,16 +304,16 @@ def get_demo_pipeline():
     provider = _require_provider()
     pipeline_json = Path(provider.project_root) / "demo-pipeline.json"
     if not pipeline_json.exists():
-        raise HTTPException(
-            status_code=404,
-            detail="No demo pipeline in this project — run `wfc demo` first.",
+        raise refuse(
+            404, "not_found",
+            "No demo pipeline in this project — run `wfc demo` first.",
         )
     try:
         return json.loads(pipeline_json.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError) as exc:
-        raise HTTPException(
-            status_code=500,
-            detail=f"demo-pipeline.json is unreadable: {exc}",
+        raise refuse(
+            500, "unreadable",
+            f"demo-pipeline.json is unreadable: {exc}",
         ) from exc
 
 
@@ -304,15 +334,7 @@ def get_run_lineage_pipeline(run_id: str):
         identity, so its node cannot be pinned to the version it ran; the
         ``detail`` names each such run and the canvas shows it as written
     """
-    from ...lineage import LineageSynthesisError, synthesize_lineage_pipeline
-
-    provider = _require_provider()
-    if provider.get_run(run_id) is None:
-        raise HTTPException(status_code=404, detail=f"Run not found: {run_id}")
-    try:
-        return synthesize_lineage_pipeline(provider.run_records(), run_id)
-    except LineageSynthesisError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return lineage_pipeline(run_id)
 
 
 class RunPatchRequest(BaseModel):
@@ -340,12 +362,12 @@ def patch_wfc_run(run_id: str, patch: RunPatchRequest):
     try:
         rid_int = int(run_id)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=f"Invalid run id: {run_id}") from exc
+        raise refuse(400, "invalid_input", f"Invalid run id: {run_id}") from exc
 
     with get_session() as session:
         run = session.get(Run, rid_int)
         if run is None:
-            raise HTTPException(status_code=404, detail=f"Run not found: {run_id}")
+            raise refuse(404, "not_found", f"Run not found: {run_id}")
 
         if patch.nid is not None:
             run.nid = patch.nid or None  # empty string clears the override
@@ -377,6 +399,6 @@ def patch_wfc_run(run_id: str, patch: RunPatchRequest):
     # tests or before a project is loaded) — the DB write already landed.
     try:
         _require_provider()._loaded = False
-    except HTTPException:
+    except NoProjectError:
         pass
     return {"ok": True}

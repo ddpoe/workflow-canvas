@@ -232,47 +232,53 @@ def _read_head(stream: BinaryIO, cap: int, total_bytes: int) -> tuple[str, int]:
 
 
 def _mb(n_bytes: int) -> str:
-    """Return a byte count in MB, as a reason names it (``"2 MB"``, ``"5.3 MB"``)."""
+    """Return a byte count as a reason names it (``"2 MB"``, ``"5.3 MB"``, ``"64 KB"`` under 1 MB)."""
+    if n_bytes < _MB:
+        return f"{n_bytes / 1024:.1f}".removesuffix(".0") + " KB"
     return f"{n_bytes / _MB:.1f}".removesuffix(".0") + " MB"
 
 
 def read_text(stream: BinaryIO, total_bytes: int, *,
-              reason: str | None = None) -> ArtifactPreview:
-    """Preview a text file: at most its first 1 MB.
+              reason: str | None = None, cap: int = TEXT_BYTES) -> ArtifactPreview:
+    """Preview a text file: at most its first 1 MB, or its first ``cap`` bytes.
 
     Args:
         stream: The file, opened in binary mode at its start.
         total_bytes: The file's size.
         reason: Why a file of another kind is shown as text (JSON too large
             or not valid); it leads the answer's reason.
+        cap: The most bytes shown.
 
     Returns:
-        A ``text`` preview, ``truncated`` when the file is longer than 1 MB.
+        A ``text`` preview, ``truncated`` when the file is longer than ``cap``.
     """
-    text, shown = _read_head(stream, TEXT_BYTES, total_bytes)
+    text, shown = _read_head(stream, cap, total_bytes)
     truncated = shown < total_bytes
     reasons = [reason] if reason else []
     if truncated:
-        reasons.append(f"showing the first {_mb(TEXT_BYTES)} of {_mb(total_bytes)}")
+        reasons.append(f"showing the first {_mb(cap)} of {_mb(total_bytes)}")
     return ArtifactPreview(kind="text", shown_bytes=shown, total_bytes=total_bytes,
                            truncated=truncated, reason="; ".join(reasons) or None, text=text)
 
 
-def read_json(stream: BinaryIO, total_bytes: int) -> ArtifactPreview:
-    """Preview a JSON file: the whole file when it parses within 5 MB, text otherwise.
+def read_json(stream: BinaryIO, total_bytes: int, *, cap: int = JSON_PARSE_BYTES,
+              text_cap: int = TEXT_BYTES) -> ArtifactPreview:
+    """Preview a JSON file: the whole file when it parses within 5 MB (or ``cap``), text otherwise.
 
     Args:
         stream: The file, opened in binary mode at its start.
         total_bytes: The file's size.
+        cap: The largest file parsed.
+        text_cap: The most bytes shown when the file comes back as text.
 
     Returns:
         A ``json`` preview holding the file's text; a ``text`` preview, with
-        its reason, for a file over 5 MB or one that is not valid JSON.
+        its reason, for a file over ``cap`` or one that is not valid JSON.
     """
-    if total_bytes > JSON_PARSE_BYTES:
-        return read_text(stream, total_bytes,
-                         reason=f"JSON over {_mb(JSON_PARSE_BYTES)} is shown as text")
-    text, shown = _read_head(stream, JSON_PARSE_BYTES, total_bytes)
+    if total_bytes > cap:
+        return read_text(stream, total_bytes, cap=text_cap,
+                         reason=f"JSON over {_mb(cap)} is shown as text")
+    text, shown = _read_head(stream, cap, total_bytes)
     try:
         json.loads(text)
     except (ValueError, RecursionError) as exc:
@@ -280,7 +286,7 @@ def read_json(stream: BinaryIO, total_bytes: int) -> ArtifactPreview:
         detail = (f"{exc.msg} at line {exc.lineno} column {exc.colno}"
                   if isinstance(exc, json.JSONDecodeError) else str(exc) or type(exc).__name__)
         stream.seek(0)
-        return read_text(stream, total_bytes,
+        return read_text(stream, total_bytes, cap=text_cap,
                          reason=f"not valid JSON ({detail}): shown as text")
     return ArtifactPreview(kind="json", shown_bytes=shown, total_bytes=total_bytes,
                            truncated=False, text=text)
@@ -308,8 +314,9 @@ def _guess_header(sample: str, char: str) -> bool | None:
 
 def read_table(stream: BinaryIO, total_bytes: int, *, name: str,
                delimiter: TableDelimiter | None = None,
-               header: bool | None = None) -> ArtifactPreview:
-    """Preview a delimited table: at most 100 rows from at most its first 2 MB.
+               header: bool | None = None,
+               read_cap: int = TABLE_READ_BYTES) -> ArtifactPreview:
+    """Preview a delimited table: at most 100 rows from at most its first 2 MB (or ``read_cap``).
 
     The delimiter is guessed by ``csv.Sniffer`` from the first 64 KB, among
     the five a reader can choose; when it cannot tell, a ``.tsv`` uses tab and
@@ -325,12 +332,13 @@ def read_table(stream: BinaryIO, total_bytes: int, *, name: str,
         name: The displayed name: its extension picks the fallback delimiter.
         delimiter: The delimiter asked for, or ``None`` to guess.
         header: Whether the first row is the header, or ``None`` to guess.
+        read_cap: The most bytes read from the file.
 
     Returns:
         A ``table`` preview, ``truncated`` when the file holds more rows or
         more bytes than it shows.
     """
-    text, shown = _read_head(stream, TABLE_READ_BYTES, total_bytes)
+    text, shown = _read_head(stream, read_cap, total_bytes)
     reasons: list[str] = []
     cut = shown < total_bytes
     if cut:
@@ -338,9 +346,9 @@ def read_table(stream: BinaryIO, total_bytes: int, *, name: str,
         if last_break >= 0:
             # The last line read is partial: drop it rather than show a cut row.
             text = text[:last_break + 1]
-            reasons.append(f"only the rows in the first {_mb(TABLE_READ_BYTES)} are read")
+            reasons.append(f"only the rows in the first {_mb(read_cap)} are read")
         else:
-            reasons.append(f"the first line is longer than {_mb(TABLE_READ_BYTES)}: it is cut")
+            reasons.append(f"the first line is longer than {_mb(read_cap)}: it is cut")
 
     sample = text[:TABLE_SAMPLE_CHARS]
     if len(text) > TABLE_SAMPLE_CHARS and "\n" in sample:
@@ -389,14 +397,21 @@ def read_table(stream: BinaryIO, total_bytes: int, *, name: str,
 
 
 def preview_artifact(path: Path, name: str, *, delimiter: TableDelimiter | None = None,
-                     header: bool | None = None) -> ArtifactPreview:
+                     header: bool | None = None,
+                     max_bytes: int | None = None) -> ArtifactPreview:
     """Preview a resolved artifact file as its displayed name's kind says.
+
+    ``max_bytes`` lowers every byte cap to it, never raises one: a table
+    reads at most that many bytes, text shows at most that many, and JSON
+    larger than it comes back as text cut to it.
 
     Args:
         path: The file, resolved through the provider.
         name: The displayed name: its extension picks the kind.
         delimiter: A table's delimiter, or ``None`` to guess.
         header: Whether a table's first row is the header, or ``None`` to guess.
+        max_bytes: The most bytes a preview reads or shows, below the kind's
+            own cap; ``None`` keeps the kind's caps.
 
     Returns:
         The preview, within the kind's caps.
@@ -410,12 +425,18 @@ def preview_artifact(path: Path, name: str, *, delimiter: TableDelimiter | None 
         raise NoPreviewError(
             f"No preview for {name!r}: only tables, JSON and text files are previewed")
     total = path.stat().st_size
+
+    def capped(cap: int) -> int:
+        return cap if max_bytes is None else min(cap, max_bytes)
+
     with path.open("rb") as stream:
         if kind == "table":
-            return read_table(stream, total, name=name, delimiter=delimiter, header=header)
+            return read_table(stream, total, name=name, delimiter=delimiter, header=header,
+                              read_cap=capped(TABLE_READ_BYTES))
         if kind == "json":
-            return read_json(stream, total)
-        return read_text(stream, total)
+            return read_json(stream, total, cap=capped(JSON_PARSE_BYTES),
+                             text_cap=capped(TEXT_BYTES))
+        return read_text(stream, total, cap=capped(TEXT_BYTES))
 
 
 # =============================================================================
@@ -455,16 +476,39 @@ Image.MAX_IMAGE_PIXELS = None
 _PILLOW_ERRORS = (OSError, ValueError, SyntaxError, EOFError, struct.error)
 
 
+def too_large_hint(memory_mb_needed: int) -> str:
+    """Say what lets an image that is too large to preview be seen.
+
+    The last sentence of ``ImageInfo.refused``, and the image route's
+    refusal hint. Every caller reads it, an agent as well as the canvas, so
+    it names only what any of them can do.
+
+    Args:
+        memory_mb_needed: The smallest ``[previews] memory_mb`` that admits the image.
+
+    Returns:
+        The sentence.
+    """
+    return (f"To view it, set [previews] memory_mb to at least {memory_mb_needed} in "
+            f"wf-canvas.toml, or export the run with its outputs and open the file "
+            f"elsewhere.")
+
+
 class ImageTooLargeError(ValueError):
     """An image whose conversion needs more than half of ``[previews] memory_mb``; refused unread.
 
     Attributes:
-        info: The image's facts, read from its header; ``info.refused`` is the reason.
+        info: The image's facts, read from its header; ``info.refused`` is the
+            reason followed by :func:`too_large_hint`.
+        reason: What is too large, and by how much (``info.refused`` without the hint).
+        hint: :func:`too_large_hint` for the image.
     """
 
     def __init__(self, info: ImageInfo):
         super().__init__(info.refused)
         self.info = info
+        self.hint = too_large_hint(info.memory_mb_needed)
+        self.reason = (info.refused or "").removesuffix(self.hint).rstrip()
 
 
 class ImageUnreadableError(ValueError):
@@ -619,9 +663,7 @@ def _read_header(im: Image.Image, size: ImageSize, memory_mb: int) -> ImageInfo:
     if needed_mb > memory_mb:
         refused = (f"This {width} x {height} image needs {_mb(need)} to preview at "
                    f"{preview_width} x {preview_height}, more than half of [previews] "
-                   f"memory_mb = {memory_mb}. To view "
-                   f"it, set [previews] memory_mb to at least {needed_mb} in "
-                   f"wf-canvas.toml, or download the file.")
+                   f"memory_mb = {memory_mb}. {too_large_hint(needed_mb)}")
     return ImageInfo(width=width, height=height, preview_width=preview_width,
                      preview_height=preview_height, bit_depth=bit_depth,
                      bit_depth_reduced=bit_depth > 8, pages=getattr(im, "n_frames", 1),

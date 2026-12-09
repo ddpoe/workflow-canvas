@@ -4,6 +4,43 @@ Notable changes to Workflow Canvas. The format follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
+## [0.9.0b1] — 2026-12-08
+
+### Upgrading
+- Update the wfc plugin in Claude Code to get `wfc mcp` set up; the plugin carries its configuration.
+- A pipeline file with a link that names no output (no `source_slot`) from a method with several outputs is now refused at check, naming the method's outputs; before, it was refused only when the step ran. Set `source_slot` on the link, or connect it to an output in the canvas.
+- wfc now requires `wfc-client` 0.4.0b1. Methods keep working with the `wfc-client` their env already has. To read your project from a notebook (below), the env needs `jupyterlab` and `wfc-client` 0.4.0b1 or later: install it in the env and run `wfc register-env <name> --force`.
+
+### Added
+- **Work with wfc from an AI app with no terminal.** `wfc mcp` is an MCP server for Claude Desktop, Claude Code and other agent apps. An agent can look up what you registered, check, run and stop pipelines, read results and logs, register methods, samples and environments, try drafts, and export. It can start the canvas for your project, and it draws pipelines into your open canvas. The wfc plugin sets it up for Claude Code.
+- **An agent's pipeline replaces your canvas only when you say so.** A bar offers Load or Dismiss, and it warns before overwriting changes you made. Every load and the new **Tidy** layout button is one Ctrl+Z away, name, variables and bindings included. You can load a pipeline while another one is still running.
+- **Register an environment from the Envs tab.** Pick conda, pixi, a uv project, a lock file or your own image, see the plan, watch the build log, and cancel. `wfc register-env` names the build's current step and takes `--verbose`. `uv:<folder>` is a new spec.
+- **`wfc run-pipeline --detach`** gives your terminal back. **`wfc pipelines`** lists your pipelines and what each is doing.
+- **Read your samples, run outputs and drafts from a notebook.** In a `wfc jupyter` session, `wfc_client.connect()` returns the project: samples, runs and drafts answer by name with read-only file paths, which you open with any library. The session opens in the project's `notebooks/` folder with a starter notebook, and keeps your notebooks when it ends. A sample or output that is only in the archive is refused naming the `wfc cache pull` command that brings it here.
+- **Find and close sessions.** `wfc sessions` lists the project's running `wfc jupyter`, `wfc shell` and `wfc exec` sessions, and says which ones lost the window they were started from; `wfc close-sessions` closes them.
+
+### Changed
+- **One check everywhere.** Validate, `wfc check-pipeline` and the agent give one verdict. A link that names no output from a method with several outputs is refused at check, not mid-run. Each refusal in the Validate banner selects its node.
+
+### Fixed
+- Two pipelines that share a sample run side by side. Before, the second failed before any step started (`Snakemake could not lock the project directory. wfc left its lock in place because pipeline <id> may still be running here.`).
+- A pipeline that has ended, opened in the canvas from History, shows how each step ended, as Watch does for one that is still running.
+- `wfc cancel` no longer reports a pipeline stopped when it could not stop its engine.
+
+### Known issues
+Each is on the guide's Known Issues page with its way around it.
+- A step that reads several runs through references, made for different samples, runs once per sample, each time over all the referenced runs; on a first run each of those runs computes. Ignore the extra runs. Planned for 0.9.0.
+- A step can't combine the outputs of a step that runs once per sample (`… is sample-collapsed … a collapsed step cannot consume per-sample outputs of an upstream method step.`): run the per-sample steps as one pipeline, then combine their runs in a second pipeline with a run-reference node for each run. Planned for 0.9.0.
+- `wfc register-env <name> conda:<env> --dry-run` is refused on Windows and macOS (`--dry-run cannot show an installed conda env's recipe on this host …`): register it without `--dry-run` and follow the phases; the log keeps every step. No release is planned for the fix yet.
+- Registering a conda env from Windows or macOS takes about four minutes for an env of about 130 packages, longer for a large one: most of it is the Linux solve and Docker writing the image. Start it in the background; for a new env, a pixi env whose `pixi.lock` includes `linux-64` skips the solve. No release is planned for the fix yet.
+- Two projects on one computer that register an environment under the same name lose each other's image (`… is not on this machine and was never pushed to a registry, so it cannot be pulled`): name each project's environments `<project>-<env>`. No release is planned for the fix yet.
+- A run fails with `Snakemake could not lock the project directory.` after a lock left from before 0.8.1, by a Snakemake wfc did not start, or by a run inside WSL or a container that restarted mid-run: when nothing is running in the project, delete the folder `.snakemake/locks` once, as the message says. No release is planned for the fix.
+- Two machines cloned from one image that keep the same machine id and name, running pipelines in one shared project folder, can remove each other's lock: don't run one project from two such machines at the same time. No release is planned for the fix.
+- On the canvas page that watched a run, a step with several samples can show as finished after its first sample ends, and its later results don't reach that page: reload the page, or look at the pipeline's runs in History. No release is planned for the fix yet.
+- After Stop, the canvas page that watched the run stops updating: a step that showed as cached, and whose other samples the stop cancelled, still shows as cached there. Reload the page, or look at the pipeline's runs in History. No release is planned for the fix yet.
+- A canvas page whose server stopped stays on queued or running and says nothing: start `wfc canvas` again and read the pipeline's outcome in History. No release is planned for the fix yet.
+- In Windows PowerShell 5.1, `--params` written as JSON in single quotes is refused with `--params is not JSON …`: PowerShell 5.1 drops the double quotes inside before wfc sees them. That includes `wfc run-method … --params '{"n": 3}'` and the `wfc jupyter` command at the top of a session's starter notebook. Run the command in PowerShell 7 or Git Bash, or in PowerShell 5.1 write each `"` inside the quotes as `\"` (`--params '{\"n\": 3}'`). No release is planned for the fix yet.
+
 ## [0.8.1] — 2026-11-29
 
 ### Upgrading

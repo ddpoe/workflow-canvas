@@ -20,37 +20,33 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import NamedTuple
 
-from sqlalchemy.engine import make_url
 from sqlalchemy.exc import InterfaceError, OperationalError
 
+from .. import persistence
 from ..graph import PipelineDef, load_pipeline, reference_nodes
 from ..persistence import database_url, get_engine, get_session
 from ..registration import load_contract_map, load_sample_hashes
 from ..storage import resolve_run_reference_outputs
 
 
-class DatabaseUnreachableError(RuntimeError):
+class DatabaseUnreachableError(persistence.DatabaseUnreachableError):
     """The project database could not be reached; the pipeline was not launched.
 
     Raised by the composer's connection probe before any of its reads, and
     so before ``prepare_launch``: nothing is frozen and no worker is started.
-    The message names the database with its password masked (a
-    ``DATABASE_URL`` can carry one). The cause is chained, never quoted,
-    since a driver's message can carry the full DSN.
+    Persistence's ``DatabaseUnreachableError`` with the launch's words: the
+    message names the database with its password masked and says the
+    pipeline was not launched. The driver's error is chained, never quoted.
     """
 
-    def __init__(self, url: str):
-        """Build the message for ``url`` with its password masked.
+    def describe(self) -> str:
+        """The message: the unreachable database, and that nothing launched.
 
-        Args:
-            url: The database URL the engine was, or would have been,
-                built on.
+        Returns:
+            The sentence naming the database and the launch not made.
         """
-        self.masked_url = make_url(url).render_as_string(hide_password=True)
-        super().__init__(
-            f"The project database is unreachable ({self.masked_url}); "
-            "the pipeline was not launched."
-        )
+        return (f"The project database is unreachable ({self.masked_url}); "
+                "the pipeline was not launched.")
 
 
 class PipelineDocumentError(ValueError):
@@ -116,6 +112,8 @@ def _composer_session():
         engine = get_engine()
         with engine.connect():
             pass
+    except persistence.DatabaseUnreachableError as exc:
+        raise DatabaseUnreachableError(database_url()) from exc.__cause__
     except (InterfaceError, OperationalError) as exc:
         raise DatabaseUnreachableError(database_url()) from exc
     with get_session() as session:

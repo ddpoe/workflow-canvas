@@ -22,7 +22,7 @@ import { get } from 'svelte/store';
 function mkSummary(
   s: Pick<PipelineSummary, 'pipelineId' | 'status'> & Partial<PipelineSummary>,
 ): PipelineSummary {
-  return { draftMode: false, draftStepCount: 0, draftSteps: [], drafts: [], ...s };
+  return { draftMode: false, done: 0, draftStepCount: 0, draftSteps: [], drafts: [], ...s };
 }
 
 function mkRun(partial: Partial<WfcRun>): WfcRun {
@@ -174,7 +174,7 @@ describe('an expanded pipeline', () => {
 
   function renderRow() {
     const row = get(pipelineRuns)[0];
-    return render(PipelineRow, { props: { row, currentCanvasPipelineId: null } });
+    return render(PipelineRow, { props: { row } });
   }
 
   it('lists its runs under their own column headers, by step then sample', () => {

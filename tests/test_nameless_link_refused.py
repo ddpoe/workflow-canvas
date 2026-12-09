@@ -210,7 +210,7 @@ def test_the_canvas_routes_refuse_a_link_naming_no_input(tmp_project, monkeypatc
         for route in ("/api/workflow/run", "/api/wfc/cache-status"):
             resp = client.post(route, json=document)
             assert resp.status_code == 400, (kind, route, resp.text)
-            assert message in str(resp.json()["detail"]), (kind, route, resp.text)
+            assert message in str(resp.json()["message"]), (kind, route, resp.text)
         assert not _active_jobs, kind
         assert _rows_written() == 0, kind
 

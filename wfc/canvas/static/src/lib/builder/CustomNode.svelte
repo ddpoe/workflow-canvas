@@ -6,6 +6,7 @@
   import { draftInvalidReason, isDraftNode, nodeVersion, versionTitle } from './nodeData.js';
   import { DRAFT_NODE_HELP, LATEST_KEPT, REVIEW_IN_REGISTRY, downstreamHelp, draftModeOf } from './drafts.js';
   import { openDraftInRegistry } from '../shared/draftLinks.js';
+  import { refusalHighlight, refusalText } from './nodeRefusals.js';
   import HelpMark from '../shared/HelpMark.svelte';
   import { moduleColor } from '../shared/moduleColor.svelte.js';
 
@@ -20,7 +21,9 @@
   // Colours). Pending (dispatched, waiting for a run id) is queued: the
   // active colour, like running. A cache hit keeps the completed border;
   // the footer's CACHED pill tells it apart. Partial (some samples failed)
-  // takes the failed colour; its glyph and tally tell it apart.
+  // takes the failed colour; its glyph and tally tell it apart. Cleared (a
+  // draft-mode step whose draft's results were cleared) is not a run
+  // status: it is drawn as not run, and its footer says why.
   const borderColors: Record<RunStatus, string> = {
     idle: 'var(--border-node)',
     pending: 'var(--status-active)',
@@ -30,6 +33,7 @@
     failed: 'var(--status-failed)',
     cancelled: 'var(--status-cancelled)',
     mixed: 'var(--status-failed)',
+    cleared: 'var(--border-node)',
   };
   // Small text in failed and cancelled uses the ink shade.
   const labelColors: Partial<Record<RunStatus, string>> = {
@@ -64,16 +68,21 @@
     const n = data.refusals?.length ?? 0;
     return `${n} issue${n === 1 ? '' : 's'}`;
   });
+  // The banner line under the pointer names this node (or a link refusal's
+  // other end is this node): an outline marks which node it means.
+  let highlighted = $derived($refusalHighlight.has(id));
   let statusColor = $derived(borderColors[liveStatus] ?? 'var(--border-node)');
   let borderColor = $derived(refused ? 'var(--status-failed)' : statusColor);
   let labelColor = $derived(labelColors[liveStatus] ?? statusColor);
-  let plainBorder = $derived(liveStatus === 'idle' && !refused);
+  let isCleared = $derived(liveStatus === 'cleared');
+  let plainBorder = $derived((liveStatus === 'idle' || isCleared) && !refused);
+  let clearedTitle = $derived(data.clearedReason ? `Results cleared: ${data.clearedReason}` : 'Results cleared');
   let borderWidth = $derived(plainBorder ? '1px' : '2px');
   let glowStyle = $derived(plainBorder ? '' : `--glow-c: ${borderColor};`);
 
   // Draft mode (SOP canvas-colours, Drafts): the draft node and every node
   // downstream of it draw a dashed border in the status colour (neutral
-  // when not run, failed while refused), with a DRAFT MODE flag: solid on
+  // when not run or cleared, failed while refused), with a DRAFT MODE flag: solid on
   // the draft, an outline on the steps after it.
   let isDraft = $derived(isDraftNode(data));
   let draftMode = $derived(isSystemNode ? undefined : draftModeOf($nodesStore, $edgesStore).get(id));
@@ -165,7 +174,9 @@
 
 {#if isSystemNode}
   <!-- ═══ System Node (Input Selector / Run Reference) ═══ -->
-  <div class="custom-node system-node" class:sel-glow={selected} class:glow-neutral={selected} style="border: {borderWidth} solid {borderColor};">
+  <div class="custom-node system-node" class:sel-glow={selected} class:glow-neutral={selected}
+       class:refusal-highlight={highlighted} data-refusal-highlight={highlighted ? '' : undefined}
+       style="border: {borderWidth} solid {borderColor};">
     <button class="delete-btn" onclick={handleDelete} title="Delete node">&#10005;</button>
     <div class="node-header system-header">
       <div class="system-icon">
@@ -295,7 +306,8 @@
 {:else}
   <!-- ═══ Method Node (existing) ═══ -->
   <div class="custom-node" class:dash-2={!!draftMode} class:draft-node={isDraft} class:draft-mode-node={!!draftMode}
-       class:sel-glow={selected} class:glow-neutral={selected && plainBorder} style={methodBorderStyle}>
+       class:sel-glow={selected} class:glow-neutral={selected && plainBorder}
+       class:refusal-highlight={highlighted} data-refusal-highlight={highlighted ? '' : undefined} style={methodBorderStyle}>
     <button class="delete-btn" onclick={handleDelete} title="Delete node">&#10005;</button>
     {#if draftMode}
       <span class="draft-flag-wrap">
@@ -428,10 +440,14 @@
       <!-- One status, in this slot: refused, then invalid, then the run outcome. -->
       {#if refused}
         <span class="status-label node-problem" style="color: var(--status-failed-ink);"
-              title={data.refusals!.join('\n')} data-testid="node-refused">&#9888; refused · {refusalCount}</span>
+              title={data.refusals!.map(line => refusalText(line, $nodesStore)).join('\n')} data-testid="node-refused">&#9888; refused · {refusalCount}</span>
       {:else if invalidReason}
         <span class="status-label node-problem" style="color: var(--status-failed-ink);"
               title={invalidReason} data-testid="draft-invalid">&#9888; invalid</span>
+      {:else if isCleared}
+        <!-- Not a run outcome: no "· latest kept", no pill, no tally. -->
+        <span class="status-label node-cleared" style="color: var(--marker-light);"
+              title={clearedTitle} data-testid="node-cleared">&#8709; results cleared</span>
       {:else if statusLabel}
         <span class="status-label" class:is-pending={liveStatus === 'pending'} style="color: {labelColor};">
           {#if liveStatus === 'completed' || liveStatus === 'cached'}&#10003;{:else if liveStatus === 'failed'}&#10007;{:else if liveStatus === 'running'}&#8635;{:else if liveStatus === 'mixed'}&#9680;{:else if liveStatus === 'pending'}&#9679;{:else if liveStatus === 'cancelled'}&#9632;{/if}
@@ -460,6 +476,11 @@
     font-family: 'Segoe UI', sans-serif;
     cursor: pointer;
     position: relative;
+  }
+  /* The node a hovered banner line names: an outline clear of the border. */
+  .custom-node.refusal-highlight {
+    outline: 2px solid var(--status-failed-ink);
+    outline-offset: 4px;
   }
   .delete-btn {
     position: absolute;
@@ -589,6 +610,11 @@
      failed ink, the reasons on hover. */
   .node-problem {
     font-weight: 600;
+    cursor: help;
+    white-space: nowrap;
+  }
+  /* Results cleared: the reason on hover. */
+  .node-cleared {
     cursor: help;
     white-space: nowrap;
   }

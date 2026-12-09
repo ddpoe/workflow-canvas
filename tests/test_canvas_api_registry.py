@@ -102,9 +102,13 @@ PASSING_CHECKS = [
                       "notCopied": ["notes.md"], "advice": not_copied_message(["notes.md"]),
                       "message": ""},
                      True, id="write"),
-        pytest.param("", FileNotFoundError("no script"), 404, {"detail": "no script"},
+        pytest.param("", FileNotFoundError("no script"), 404,
+                     {"kind": "not_found", "message": "no script", "reasons": [],
+                      "hint": None},
                      True, id="registration-not-found"),
-        pytest.param("", ValueError("bad contract"), 400, {"detail": "bad contract"},
+        pytest.param("", ValueError("bad contract"), 400,
+                     {"kind": "invalid_input", "message": "bad contract", "reasons": [],
+                      "hint": None},
                      True, id="registration-invalid"),
     ],
 )
@@ -130,7 +134,7 @@ def test_method_registration_dry_runs_or_writes_after_passing_pre_checks(
     assert resp.json() == expected_body
     expected_calls = (
         [{"method_dir": Path("good"), "module_name": MODULE, "method_name": None,
-          "assume_yes": True, "planned": "t0"}]
+          "script_name": None, "assume_yes": True, "planned": "t0"}]
         if registers else []
     )
     assert registration_calls == expected_calls

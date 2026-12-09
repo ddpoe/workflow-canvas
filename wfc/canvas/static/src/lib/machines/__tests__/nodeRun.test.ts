@@ -227,4 +227,39 @@ describe('nodeRunActor', () => {
     expect(actor.getSnapshot().value).toBe('idle');
     actor.stop();
   });
+
+  it('RESTORE puts an idle node straight into its end state; a node already queued ignores it', () => {
+    const idle = makeActor();
+    idle.start();
+    idle.send({ type: 'RESTORE', outcome: { type: 'CLEARED', clearedReason: 'results deleted' } });
+    expect(idle.getSnapshot().value).toBe('cleared');
+    expect(idle.getSnapshot().status).toBe('done');
+    expect(idle.getSnapshot().context.clearedReason).toBe('results deleted');
+
+    const queued = makeActor();
+    queued.start();
+    queued.send({ type: 'RUN', jobId: 'j' });
+    queued.send({ type: 'RESTORE', outcome: { type: 'RUN_FAILED', error_message: 'boom' }, runId: 'r' });
+    expect(queued.getSnapshot().value).toBe('queued');
+    idle.stop();
+    queued.stop();
+  });
+
+  it('NO_RECORD takes a queued node back to idle; an ended node keeps its state', () => {
+    const queued = makeActor();
+    queued.start();
+    queued.send({ type: 'RUN', jobId: 'j' });
+    queued.send({ type: 'NO_RECORD' });
+    expect(queued.getSnapshot().value).toBe('idle');
+
+    const ended = makeActor();
+    ended.start();
+    ended.send({ type: 'RUN', jobId: 'j' });
+    ended.send({ type: 'HEARTBEAT', runId: 'r' });
+    ended.send({ type: 'RUN_OK', tally: { running: 0, completed: 1, failed: 0 } });
+    ended.send({ type: 'NO_RECORD' });
+    expect(ended.getSnapshot().value).toBe('succeeded');
+    queued.stop();
+    ended.stop();
+  });
 });

@@ -5,7 +5,8 @@
  * method's detail payload and its version export, the registration POST
  * behind the register modal's check and its confirmation, the filesystem
  * browse its method form picks a directory from, the env sub-tab's list and
- * package lookups, the Colour picker's check and save, and the Drafts
+ * package lookups, the env dialog's builds (plan, start, read, cancel and the
+ * log stream), the Colour picker's check and save, and the Drafts
  * group's routes (list, add, Update, check, detail, Remove, the draft run,
  * its zip and Delete outputs).
  *
@@ -17,6 +18,8 @@
  */
 import { rememberModuleColors } from '../shared/moduleColor.svelte.js';
 import type { components } from '../types/api.js';
+import { isRefusal } from '../shared/refusal.js';
+import { failureMessage, readResponse, routeError } from '../shared/fetchJson.js';
 
 // ---------- Response types ----------
 
@@ -331,14 +334,9 @@ export async function fetchRegistrySamples(): Promise<SampleRow[]> {
 
 // ---------- Module colours ----------
 
-/** The `detail` of an error body as a string: its text, or the raw body. */
+/** A failed response's message (`shared/fetchJson.ts`): the refusal's, or `HTTP <status>: <text>`. */
 async function errorDetail(resp: Response): Promise<string> {
-  const text = await resp.text();
-  try {
-    const parsed = JSON.parse(text);
-    if (parsed && typeof parsed.detail === 'string') return parsed.detail;
-  } catch { /* not JSON */ }
-  return `HTTP ${resp.status}: ${text}`;
+  return (await routeError(resp)).message;
 }
 
 /**
@@ -350,7 +348,7 @@ async function errorDetail(resp: Response): Promise<string> {
  *
  * Returns:
  *     The check, or the reason the server gave for a value that is not a
- *     colour (its 400 detail).
+ *     colour (its 400 refusal's message).
  */
 export async function checkModuleColor(color: string): Promise<ColorCheckOutcome> {
   const resp = await fetch('/api/registry/modules/color-check', {
@@ -373,7 +371,7 @@ export async function checkModuleColor(color: string): Promise<ColorCheckOutcome
  *
  * Returns:
  *     The module as the server now lists it; the check's result when the
- *     server refused the colour (a 400 with a `ColorRefusalBody`); or the
+ *     server refused the colour (a 400 refusal carrying the `check`); or the
  *     error text of any other failure.
  */
 export async function setModuleColor(name: string, color: string | null): Promise<ModuleColorSave> {
@@ -387,15 +385,12 @@ export async function setModuleColor(name: string, color: string | null): Promis
     rememberModuleColors([module]);
     return { ok: true, module };
   }
-  const text = await resp.text();
-  try {
-    const parsed = JSON.parse(text);
-    if (resp.status === 400 && parsed?.detail && typeof parsed.detail === 'object') {
-      return { ok: false, refusal: parsed.detail as ColorCheck };
-    }
-    if (parsed && typeof parsed.detail === 'string') return { ok: false, error: parsed.detail };
-  } catch { /* not JSON */ }
-  return { ok: false, error: `HTTP ${resp.status}: ${text}` };
+  const { text, body } = await readResponse(resp);
+  const check = (body as { check?: unknown } | null)?.check;
+  if (resp.status === 400 && check && typeof check === 'object') {
+    return { ok: false, refusal: check as ColorCheck };
+  }
+  return { ok: false, error: failureMessage(resp.status, text, body) };
 }
 
 // ---------- Method detail and export ----------
@@ -410,8 +405,8 @@ export async function setModuleColor(name: string, color: string | null): Promis
  *     version: The version's content identity; omitted, the newest version.
  *
  * Returns:
- *     The detail payload, or the `HTTP <status>: <text>` message the row
- *     renders instead.
+ *     The detail payload, or the failure's message the row renders
+ *     instead (`errorDetail`).
  */
 export async function fetchMethodDetail(
   mod: string,
@@ -422,9 +417,7 @@ export async function fetchMethodDetail(
   const resp = await fetch(
     `/api/registry/methods/${encodeURIComponent(mod)}/${encodeURIComponent(meth)}/detail${query}`
   );
-  if (!resp.ok) {
-    return { ok: false, error: `HTTP ${resp.status}: ${await resp.text()}` };
-  }
+  if (!resp.ok) return { ok: false, error: await errorDetail(resp) };
   return { ok: true, detail: await resp.json() };
 }
 
@@ -443,26 +436,6 @@ export async function fetchMethodDetail(
 export function methodExportUrl(mod: string, meth: string, version: string): string {
   return `/api/registry/methods/${encodeURIComponent(mod)}/${encodeURIComponent(meth)}`
     + `/export?version=${encodeURIComponent(version)}`;
-}
-
-/**
- * The error a non-2xx response becomes.
- *
- * Args:
- *     resp: The failed response.
- *
- * Returns:
- *     An `HTTP <status>: <detail>` error: the body's `detail` when it is a
- *     JSON `HTTPException` shape, the raw text otherwise.
- */
-async function httpError(resp: Response): Promise<Error> {
-  const text = await resp.text();
-  let detail = text;
-  try {
-    const parsed = JSON.parse(text);
-    if (parsed && typeof parsed.detail === 'string') detail = parsed.detail;
-  } catch { /* not JSON */ }
-  return new Error(`HTTP ${resp.status}: ${detail}`);
 }
 
 // ---------- Registration ----------
@@ -515,14 +488,12 @@ export async function registerRecord(
  *         empty string lists that root.
  *
  * Returns:
- *     The resolved path and its entries, or the `HTTP <status>: <text>`
- *     message the browse modal renders instead.
+ *     The resolved path and its entries, or the failure's message the
+ *     browse modal renders instead (`errorDetail`).
  */
 export async function browseFilesystem(path: string): Promise<BrowseResult> {
   const resp = await fetch(`/api/fs/browse?path=${encodeURIComponent(path)}`);
-  if (!resp.ok) {
-    return { ok: false, error: `HTTP ${resp.status}: ${await resp.text()}` };
-  }
+  if (!resp.ok) return { ok: false, error: await errorDetail(resp) };
   const body = await resp.json();
   return { ok: true, path: body.path, entries: body.entries };
 }
@@ -536,11 +507,11 @@ export async function browseFilesystem(path: string): Promise<BrowseResult> {
  *     The env rows, empty when the body carries none.
  *
  * Raises:
- *     Error: `HTTP <status>: <text>` on a non-2xx response.
+ *     RouteError: On a non-2xx response (`shared/fetchJson.ts`).
  */
 export async function fetchEnvs(): Promise<EnvRow[]> {
   const resp = await fetch('/api/registry/envs');
-  if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${await resp.text()}`);
+  if (!resp.ok) throw await routeError(resp);
   const body = await resp.json();
   return body.envs ?? [];
 }
@@ -555,15 +526,154 @@ export async function fetchEnvs(): Promise<EnvRow[]> {
  *     The package payload for that spec.
  *
  * Raises:
- *     Error: `HTTP <status>: <detail>` on a non-2xx response, e.g. the 409
- *         for a captures folder changed outside wfc (a package list that no
- *         longer matches the env's record, or an unreadable image.json), whose
- *         detail names the remedy: register the env again under a new name.
+ *     RouteError: On a non-2xx response (`shared/fetchJson.ts`), e.g. the
+ *         409 refusal for a captures folder changed outside wfc (a package
+ *         list that no longer matches the env's record, or an unreadable
+ *         image.json), whose message names the remedy: register the env
+ *         again under a new name.
  */
 export async function fetchEnvPackages(spec: string): Promise<PackagesResponse> {
   const resp = await fetch(`/api/registry/envs/${encodeURIComponent(spec)}/packages`);
-  if (!resp.ok) throw await httpError(resp);
+  if (!resp.ok) throw await routeError(resp);
   return resp.json();
+}
+
+// ---------- Env builds ----------
+
+/** What to register: `wfc register-env`'s arguments, by their CLI names. */
+export type EnvBuildRequest = components['schemas']['EnvBuildRequestBody'];
+/** An env build as the routes report it (its state, step, log path, dependants). */
+export type EnvBuild = components['schemas']['EnvBuildOut'];
+/** A build's plan: its checks, and the token the build carries. */
+export type EnvBuildPlan = components['schemas']['EnvBuildPlanOut'];
+
+/**
+ * Why an env-build route refused: the refusal's `kind` and `message`, and for
+ * `build_running` the build of the name that runs. A failure that is not a
+ * refusal (a wire error, a body that is not one) has the kind `http`.
+ */
+export type EnvBuildRefusal = {
+  status: number;
+  kind: string;
+  message: string;
+  running?: EnvBuild | null;
+};
+
+/** An env-build call's answer, or its refusal. */
+export type EnvBuildResult<T> = { ok: true; value: T } | { ok: false; refusal: EnvBuildRefusal };
+
+/** A response as an `EnvBuildResult`: its body, or the refusal it carries. */
+async function envBuildResult<T>(resp: Response): Promise<EnvBuildResult<T>> {
+  const { text, body } = await readResponse(resp);
+  if (resp.ok) return { ok: true, value: body as T };
+  if (isRefusal(body)) {
+    const running = (body as { running?: EnvBuild | null }).running ?? null;
+    return { ok: false, refusal: { status: resp.status, kind: body.kind, message: body.message, running } };
+  }
+  return { ok: false, refusal: { status: resp.status, kind: 'http', message: failureMessage(resp.status, text, body) } };
+}
+
+/** A wire failure (the server did not answer) as a refusal. */
+function wireRefusal(err: unknown): { ok: false; refusal: EnvBuildRefusal } {
+  return { ok: false, refusal: { status: 0, kind: 'http', message: err instanceof Error ? err.message : String(err) } };
+}
+
+/** POST a JSON body to an env-build route. */
+async function postEnvBuild<T>(url: string, body?: unknown): Promise<EnvBuildResult<T>> {
+  try {
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    return await envBuildResult<T>(resp);
+  } catch (err) {
+    return wireRefusal(err);
+  }
+}
+
+/**
+ * Plan an env build: Environments' checks (the name, the arguments, an
+ * existing env, the registry name, a running build of the name, Docker;
+ * `envBuildForm.ts`'s `CHECK_LABEL` words each one) and the token the
+ * build carries. Nothing is written. A failing check is in the plan
+ * (`ok: false`, its `message`), not refused.
+ *
+ * Args:
+ *     request: What to register.
+ *
+ * Returns:
+ *     The plan, or the refusal of a request the route could not read.
+ */
+export function planEnvBuild(request: EnvBuildRequest): Promise<EnvBuildResult<EnvBuildPlan>> {
+  return postEnvBuild<EnvBuildPlan>('/api/registry/envs/plan', request);
+}
+
+/**
+ * Start an env build with its plan's token. The server answers once the
+ * build is claimed; it runs on the server whether or not the dialog stays
+ * open.
+ *
+ * Args:
+ *     request: What to register: the request the plan was made for.
+ *     token: The plan's token.
+ *
+ * Returns:
+ *     The build, or the refusal (`token_stale` when the request or the env
+ *     changed since the plan, `build_running` naming the running build, and
+ *     the others the route lists).
+ */
+export function startEnvBuild(request: EnvBuildRequest, token: string): Promise<EnvBuildResult<EnvBuild>> {
+  return postEnvBuild<EnvBuild>('/api/registry/envs/build', { ...request, token });
+}
+
+/**
+ * Read one env build: its state (`interrupted` for one whose process is
+ * gone) and its current step.
+ *
+ * Args:
+ *     buildId: The build's id.
+ *
+ * Returns:
+ *     The build, or the refusal (404 for an unknown id).
+ */
+export async function fetchEnvBuild(buildId: string): Promise<EnvBuildResult<EnvBuild>> {
+  try {
+    return await envBuildResult<EnvBuild>(await fetch(`/api/registry/envs/builds/${encodeURIComponent(buildId)}`));
+  } catch (err) {
+    return wireRefusal(err);
+  }
+}
+
+/**
+ * Cancel an env build this server runs; nothing is recorded. The server
+ * answers once the build ended, or with it still `running` past its wait.
+ *
+ * Args:
+ *     buildId: The build's id.
+ *
+ * Returns:
+ *     The build (`noop` when it had already ended), or the refusal (409
+ *     `build_not_here` for a build another process runs).
+ */
+export function cancelEnvBuild(buildId: string): Promise<EnvBuildResult<EnvBuild>> {
+  return postEnvBuild<EnvBuild>(`/api/registry/envs/builds/${encodeURIComponent(buildId)}/cancel`);
+}
+
+/**
+ * Open the stream of a build's log: `stdout` events, one per line, then a
+ * `terminal` event with the build's state. A dropped stream reconnects by
+ * itself and resumes after the last line it had. The caller attaches its
+ * own handlers and closes it.
+ *
+ * Args:
+ *     buildId: The build's id.
+ *
+ * Returns:
+ *     The open EventSource.
+ */
+export function openEnvBuildLogStream(buildId: string): EventSource {
+  return new EventSource(`/api/registry/envs/builds/${encodeURIComponent(buildId)}/stream-logs?full=1`);
 }
 
 // ---------- Drafts ----------

@@ -197,7 +197,7 @@ def test_an_edited_draft_runs_without_update_and_one_mismatch_gets_one_verdict(
     with _engine() as canvas_launches:
         resp = client.post("/api/workflow/run", json=document)
     assert resp.status_code == 400, resp.text
-    assert resp.json()["detail"].split("\n") == expected
+    assert resp.json()["message"].split("\n") == expected
     assert canvas_launches == [] and not _active_jobs
     with _engine() as cli_launches:
         refused = run_cli("run-pipeline", "--pipeline", str(pipeline_file))

@@ -55,7 +55,7 @@ from typing import Any
 
 from .. import layout
 from ..storage import replace_file
-from .pipeline_record import ProcessIdentity, process_identity
+from ..storage.lock_file import ProcessIdentity, process_identity
 
 #: Seconds two readings of one machine's boot time may differ by and still
 #: name the same boot: a platform derives it from the clock and the uptime,

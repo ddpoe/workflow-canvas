@@ -14,6 +14,7 @@ before the marker check can see it does so through ``on_candidate``.
 """
 from __future__ import annotations
 
+import os
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -21,6 +22,28 @@ from .tree import marker_path, marker_relpath
 
 #: The environment variable that overrides the walk.
 ROOT_ENV_VAR = "WFC_PROJECT_ROOT"
+
+
+def same_path(a: str | os.PathLike[str], b: str | os.PathLike[str]) -> bool:
+    """Return whether two paths name the same folder or file.
+
+    The one answer to "is this the same project folder" (and the same
+    database file): both are compared as real paths, links followed and a
+    relative spelling made absolute, case-folded where the platform folds
+    case. A path that cannot be resolved names nothing.
+
+    Args:
+        a: A path, in any spelling.
+        b: Another path, in any spelling.
+
+    Returns:
+        Whether both resolve to the same place.
+    """
+    try:
+        return (os.path.normcase(os.path.realpath(os.fspath(a)))
+                == os.path.normcase(os.path.realpath(os.fspath(b))))
+    except (OSError, RuntimeError, ValueError):
+        return False
 
 
 def root_candidates(start: Path) -> Iterator[Path]:

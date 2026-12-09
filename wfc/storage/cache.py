@@ -1115,7 +1115,8 @@ class ViewProbe:
     """Which view tier works from the cache into one directory wfc makes views in.
 
     Attributes:
-        target: ``samples`` (restored samples) or ``checkouts``.
+        target: ``samples`` (restored samples), ``sample-copies`` (samples'
+            read copies) or ``checkouts``.
         directory: The directory probed (the nearest existing one).
         tier: ``reflink``, ``hardlink`` or ``copy``.
         reason: For a copy, why no link was made; None otherwise.
@@ -1136,10 +1137,11 @@ def _nearest_existing(path: Path) -> Path:
 
 @task(purpose="Probe which view tier works between the cache and the directories "
               "wfc makes views in, with a scratch file each, writing nothing else",
-      inputs="the project root; its cache, sample workspace and checkouts directories",
+      inputs="the project root; its cache, sample workspace, sample copies and "
+             "checkouts directories",
       outputs="one ViewProbe per directory: the tier, and why a copy when it is one")
 def probe_view_tiers(project_dir: Path | str) -> list[ViewProbe]:
-    """Try each view tier from the cache into the sample workspace and the checkouts.
+    """Try each view tier from the cache into the sample workspace, the sample copies and the checkouts.
 
     A directory not created yet is probed at its nearest existing ancestor,
     which is where it will be created. The scratch files are removed again.
@@ -1148,7 +1150,8 @@ def probe_view_tiers(project_dir: Path | str) -> list[ViewProbe]:
         project_dir: Root directory of the wfc project.
 
     Returns:
-        A :class:`ViewProbe` for ``samples`` and one for ``checkouts``.
+        A :class:`ViewProbe` for ``samples``, ``sample-copies`` and
+        ``checkouts``, in that order.
 
     Raises:
         OSError: A scratch file could not be written.
@@ -1157,6 +1160,7 @@ def probe_view_tiers(project_dir: Path | str) -> list[ViewProbe]:
     src_dir = _nearest_existing(_cache_dir(root))
     probes: list[ViewProbe] = []
     for target, directory in (("samples", layout.samples_dir(root)),
+                              ("sample-copies", layout.sample_copies_dir(root)),
                               ("checkouts", layout.checkouts_dir(root))):
         dst_dir = _nearest_existing(directory)
         found = links.probe_pair(src_dir, dst_dir)

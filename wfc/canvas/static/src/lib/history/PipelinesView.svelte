@@ -6,16 +6,7 @@
    * Hosts the [Open in Canvas ↗] button per pipeline (Action 1).
    */
   import { pipelineRuns, loadRuns } from './historyStore.js';
-  import { canvasPipelineId } from '../builder/pipeline.js';
   import PipelineRow from './PipelineRow.svelte';
-
-  // The "current canvas pipelineId" gates the running-block.
-  // Single source of truth: the `canvasPipelineId` store, written on
-  // submit (machine), Action 1 (PipelineRow), and cleared on Action 2,
-  // Toolbar upload, Clear, and Reset. All four gate call sites
-  // (PipelineRow, RunDetailPanel handlers ×2, Toolbar) read this
-  // same store.
-  let currentCanvasPipelineId = $derived($canvasPipelineId);
 </script>
 
 <div class="pipelines-view">
@@ -34,7 +25,7 @@
       <span class="right">Actions</span>
     </div>
     {#each $pipelineRuns as row (row.pipelineId)}
-      <PipelineRow {row} {currentCanvasPipelineId} />
+      <PipelineRow {row} />
     {/each}
   {/if}
 </div>

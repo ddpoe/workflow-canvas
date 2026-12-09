@@ -24,6 +24,7 @@ from typing import Any
 from axiom_annotations import AutoStep, Step, task
 
 from ..contracts import COLLAPSED_SAMPLE
+from ..contracts.refusal import Refusal, mention, mention_list, refusal_about
 from .link_names import link_name_errors, links_named_by_slot
 from .model import PipelineDef, StepDef
 from .order import topo_sort_steps
@@ -37,6 +38,7 @@ from .validation import (
     nameless_link_errors,
     second_selector_errors,
     single_input_errors,
+    unnamed_output_errors,
     unwired_input_errors,
 )
 from .variables import param_sets_refusal
@@ -163,12 +165,12 @@ class UncheckedLinkError(ValueError):
     def __init__(self, source: str, target: str):
         self.source = source
         self.target = target
-        super().__init__(
-            f"Node '{target}': the link from '{source}' does not name the "
-            f"input it feeds, and nothing here says which input that is. Run "
-            f"the pipeline with wfc run-pipeline, which names the input or "
-            f"refuses the link; or set \"target_slot\" on the link."
-        )
+        super().__init__(refusal_about(
+            target, "the link from ", mention(source),
+            " does not name the input it feeds, and nothing here says which "
+            "input that is. Run the pipeline with wfc run-pipeline, which "
+            "names the input or refuses the link; or set \"target_slot\" on "
+            "the link.", other_node_id=source))
 
 
 def inbound_wiring(document: dict, node_id: str,
@@ -375,6 +377,12 @@ def parse_document(document: dict,
     refusal = param_sets_refusal(raw)
     if refusal is not None:
         raise ValueError(refusal)
+    # A link with an end that is not a node, in the words the structure
+    # check refuses it with (both ends named).
+    from .validation import unknown_link_end_errors
+    dangling = unknown_link_end_errors(all_nodes, links)
+    if dangling:
+        raise ValueError(dangling[0])
     param_sets = raw.get("param_sets") or {}
     explicit_combos = raw.get("explicit_combos", None)
     # The input each link feeds, by the one reading (a link naming no slot
@@ -436,11 +444,10 @@ def parse_document(document: dict,
         for n in nodes:
             nid = str(n["id"])
             if nid not in original_targets:
-                raise ValueError(
-                    f"Method node '{nid}' (method={n['method']}) has no incoming "
-                    f"edges and cannot be a pipeline root. Add an input_selector "
-                    f"or run_reference system node upstream of this method node."
-                )
+                raise ValueError(refusal_about(
+                    nid, "has no incoming edges and cannot be a pipeline root. Add "
+                    "an input_selector or run_reference system node upstream "
+                    "of this method node.", noun="Method node", method=f"method={n['method']}", as_subject=True))
 
     # Capture direct fan-in upstreams (method_raw_id → selector_raw_id) before
     # filtering selector→method links. Each method that consumes a fan-in
@@ -560,10 +567,10 @@ def parse_document(document: dict,
         # ``container:<name>`` / bare manifest name passes through untouched.
         step_env = n.get("env") or n.get("env_strategy")
         if not step_env:
-            raise ValueError(
+            raise ValueError(Refusal(
                 f"env required (pixi/conda/byo): node '{raw_id}' "
-                f"(method={method}) declares no env"
-            )
+                f"(method={method}) declares no env", raw_id,
+                parts=("declares no env; an env is required (pixi/conda/byo)",)))
 
         steps.append(StepDef(
             method_name=method,
@@ -930,6 +937,11 @@ def check_legality(parsed: ParsedDocument, contract_map: dict | None = None) -> 
     if contract_map:
         errors.extend(link_slot_errors(parsed.nodes, parsed.links, contract_map))
 
+    # A link naming no output out of a method that declares several -- the
+    # rule, and the message, structural validation gives.
+    if contract_map:
+        errors.extend(unnamed_output_errors(parsed.nodes, parsed.links, contract_map))
+
     # A link naming no input into a method that does not declare exactly
     # one -- the rule, and the message, structural validation gives.
     if contract_map:
@@ -1037,19 +1049,21 @@ def propagate_collapse(parsed: ParsedDocument) -> None:
                 if up in step_by_nid and not step_by_nid[up].sample_collapsed
             ]
             if per_sample_upstreams:
-                raise ValueError(
-                    f"Method node '{step.node_id}' (method={step.method_name}) "
-                    f"is sample-collapsed (it consumes a fan-in input_selector, "
-                    f"directly or through a collapsed upstream) but also "
-                    f"consumes the per-sample outputs of upstream method "
-                    f"step(s) {per_sample_upstreams}: a collapsed step cannot "
+                raise ValueError(refusal_about(
+                    step.node_id,
+                    "is sample-collapsed (it consumes a fan-in input_selector, "
+                    "directly or through a collapsed upstream) but also "
+                    "consumes the per-sample outputs of upstream method "
+                    "step(s) [", *mention_list(per_sample_upstreams, quoted=True),
+                    "]: a collapsed step cannot "
                     f"consume per-sample outputs of an upstream method step. "
                     f"Collapse is decided per node, so this node would run "
                     f"once at sample '{COLLAPSED_SAMPLE}' while its upstream "
                     f"runs once per sample. Bundling an upstream method's "
                     f"per-sample outputs is not supported; feed the fan-in "
-                    f"selector and the per-sample chain into separate nodes."
-                )
+                    f"selector and the per-sample chain into separate nodes.",
+                    noun="Method node", method=f"method={step.method_name}",
+                    as_subject=True))
 
 
 # =============================================================================

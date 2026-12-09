@@ -118,28 +118,12 @@ def test_claim_refuses_an_input_that_resolves_to_no_row(cli, tmp_project, monkey
         "the refusal must land before a Run or MethodVersion row is written"
     )
 
-    口 = Step(step_num=3, name="Claim whose entry names no output of a "
-                              "multi-output upstream",
-             purpose="Two recorded outputs and no named source slot is an "
-                     "ambiguous wiring; an unqualified part would let two "
-                     "different wirings share a key")
+    # A link naming no output of a method that declares several is the
+    # document's to decide: the check and the load refuse it
+    # (tests/test_unnamed_output_link.py), not the claim.
     seed_sample_row("registered_sample")
-    ambiguous = completed_run(
-        tmp_project, monkeypatch=monkeypatch, method="two_outputs",
-        module="refuse_mod", sample="up",
-        outputs={"left": ".csv", "right": ".csv"}).run_id
-    before = _row_counts()
-    with pytest.raises(ValueError) as excinfo:
-        pre_run(method_name="refuse_method", module_name="refuse_mod",
-                sample="registered_sample", params={"k": 1},
-                parent_run_ids=[f"data:{ambiguous}"],
-                git_commit=_COMMIT, nid="consumer_node")
-    message = str(excinfo.value)
-    assert str(ambiguous) in message
-    assert "left" in message and "right" in message
-    assert _row_counts() == before
 
-    口 = Step(step_num=4, name="A claim over registered inputs registers",
+    口 = Step(step_num=3, name="A claim over registered inputs registers",
              purpose="The refusals are about unresolvable inputs, not about "
                      "the claim path itself")
     flag, run_id = pre_run(

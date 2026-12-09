@@ -151,7 +151,7 @@ def ended_process(start):
     Returns:
         The ``ProcessIdentity`` the process had while it ran.
     """
-    from wfc.execution.pipeline_record import process_identity
+    from wfc.storage.lock_file import process_identity
 
     proc = start()
     identity = process_identity(proc.pid)
@@ -171,7 +171,7 @@ def wait_until_gone(pid: int, timeout: float = 5.0) -> None:
         pid: The process id.
         timeout: Seconds to wait before failing the test.
     """
-    from wfc.execution.pipeline_record import process_identity
+    from wfc.storage.lock_file import process_identity
 
     deadline = time.monotonic() + timeout
     while process_identity(pid).created is not None:

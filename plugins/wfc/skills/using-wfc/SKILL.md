@@ -9,13 +9,13 @@ Workflow Canvas (`wfc`) runs computational pipelines reproducibly: each step run
 
 ## Check the versions
 
-These skills are written for **wfc 0.8.1**. At the start of a task, run `wfc --version` (or ask the user for it) and compare:
+These skills are written for **wfc 0.9.0b1**. At the start of a task, run `wfc --version` (or ask the user for it) and compare:
 
 - **`wfc` is not found** (`command not found`, `not recognized`): follow **When `wfc` is not found** below before anything else. It is usually installed where this shell doesn't look.
 - **The same version** (or a pre-release of it): carry on.
 - **A newer wfc**: these skills may not know its new commands, or that a known issue below is fixed. Tell the user once that the wfc plugin looks out of date, and give the update for their agent. In Claude Code: `/plugin marketplace update workflow-canvas`, then `/plugin`, the Installed tab, wfc, Update now, then `/reload-plugins` (from a shell: `claude plugin marketplace update workflow-canvas` and `claude plugin update wfc@workflow-canvas`). In Codex: `codex plugin marketplace upgrade workflow-canvas`, then a new thread. Update it only when the user says yes, and then only with the shell form. Until it is updated, trust `wfc <command> --help` and the docs for the installed version over these skills.
 - **An older patch of the same release** (the first two numbers match, such as 0.8.0 when these skills name 0.8.1): carry on, the commands are the same. Mention once that a newer patch is out, with the upgrade line below.
-- **An older wfc**: commands these skills describe may not exist yet. Suggest an upgrade in the environment wfc is installed in: `python -m pip install -U workflow-canvas` with that environment's Python, or `uv pip install -U workflow-canvas` from the project folder when its `.venv` has no pip (uv makes one without it unless asked). Run it only when the user agrees; until then, use only what `wfc <command> --help` lists. When the version doesn't move, that environment's Python is not 3.12 (**When `wfc` is not found**, step 2): the fix is a new environment (step 5 there), made with the old one deactivated first.
+- **An older wfc**: these skills may describe commands, options and fixes it doesn't have. Read what changed between the two versions in the CHANGELOG (`https://github.com/ddpoe/workflow-canvas/blob/main/CHANGELOG.md`), and until the versions match use only what `wfc <command> --help` lists. Offer the user two ways on: install the version these skills name in the environment wfc is installed in, `python -m pip install "workflow-canvas==<version>"` with that environment's Python, or `uv pip install "workflow-canvas==<version>"` from the project folder when its `.venv` has no pip (uv makes one without it unless asked); naming the version installs a pre-release too. Or keep their wfc: then read the skills written for it, at its release tag (`https://raw.githubusercontent.com/ddpoe/workflow-canvas/v<their version>/plugins/wfc/skills/<skill>/SKILL.md`; every release and pre-release has one), and follow those over these; when you can't fetch it, work from `--help` and the CHANGELOG. Run the install only when the user agrees. When the version doesn't move, that environment's Python is not 3.12 (**When `wfc` is not found**, step 2): the fix is a new environment (step 5 there), made with the old one deactivated first. If the plugin's `wfc` MCP server fails to start, an older wfc without `wfc mcp` is the likely cause.
 
 ## The model
 
@@ -63,6 +63,10 @@ Run `wfc <command> --help` for every flag. `wfc --help` does not list some hidde
 | `wfc cache` | `prune`, `push` and `archive` the stored outputs |
 | `wfc verify` | Re-hashes everything wfc stores and lists what is not as recorded |
 | `wfc share` | Lists what a collaborator would be missing, with the command that fixes each item |
+
+## wfc's MCP tools or the command line
+
+When wfc's MCP tools are connected (`guide`, `start_canvas`, `builder`, `draw` and the rest), use them for what touches the canvas the user has open: reading and drawing the Builder's pipeline, checking it, and running and watching it there. Call their `guide` first. Use the `wfc` command for everything else, as this skill describes.
 
 ## Rules that matter
 
@@ -181,20 +185,19 @@ Useful pages under that root: `tutorials/getting-started.html`, `how-to/build-yo
 
 If a page is missing or there is no network, work from this skill and `wfc <command> --help`, which always matches the installed version. Shortly after a pre-release, `/en/latest/` can still show the previous release's pages; when a page disagrees with `--help` or with what the installed wfc prints, the installed wfc is right, and say so to the user.
 
-## Known issues in 0.8.1
+## Known issues in 0.9.0b1
 
-These are known wfc bugs in 0.8.1, each with the release planned to fix it. When `wfc --version` is 0.8.1, use the workaround and tell the user you are doing so; when it is newer, try the plain way first. On 0.8.0 or 0.8.0.post1 these apply too, and that version has more, all fixed in 0.8.1: when something fails there, read that version's Known Issues page (`https://workflow-canvas.readthedocs.io/en/v<version>/reference/known-issues.html`), use its workaround, and suggest upgrading (**Check the versions**).
+These are known wfc bugs in 0.9.0b1, each with the release planned to fix it. When `wfc --version` is 0.9.0b1, use the workaround and tell the user you are doing so; when it is newer, try the plain way first. On 0.8.1 or earlier these apply too, and that version has more, fixed since: when something fails there, read that version's Known Issues page (`https://workflow-canvas.readthedocs.io/en/v<version>/reference/known-issues.html`), use its workaround, and suggest upgrading (**Check the versions**).
 
 - **`wfc register-env <name> conda:<env> --dry-run` is refused** on Windows and macOS (`--dry-run cannot show an installed conda env's recipe on this host …`). Register it without `--dry-run`; it shows each phase and keeps a log. No fix is planned yet.
 - **Two projects on one computer that register an env under the same name lose each other's image** (`wfc list-envs` shows `missing`; `env '<name>': its image sha256:… is not on this machine and was never pushed to a registry`). Give every env a name of its own, such as `<project>-<env>`; `wfc demo`'s env and a tutorial's `first-pipeline` are the same name in every project. A project that lost its image registers the env again under a name of its own, points its methods' `env:` at it and registers them again; the old name would take the image from the other project. No fix is planned yet.
 - **A step that reads several runs through references runs once per sample** when those runs were made for different samples: History shows one run of the step per sample, each over all the referenced runs. On a first run each computes, so it takes longer; on a rerun each reuses its own. Tell the user they can ignore the extra runs. Planned for 0.9.0.
 - **A step can't combine the outputs of a step that runs once per sample** (`… is sample-collapsed … a collapsed step cannot consume per-sample outputs of an upstream method step.`). Run the per-sample steps as one pipeline, then combine their runs in a second pipeline with a run-reference node for each run. Planned for 0.9.0.
 - **A pipeline fails with `Snakemake could not lock the project directory.`** and the message ends `If nothing is running in this project, delete the folder .snakemake/locks and run again.` It happens after a lock from before 0.8.1, one left by a Snakemake wfc did not start, or a run inside WSL or a container that restarted mid-run. Check that nothing is running in the project (`wfc runs`, the canvas History), then ask the user before deleting that folder once. No fix is planned.
-- **A pipeline that shares a sample with a pipeline already running in the project fails before any step** (`… wfc left its lock in place because pipeline <id> may still be running here.`), even when every step would be a cache hit. Wait for the first to end, or ask the user whether to stop it (`wfc cancel`), then run again. Never delete `.snakemake/locks` while the other pipeline runs. Planned for 0.9.0.
 - **Two machines cloned from one image that keep the same machine id and name, sharing a project folder, can remove each other's lock.** Don't run one project from two such machines at the same time. No fix is planned.
 - **The canvas page that watched a run can show a step with several samples as finished after its first sample**, and **after Stop it stops updating**, so a cached step whose other samples were cancelled stays cached there. Tell the user to reload the page or look at the pipeline's runs in History; `wfc runs --pipeline <id>` gives the same from the shell. No fix is planned yet.
-- **An ended pipeline opened in the canvas from History shows no run statuses.** Read the outcome in History or with `wfc runs --pipeline <id>`. Planned for 0.9.0.
 - **A canvas page whose server stopped stays on queued or running and says nothing.** Start `wfc canvas` again (only when the user asks, as **Rules that matter** says) and read the outcome in History or with `wfc runs --pipeline <id>`. No fix is planned yet.
+- **`--params` is refused in Windows PowerShell 5.1** (`--params is not JSON …`): PowerShell 5.1 drops the double quotes inside single quotes, so `'{"n": 3}'` reaches wfc as `{n: 3}`. It hits `wfc run-method … --params` and the `wfc jupyter` line at the top of a session's starter notebook. In PowerShell 5.1 write each inner `"` as `\"` (`--params '{\"n\": 3}'`), or run the command in PowerShell 7 or Git Bash. No fix is planned yet.
 
 ## If wfc itself seems wrong
 

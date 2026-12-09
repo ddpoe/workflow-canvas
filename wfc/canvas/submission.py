@@ -1,7 +1,8 @@
 """Submitting a pipeline document: the ``submit-pipeline`` workflow and its background run.
 
 ``submit_pipeline`` takes the canvas's document and the served project and
-returns the pipeline id and the step map. It refuses an empty document, gates
+returns the pipeline id and the step map. It answers a repeated caller-chosen
+id with the pipeline already launched under it, refuses an empty document, gates
 on run readiness, substitutes the document's variables, enriches it, writes
 the frozen document and the editable form, then registers the job and starts
 ``run_in_background`` on a thread. The run route is the HTTP wrapper around it.
@@ -13,8 +14,8 @@ run reads at call time; both import from Execution lazily.
 from __future__ import annotations
 
 import json
+import shutil
 import threading
-import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -70,8 +71,11 @@ class RunNotReady(SubmissionRefused):
 
 def _draft_refusal_out(refusal) -> dict[str, Any]:
     """One of Execution's ``DraftNodeRefusal`` as the API spells it (``DraftRefusal``)."""
+    from wfc.contracts.refusal import message_parts
+
     return {"nodeId": refusal.node_id, "draft": refusal.draft, "kind": refusal.kind,
-            "message": refusal.message, "reasons": list(refusal.reasons),
+            "message": refusal.message, "messageParts": message_parts(refusal.message),
+            "reasons": list(refusal.reasons),
             "pipelineId": refusal.pipeline_id, "pipelineName": refusal.pipeline_name}
 
 
@@ -91,6 +95,10 @@ class DraftRunRefused(SubmissionRefused):
                         "refusals": refusals}
 
 
+class PipelineIdRefused(SubmissionRefused):
+    """The caller's pipeline id is not in the form the server mints."""
+
+
 @dataclass(frozen=True)
 class SubmittedPipeline:
     """A submitted pipeline: its id and its step map.
@@ -98,10 +106,52 @@ class SubmittedPipeline:
     Attributes:
         pipeline_id: The pipeline id, which is also the job id.
         step_map: Each canvas node id mapped to its method name.
+        existing: True when the caller's id named a pipeline already launched
+            in the project, so this submission started nothing.
     """
 
     pipeline_id: str
     step_map: dict[str, str]
+    existing: bool = False
+
+
+def _existing_pipeline(project_root: Path, pipeline_id: str,
+                       pipeline: PipelineInput) -> SubmittedPipeline:
+    """The pipeline a repeated caller-chosen id names, as a submission answers it.
+
+    Its step map is the one its job entry holds while this server runs it,
+    else the one its frozen document gives (after a canvas restart), else,
+    while a concurrent submission of the same id has claimed the run
+    directory but not yet written the document, the repeated request's own.
+
+    Args:
+        project_root: The served project's root.
+        pipeline_id: The repeated id, whose run directory exists.
+        pipeline: The repeated request's document.
+
+    Returns:
+        The existing pipeline, marked ``existing``.
+    """
+    from ..execution import frozen_step_map
+
+    job = _active_jobs.get(pipeline_id) or {}
+    step_map = (job.get("step_map")
+                or frozen_step_map(project_root, pipeline_id)
+                or {n.id: n.method for n in pipeline.nodes})
+    return SubmittedPipeline(pipeline_id=pipeline_id, step_map=step_map, existing=True)
+
+
+def _write_frozen_document(path: Path, document: dict[str, Any]) -> None:
+    """Write the prepared document the run reads (its frozen ``pipeline.json``).
+
+    Args:
+        path: Layout's frozen-document path in the claimed run directory.
+        document: The prepared, enriched document.
+
+    Raises:
+        OSError: The file could not be written.
+    """
+    path.write_text(json.dumps(document, indent=2), encoding="utf-8")
 
 
 def _enrich_pipeline(pipeline: PipelineInput) -> dict[str, Any]:
@@ -178,12 +228,15 @@ def _readiness_payload(check) -> dict[str, Any]:
         check: A :class:`wfc.execution.CheckResult` with a non-``ok`` status.
 
     Returns:
-        ``{"kind": ..., "message": ..., "hint": ...}``.
+        ``{"kind": ..., "message": ..., "hint": ...}``: the message and hint
+        in Execution's one not-ready wording, as the terminal says them.
     """
+    from ..execution import not_ready_hint, not_ready_message
+
     return {
         "kind": f"not_runnable_{check.name}",
-        "message": check.message,
-        "hint": check.fix_hint,
+        "message": not_ready_message(check),
+        "hint": not_ready_hint(check),
     }
 
 
@@ -304,13 +357,16 @@ def submitted_document(pipeline: PipelineInput) -> dict[str, Any]:
 
 
 @workflow(
-    purpose="Submit a pipeline document: refuse an empty one, gate on run "
+    purpose="Submit a pipeline document: answer a repeated caller-chosen id "
+            "with its pipeline, refuse an empty document, gate on run "
             "readiness, substitute its variables, enrich it, run the draft "
             "preflight (each draft read again, refused naming its nodes), "
             "write the frozen document and the editable form, then register "
             "the job and start the background run",
-    inputs="The canvas's pipeline document and the served project's root",
-    outputs="The pipeline id and the step map. Raises SubmissionRefused (or "
+    inputs="The canvas's pipeline document (optionally carrying the caller's "
+           "id for the new pipeline) and the served project's root",
+    outputs="The pipeline id, the step map and whether the pipeline already "
+            "existed. Raises SubmissionRefused (or PipelineIdRefused, "
             "RunNotReady, or DraftRunRefused from the draft preflight) before "
             "anything is written or started",
 )
@@ -320,6 +376,12 @@ def submit_pipeline(pipeline: PipelineInput, project_root: Path) -> SubmittedPip
     Multiple pipelines may run concurrently; each gets its own
     pipeline_id-scoped run directory and job entry.
 
+    A caller may choose the new pipeline's id (``pipeline.pipeline_id``), so
+    a request it repeats after a dropped connection starts nothing twice:
+    when a pipeline of that id was already launched in the project (its run
+    directory is there, whichever server or command launched it), that
+    pipeline is returned and nothing is checked, written or started.
+
     Args:
         pipeline: The canvas's pipeline document. Its node params and param
             sets are replaced in place by their substituted values.
@@ -327,9 +389,12 @@ def submit_pipeline(pipeline: PipelineInput, project_root: Path) -> SubmittedPip
             against it, not the process cwd.
 
     Returns:
-        The pipeline id and the step map (node id to method name).
+        The pipeline id, the step map (node id to method name) and whether
+        the id named a pipeline that already existed.
 
     Raises:
+        PipelineIdRefused: The caller's id is not in the form the server
+            mints.
         RunNotReady: Docker or git is not ready; carries the kind-tagged payload.
         SubmissionRefused: The preparation refuses the document: it has no
             nodes, names a variable it does not declare or whose value fails
@@ -342,13 +407,30 @@ def submit_pipeline(pipeline: PipelineInput, project_root: Path) -> SubmittedPip
         DraftRunRefused: The draft preflight refuses a draft node; carries
             each refused node's reason.
     """
-    口 = Step(step_num=1, name="Refuse an empty document",
+    口 = Step(step_num=1, name="Answer a repeated id",
+             purpose="A caller-chosen id must have the form the server mints; "
+                     "one whose pipeline was already launched in the project "
+                     "returns that pipeline, before any check, write or thread",
+             critical="Existence is the run directory on disk (Execution's "
+                      "pipeline_exists), so a repeat is answered across a "
+                      "canvas restart and for a pipeline the CLI launched")
+    from ..execution import is_minted_pipeline_id, new_pipeline_id, pipeline_exists
+    chosen_id = pipeline.pipeline_id
+    if chosen_id is not None:
+        if not is_minted_pipeline_id(chosen_id):
+            raise PipelineIdRefused(
+                f"The pipeline id '{chosen_id}' is not in the form wfc mints: "
+                "a lowercase hyphenated version-4 UUID.")
+        if pipeline_exists(project_root, chosen_id):
+            return _existing_pipeline(Path(project_root), chosen_id, pipeline)
+
+    口 = Step(step_num=2, name="Refuse an empty document",
              purpose="A document with no nodes is refused before any probe, "
                      "write or thread")
     if not pipeline.nodes:
         raise SubmissionRefused("Pipeline has no nodes")
 
-    口 = Step(step_num=2, name="Gate on run readiness",
+    口 = Step(step_num=3, name="Gate on run readiness",
              purpose="Probe Docker, then git against the served project (not the "
                      "process cwd), through the readiness checks `wfc doctor` "
                      "shares; a failing probe refuses with its kind-tagged payload "
@@ -364,12 +446,12 @@ def submit_pipeline(pipeline: PipelineInput, project_root: Path) -> SubmittedPip
     if git_check.status == "fail":
         raise RunNotReady(_readiness_payload(git_check))
 
-    口 = Step(step_num=3, name="Keep the submitted form",
+    口 = Step(step_num=4, name="Keep the submitted form",
              purpose="The document as submitted, variables and {$var} refs "
                      "intact, is what History's reopen rehydrates")
     pre_sub_dict = submitted_document(pipeline)
 
-    口 = AutoStep(step_num=4, name="Prepare the document")
+    口 = AutoStep(step_num=5, name="Prepare the document")
     from ..execution.prepare import prepare_document
     try:
         pipeline_json = prepare_document(pre_sub_dict)
@@ -378,23 +460,38 @@ def submit_pipeline(pipeline: PipelineInput, project_root: Path) -> SubmittedPip
 
     from ..execution.draft import DraftLaunchRefusedError, preflight_drafts
     try:
-        口 = AutoStep(step_num=5, name="The draft preflight")
+        口 = AutoStep(step_num=6, name="The draft preflight")
         preflight_drafts(pipeline_json, Path(project_root).resolve())
     except DraftLaunchRefusedError as exc:
         raise DraftRunRefused([_draft_refusal_out(r) for r in exc.refusals]) from exc
 
-    口 = Step(step_num=6, name="Write the frozen document and the editable form",
-             purpose="Mint the pipeline id, create its run directory through "
-                     "Layout, write the enriched pipeline.json the run reads, and "
-                     "write the submitted form as pipeline.editable.json for "
-                     "History's reopen (best-effort)")
-    pipeline_id = str(uuid.uuid4())
+    口 = Step(step_num=7, name="Write the frozen document and the editable form",
+             purpose="Take the caller's id or mint one, claim its run directory "
+                     "through Layout, write the enriched pipeline.json the run "
+                     "reads, and write the submitted form as "
+                     "pipeline.editable.json for History's reopen (best-effort)",
+             critical="A caller's id claims its run directory with an exclusive "
+                      "create, so of two concurrent requests with one id only "
+                      "the first starts a run; the other returns its pipeline. "
+                      "A frozen-document write that fails gives the claim back "
+                      "(removes the directory), so a retry starts the pipeline")
+    pipeline_id = chosen_id or new_pipeline_id()
 
     pipeline_dir = layout.pipeline_run_dir(Path(project_root), pipeline_id)
-    pipeline_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        pipeline_dir.mkdir(parents=True, exist_ok=chosen_id is None)
+    except FileExistsError:
+        return _existing_pipeline(Path(project_root), pipeline_id, pipeline)
 
-    pipeline_path = pipeline_dir / "pipeline.json"
-    pipeline_path.write_text(json.dumps(pipeline_json, indent=2), encoding="utf-8")
+    pipeline_path = layout.pipeline_doc_path(Path(project_root), pipeline_id)
+    try:
+        _write_frozen_document(pipeline_path, pipeline_json)
+    except OSError:
+        # The claim is this request's alone: give it back, so a retry of the
+        # same id starts the pipeline instead of answering `existing` for a
+        # run directory that holds no document.
+        shutil.rmtree(pipeline_dir, ignore_errors=True)
+        raise
 
     # Persist the pre-substitution form so History "Open in canvas" can
     # rehydrate the Pipeline Variables panel and per-row binding chips.
@@ -412,7 +509,7 @@ def submit_pipeline(pipeline: PipelineInput, project_root: Path) -> SubmittedPip
     except OSError:
         pass  # Sidecar is best-effort; submission still proceeds.
 
-    口 = Step(step_num=7, name="Register the job and start the run",
+    口 = Step(step_num=8, name="Register the job and start the run",
              purpose="Build the step map, install the job entry (thread, step "
                      "map, log directory, no error, no process, no cancel), then "
                      "start the background run",

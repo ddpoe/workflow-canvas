@@ -4,7 +4,8 @@
   a traceback summarised to its exception line).
 
   The Inspector shows it above its tabs and the run detail panel inside its
-  hero. Its failed tint, rule and outline are the colour SOP's side-panel
+  hero; the env dialog shows it, under its own title, for a failed build or
+  a refusal. Its failed tint, rule and outline are the colour SOP's side-panel
   error box (Governing Rule, outside nodes and cards); See output is a
   control, so it is the controls blue, never red beside a status pill.
 -->
@@ -17,15 +18,17 @@
     /** Opens the Output tab; the button is left out without it. */
     onSeeOutput?: () => void;
     testid: string;
+    /** The heading; a run's step by default (the env dialog names a build). */
+    title?: string;
   }
 
-  let { message, onSeeOutput, testid }: Props = $props();
+  let { message, onSeeOutput, testid, title = 'This step failed' }: Props = $props();
 </script>
 
 <div class="err-box" data-testid={testid}>
   <div class="err-box-head">
     <span class="err-box-icon" aria-hidden="true">✗</span>
-    <span class="err-box-title">This step failed</span>
+    <span class="err-box-title">{title}</span>
     {#if onSeeOutput}
       <button type="button" class="see-output" onclick={onSeeOutput}>See output ›</button>
     {/if}

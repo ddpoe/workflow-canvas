@@ -119,6 +119,33 @@ export function newCanvasGeneration(): void {
   canvasGeneration.update(n => n + 1);
 }
 
+// ---------- Canvas-level pipeline identity ----------
+//
+// The "what pipeline did the user just submit (or load) into THIS canvas?"
+// source of truth.  Read by `runningOnCanvas`, so a load over the canvas
+// says when the pipeline it replaces is still running — scoped to the
+// current canvas's pipelineId, NOT to whatever historical run the user
+// happens to be inspecting in RunDetailPanel.
+//
+// Population rules:
+//   - On submit success: written by the pipelineRun machine's
+//     `submitting.onDone` to the new pipeline_id (= job_id from the
+//     /api/workflow/run response).
+//   - On Action 1 (Open pipeline in Canvas): callers set this to the
+//     loaded pipeline's id immediately after `loadPipeline(json)`.
+//   - On Action 2 (Open lineage in Canvas): callers clear to null —
+//     the synthesized lineage is not yet a submitted pipeline.
+//   - On Action 3 (Reference in Canvas / graft): unchanged (graft does
+//     not change the canvas's pipeline identity).
+//   - On Toolbar JSON upload, Clear, dispatchReset: cleared to null —
+//     uploaded JSONs / fresh canvas have no submitted pipeline_id.
+//   - On undo and redo: the snapshot's id comes back with its canvas
+//     (`undo.ts`), so a later load still names a pipeline that runs.
+//
+// It is *canvas* state, not history state: historyStore.ts owns the
+// history list, the Builder's stores own the canvas's authoring identity.
+export const canvasPipelineId = writable<string | null>(null);
+
 /**
  * Delete nodes, every edge touching them, and the selection if it was one of
  * them.
@@ -145,6 +172,7 @@ export function clearRunState(): Promise<void> {
     for (const n of $nodes) {
       n.data.runStatus = 'idle';
       n.data.runTally = undefined;
+      n.data.clearedReason = undefined;
     }
     return [...$nodes];
   });

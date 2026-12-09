@@ -380,6 +380,50 @@ def test_restore_rule_is_emitted_from_the_handed_hash_table(tmp_path):
     assert "SAMPLE_HASHES" not in bare
 
 
+def test_two_pipelines_over_one_sample_declare_no_path_in_common(tmp_path):
+    """Each pipeline's plan restores its samples under its own marker.
+
+    The engine refuses a plan whose files meet another running plan's
+    locked outputs. Two pipelines over the same sample, a per-sample reader
+    and a fan-in bundle carrier alike, must declare no file in common, so
+    neither is refused for the other.
+    """
+    import re
+
+    from wfc import layout
+    from wfc.graph import PipelineDef, StepDef
+    from wfc.orchestration import generate_snakefile
+
+    reader = StepDef(method_name="preprocess", module_name="data_prep", params={},
+                     depends_on=[], node_id="read", output_ext=".csv",
+                     selector_slot="data")
+    carrier = StepDef(method_name="csv_merge", module_name="csv_tools", params={},
+                      depends_on=[], node_id="merge", output_ext=".csv",
+                      inputs={"sources": []}, sample_collapsed=True,
+                      collapsed_samples=["S1"])
+    pipeline = PipelineDef(steps=[reader, carrier], samples=["S1"])
+    hashes = {"S1": "a" * 32}
+
+    def declared(pipeline_id: str) -> tuple[str, set[str]]:
+        text = generate_snakefile(pipeline, str(tmp_path), pipeline_id=pipeline_id,
+                                  sample_hashes=hashes)
+        # Every file a rule declares is a marker or a sentinel: a dotfile.
+        return text, set(re.findall(r'"(\.wfc/[^"]+/\.[a-z_]+)"', text))
+
+    first, first_paths = declared("pipe-a")
+    _second, second_paths = declared("pipe-b")
+    assert first_paths and second_paths
+    assert first_paths & second_paths == set()
+
+    marker = layout.pipeline_sample_ready_relpath("pipe-a", "{sample}")
+    restore_rule = first.split("rule restore_sample:")[1].split("\nrule ")[0]
+    assert f'output: "{marker}"' in restore_rule
+    read_rule = first.split("rule read:")[1].split("\nrule ")[0]
+    assert marker in read_rule
+    merge_rule = first.split("rule merge:")[1].split("\nrule ")[0]
+    assert layout.pipeline_sample_ready_relpath("pipe-a", "S1") in merge_rule
+
+
 # =============================================================================
 # Push/pull round-trip for samples
 # =============================================================================

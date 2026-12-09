@@ -5,58 +5,19 @@ the run route accepts and returns one row per target with its status, the
 reason on a blocked row, the source run on a cached or outputs-missing row,
 and each output's location. A document the load refuses is data in the
 response (``blocked_reason``); one the validator refuses is an HTTP 400
-naming every refusal, as the run route answers it.
+naming every refusal, as the run route answers it. The answer's shape is
+``wfc.canvas.cache_status_view``'s, which the validate route shares.
 """
 
 from __future__ import annotations
 
-from typing import Literal
+from fastapi import APIRouter
 
-from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
-
-from ..models import PipelineInput
+from ..cache_status_view import cache_status_response
+from ..models import CacheStatusResponse, PipelineInput
+from ..refusals import refuse
 
 router = APIRouter()
-
-
-class CacheStatusOutput(BaseModel):
-    """Where one output of the source run can be read from."""
-
-    slot: str
-    location: Literal["local", "remote", "missing"]
-
-
-class CacheStatusRowModel(BaseModel):
-    """One target's predicted status.
-
-    ``key`` is ``<node id>::<sample>::<variant>``, the key the canvas
-    projection gives the same row.
-    """
-
-    key: str
-    node_id: str
-    sample: str
-    variant: str
-    status: Literal[
-        "cached_local", "cached_remote", "outputs_missing",
-        "new_step_changed", "new_upstream_reruns", "blocked",
-    ]
-    reason: str | None = None
-    cache_key: str | None = None
-    source_run_id: int | None = None
-    source_nid: str | None = None
-    outputs: list[CacheStatusOutput] = []
-    #: True for a draft-mode step (a draft or a step downstream of one):
-    #: always new, never looked up in the cache.
-    draft_mode: bool = False
-
-
-class CacheStatusResponse(BaseModel):
-    """Every target's row, or the load's refusal that blocks them all."""
-
-    rows: list[CacheStatusRowModel]
-    blocked_reason: str | None = None
 
 
 @router.post("/api/wfc/cache-status", response_model=CacheStatusResponse)
@@ -73,24 +34,5 @@ def post_cache_status(pipeline: PipelineInput) -> CacheStatusResponse:
     try:
         report = cache_status(submitted_document(pipeline))
     except PipelineRefusedError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return CacheStatusResponse(
-        rows=[
-            CacheStatusRowModel(
-                key=row.key,
-                node_id=row.node_id,
-                sample=row.sample,
-                variant=row.variant,
-                status=row.status,
-                reason=row.reason,
-                cache_key=row.cache_key,
-                source_run_id=row.source_run_id,
-                source_nid=row.source_nid,
-                outputs=[CacheStatusOutput(slot=slot, location=location)
-                         for slot, location in row.outputs],
-                draft_mode=row.draft_mode,
-            )
-            for row in report.rows
-        ],
-        blocked_reason=report.blocked_reason,
-    )
+        raise refuse(400, "invalid_input", str(exc)) from exc
+    return cache_status_response(report)

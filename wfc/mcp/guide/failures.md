@@ -1,0 +1,8 @@
+A refused call comes back as an error, "Error executing tool <name>: " followed by what failed and what to do next. Do what it says, and tell the user when it needs them.
+
+- **The canvas is not running.** Call `start_canvas`, then the call again, unless the error says the work started or names its id: then follow that id with `status`, as the error says.
+- **The canvas serves another project.** The refusal names both projects. Tell the user; another project's canvas is theirs to stop, and only they can give this project its own port, in wfc-mcp's configuration. Once they have, call `start_canvas`.
+- **The check refused the document.** Each reason names its node. Fix the document and `check` it again before you draw or run.
+- **A call ran out of time.** The error names the request and its limit. When the call changes something, the canvas may still finish it: look with `status`, `list` or `builder` before you send it again. `run` and `register_env` give what they start an id of their own: when the connection drops, wfc-mcp sends the start once more with that id, which starts nothing twice; when no answer comes even so, the error names the id, and `status` with it tells whether it started. A wait (`wait_seconds`) that fails after the start says the work started: follow its id with `status`; calling `run` or `register_env` again would start it twice.
+- **An unknown argument.** The error names it. Read the tool's parameters and call it again.
+- **An error that says nothing about what to do** is a bug in wfc. Tell the user what you called and what came back; `info` names this server's log, which holds the details.

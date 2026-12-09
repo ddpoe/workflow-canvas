@@ -8,14 +8,12 @@
   import type { WfcRun } from './historyApi.js';
   import {
     confirmReplaceIfDirty,
-    checkRunningBlock,
     graftRunReference,
-    loadPipeline,
+    loadIntoCanvas,
     canvasPipelineId,
   } from '../builder/pipeline.js';
   import { showFlash, nodes } from '../builder/stores.js';
   import { graftToastState, centerOnNodeRequest, fitPipelineRequest } from '../shared/uiState.js';
-  import { get } from 'svelte/store';
 
   interface Props {
     run: WfcRun;
@@ -25,22 +23,14 @@
 
   // ---------- Load-in-Canvas action handlers (Actions 2, 3) ----------
 
-  // Current-canvas pipelineId.  Read from the `canvasPipelineId` store:
-  // the running-block is scoped to the *user's current canvas*, not
-  // whatever historical run is currently being inspected, so a row from
-  // a still-running pipeline whose canvas the user has moved on from
-  // does not block Actions 2 & 3.
-  function currentCanvasPipelineId(): string | null {
-    return get(canvasPipelineId);
-  }
-
   async function handleOpenLineage(): Promise<void> {
     if (!run) return;
-    if (await checkRunningBlock(currentCanvasPipelineId())) return;
     if (!(await confirmReplaceIfDirty(`lineage of run #${run.id}`))) return;
     try {
       const json = await fetchLineagePipeline(run.id);
-      const loading = loadPipeline(json);
+      // One undo step; a canvas whose pipeline is still running is replaced
+      // with the still-running notice.
+      const loading = loadIntoCanvas(json);
       // Action 2: synthesized lineage is NOT a submitted pipeline, so
       // clear the canvas pipelineId.  Subsequent gates correctly treat
       // the canvas as having no in-flight identity.
@@ -59,8 +49,7 @@
 
   async function handleReferenceInCanvas(): Promise<void> {
     if (!run) return;
-    if (await checkRunningBlock(currentCanvasPipelineId())) return;
-    // No dirty-confirm: graft is additive.
+    // No dirty-confirm: graft is additive, and a running pipeline keeps running.
     const newNodeId = graftRunReference(run.id);
     // Drive the styled GraftToast. [Jump to node] selects the new
     // node and asks App.svelte to center the canvas on it. The

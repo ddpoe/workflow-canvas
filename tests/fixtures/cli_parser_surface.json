@@ -121,6 +121,49 @@
       "required": false
     }
   ],
+  "wfc cache pull": [
+    {
+      "choices": null,
+      "default": "==SUPPRESS==",
+      "dest": "help",
+      "nargs": 0,
+      "option_strings": [
+        "-h",
+        "--help"
+      ],
+      "required": false
+    },
+    {
+      "choices": null,
+      "default": null,
+      "dest": "run_id",
+      "nargs": null,
+      "option_strings": [
+        "--run"
+      ],
+      "required": false
+    },
+    {
+      "choices": null,
+      "default": null,
+      "dest": "samples",
+      "nargs": null,
+      "option_strings": [
+        "--sample"
+      ],
+      "required": false
+    },
+    {
+      "choices": null,
+      "default": null,
+      "dest": "slot",
+      "nargs": null,
+      "option_strings": [
+        "--slot"
+      ],
+      "required": false
+    }
+  ],
   "wfc cache push": [
     {
       "choices": null,
@@ -188,6 +231,16 @@
     },
     {
       "choices": null,
+      "default": false,
+      "dest": "no_open",
+      "nargs": 0,
+      "option_strings": [
+        "--no-open"
+      ],
+      "required": false
+    },
+    {
+      "choices": null,
       "default": 8500,
       "dest": "port",
       "nargs": null,
@@ -213,6 +266,16 @@
       "nargs": 0,
       "option_strings": [
         "--reload"
+      ],
+      "required": false
+    },
+    {
+      "choices": null,
+      "default": false,
+      "dest": "verbose",
+      "nargs": 0,
+      "option_strings": [
+        "--verbose"
       ],
       "required": false
     }
@@ -256,6 +319,56 @@
       "nargs": null,
       "option_strings": [
         "--project-root"
+      ],
+      "required": false
+    }
+  ],
+  "wfc close-sessions": [
+    {
+      "choices": null,
+      "default": null,
+      "dest": "ids",
+      "nargs": "*",
+      "option_strings": []
+    },
+    {
+      "choices": null,
+      "default": false,
+      "dest": "all_sessions",
+      "nargs": 0,
+      "option_strings": [
+        "--all"
+      ],
+      "required": false
+    },
+    {
+      "choices": null,
+      "default": false,
+      "dest": "assume_yes",
+      "nargs": 0,
+      "option_strings": [
+        "--yes"
+      ],
+      "required": false
+    },
+    {
+      "choices": null,
+      "default": false,
+      "dest": "disconnected",
+      "nargs": 0,
+      "option_strings": [
+        "--disconnected"
+      ],
+      "required": false
+    },
+    {
+      "choices": null,
+      "default": "==SUPPRESS==",
+      "dest": "help",
+      "nargs": 0,
+      "option_strings": [
+        "-h",
+        "--help"
       ],
       "required": false
     }
@@ -442,7 +555,7 @@
       "choices": null,
       "default": null,
       "dest": "env",
-      "nargs": null,
+      "nargs": "?",
       "option_strings": []
     },
     {
@@ -451,6 +564,16 @@
       "dest": "cmd",
       "nargs": "...",
       "option_strings": []
+    },
+    {
+      "choices": null,
+      "default": null,
+      "dest": "env_flag",
+      "nargs": null,
+      "option_strings": [
+        "--env"
+      ],
+      "required": false
     },
     {
       "choices": null,
@@ -696,6 +819,16 @@
     },
     {
       "choices": null,
+      "default": null,
+      "dest": "env_flag",
+      "nargs": null,
+      "option_strings": [
+        "--env"
+      ],
+      "required": false
+    },
+    {
+      "choices": null,
       "default": "==SUPPRESS==",
       "dest": "help",
       "nargs": 0,
@@ -722,6 +855,36 @@
       "nargs": null,
       "option_strings": [
         "--module"
+      ],
+      "required": false
+    },
+    {
+      "choices": null,
+      "default": false,
+      "dest": "no_open",
+      "nargs": 0,
+      "option_strings": [
+        "--no-open"
+      ],
+      "required": false
+    },
+    {
+      "choices": null,
+      "default": null,
+      "dest": "notebook",
+      "nargs": null,
+      "option_strings": [
+        "--notebook"
+      ],
+      "required": false
+    },
+    {
+      "choices": null,
+      "default": null,
+      "dest": "notebook_dir",
+      "nargs": null,
+      "option_strings": [
+        "--notebook-dir"
       ],
       "required": false
     },
@@ -762,6 +925,16 @@
       "nargs": null,
       "option_strings": [
         "--sample"
+      ],
+      "required": false
+    },
+    {
+      "choices": null,
+      "default": false,
+      "dest": "verbose",
+      "nargs": 0,
+      "option_strings": [
+        "--verbose"
       ],
       "required": false
     }
@@ -858,6 +1031,29 @@
       "required": false
     }
   ],
+  "wfc mcp": [
+    {
+      "choices": null,
+      "default": "==SUPPRESS==",
+      "dest": "help",
+      "nargs": 0,
+      "option_strings": [
+        "-h",
+        "--help"
+      ],
+      "required": false
+    },
+    {
+      "choices": null,
+      "default": null,
+      "dest": "project_root",
+      "nargs": null,
+      "option_strings": [
+        "--project-root"
+      ],
+      "required": false
+    }
+  ],
   "wfc pipeline-summary": [
     {
       "choices": null,
@@ -879,6 +1075,79 @@
         "--pipeline-id"
       ],
       "required": true
+    }
+  ],
+  "wfc pipelines": [
+    {
+      "choices": null,
+      "default": false,
+      "dest": "as_json",
+      "nargs": 0,
+      "option_strings": [
+        "--json"
+      ],
+      "required": false
+    },
+    {
+      "choices": null,
+      "default": "==SUPPRESS==",
+      "dest": "help",
+      "nargs": 0,
+      "option_strings": [
+        "-h",
+        "--help"
+      ],
+      "required": false
+    },
+    {
+      "choices": null,
+      "default": 50,
+      "dest": "limit",
+      "nargs": null,
+      "option_strings": [
+        "--limit"
+      ],
+      "required": false
+    },
+    {
+      "choices": null,
+      "default": null,
+      "dest": "method",
+      "nargs": null,
+      "option_strings": [
+        "--method"
+      ],
+      "required": false
+    },
+    {
+      "choices": null,
+      "default": null,
+      "dest": "pipeline_id",
+      "nargs": null,
+      "option_strings": [
+        "--pipeline"
+      ],
+      "required": false
+    },
+    {
+      "choices": null,
+      "default": null,
+      "dest": "sample",
+      "nargs": null,
+      "option_strings": [
+        "--sample"
+      ],
+      "required": false
+    },
+    {
+      "choices": null,
+      "default": null,
+      "dest": "status",
+      "nargs": null,
+      "option_strings": [
+        "--status"
+      ],
+      "required": false
     }
   ],
   "wfc prune-envs": [
@@ -1102,6 +1371,16 @@
       "nargs": null,
       "option_strings": [
         "--python"
+      ],
+      "required": false
+    },
+    {
+      "choices": null,
+      "default": false,
+      "dest": "verbose",
+      "nargs": 0,
+      "option_strings": [
+        "--verbose"
       ],
       "required": false
     }
@@ -1438,11 +1717,31 @@
     },
     {
       "choices": null,
+      "default": false,
+      "dest": "as_json",
+      "nargs": 0,
+      "option_strings": [
+        "--json"
+      ],
+      "required": false
+    },
+    {
+      "choices": null,
       "default": 4,
       "dest": "cores",
       "nargs": null,
       "option_strings": [
         "--cores"
+      ],
+      "required": false
+    },
+    {
+      "choices": null,
+      "default": false,
+      "dest": "detach",
+      "nargs": 0,
+      "option_strings": [
+        "--detach"
       ],
       "required": false
     },
@@ -1476,6 +1775,16 @@
         "--pipeline"
       ],
       "required": true
+    },
+    {
+      "choices": null,
+      "default": null,
+      "dest": "pipeline_id",
+      "nargs": null,
+      "option_strings": [
+        "--pipeline-id"
+      ],
+      "required": false
     },
     {
       "choices": null,
@@ -1697,6 +2006,29 @@
       "required": false
     }
   ],
+  "wfc sessions": [
+    {
+      "choices": null,
+      "default": false,
+      "dest": "as_json",
+      "nargs": 0,
+      "option_strings": [
+        "--json"
+      ],
+      "required": false
+    },
+    {
+      "choices": null,
+      "default": "==SUPPRESS==",
+      "dest": "help",
+      "nargs": 0,
+      "option_strings": [
+        "-h",
+        "--help"
+      ],
+      "required": false
+    }
+  ],
   "wfc share": [
     {
       "choices": null,
@@ -1727,6 +2059,16 @@
       "dest": "env",
       "nargs": "?",
       "option_strings": []
+    },
+    {
+      "choices": null,
+      "default": null,
+      "dest": "env_flag",
+      "nargs": null,
+      "option_strings": [
+        "--env"
+      ],
+      "required": false
     },
     {
       "choices": null,

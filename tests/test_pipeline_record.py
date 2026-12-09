@@ -30,7 +30,6 @@ from wfc.execution.pipeline_record import (
     cancel_requested,
     frozen_step_map,
     list_pipeline_records,
-    process_identity,
     read_pipeline_record,
     record_engine,
     remove_pipeline_record,
@@ -38,6 +37,7 @@ from wfc.execution.pipeline_record import (
     write_pipeline_record,
 )
 from wfc.persistence import Run, get_session
+from wfc.storage.lock_file import process_identity
 
 SAMPLES = ["S1", "S2"]
 

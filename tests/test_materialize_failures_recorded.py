@@ -70,7 +70,6 @@ def test_a_collapsed_fan_in_reads_each_recorded_sample_name(tmp_path_factory,
         nodes=[selector(fan_mode="in"),
                node("merge", inputs=[wire("sel", target_slot="sources")])],
         samples=["s1", "s2"],
-        sample_ready_sentinel=True,
     )
     project = build_project(scenario, root=root, monkeypatch=monkeypatch)
     for s in ("s1", "s2"):

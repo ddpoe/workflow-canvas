@@ -77,16 +77,18 @@ from ..persistence import (
     get_session,
 )
 from ..storage import end_pipeline_samples, release_finished_runs
+from ..storage.lock_file import ProcessIdentity, hold_lock_file, process_identity
 from . import claim as _claim
 from . import engine_ledger as _ledger
 from .lifecycle import _write_cancelled_rows, cancel_pipeline, fail_pipeline
-from .pipeline_outcome import store_pipeline_outcome
+from .pipeline_outcome import (
+    CANCELLED_BEFORE_LAUNCH_REASON,
+    keep_launch_ending,
+    store_pipeline_outcome,
+)
 from .pipeline_record import (
     PipelineRecord,
-    ProcessIdentity,
-    hold_lock_file,
     is_pipeline_id,
-    process_identity,
     read_pipeline_record,
     remove_pipeline_record,
     request_cancel,
@@ -318,31 +320,55 @@ def assess_pipeline(project_root: Path | str, pipeline_id: str,
     )
 
 
+class KillOutcome(enum.Enum):
+    """What a kill of a recorded process's tree came to.
+
+    Not a truth value: a caller names the outcome it means, because a
+    refused kill and a process already gone call for different actions.
+    """
+
+    #: The tree was terminated or killed without an error.
+    KILLED = "killed"
+    #: Nothing to kill: no process was recorded, it is gone, or its pid now
+    #: names another process.
+    NOT_RUNNING = "not_running"
+    #: The kill met an error (access denied, say): the tree may still run.
+    REFUSED = "refused"
+
+    def __bool__(self) -> bool:
+        raise TypeError("KillOutcome is not a truth value; compare it with "
+                        "KillOutcome.KILLED, NOT_RUNNING or REFUSED")
+
+
 @task(purpose="Kill a recorded process and its descendants, only when the live "
               "process with its pid is the one recorded: terminate the tree, "
               "then kill what is left after a grace period",
       inputs="the recorded process identity",
-      outputs="True when the tree was killed, False when the process was gone, "
-              "the pid now names another process, or the kill failed",
+      outputs="KillOutcome: killed; not running (gone, never recorded, or the "
+              "pid now names another process); or refused (the kill met an "
+              "error, and the tree may still run)",
       critical="a pid whose creation time differs is never touched; a kill "
-               "error is printed and contained, never raised")
-def kill_process_tree(identity: ProcessIdentity | None) -> bool:
+               "error is printed and contained, never raised, and is never "
+               "read as a process already gone")
+def kill_process_tree(identity: ProcessIdentity | None) -> KillOutcome:
     """Kill a recorded process's tree when the process is still the one recorded.
 
     A process that vanishes during the kill is skipped. Any other error the
     kill meets (access denied, say) is printed, the rest of the tree is
-    still tried, and the answer is False: the tree may not be dead.
+    still tried, and the answer is ``REFUSED``: the tree may not be dead.
 
     Args:
         identity: The process as recorded, or None.
 
     Returns:
-        True when the tree was terminated or killed without an error.
+        ``KILLED`` when the tree was terminated or killed without an error,
+        ``NOT_RUNNING`` when there was nothing to kill, ``REFUSED`` when the
+        kill met an error.
     """
     import psutil
 
     if probe_process(identity) is not ProcessState.ALIVE:
-        return False
+        return KillOutcome.NOT_RUNNING
     assert identity is not None
     errors: list[str] = []
 
@@ -358,11 +384,11 @@ def kill_process_tree(identity: ProcessIdentity | None) -> bool:
         parent = psutil.Process(identity.pid)
         children = parent.children(recursive=True)
     except psutil.NoSuchProcess:
-        return False
+        return KillOutcome.NOT_RUNNING
     except psutil.Error as exc:
         print(f"[kill] could not read process {identity.pid}'s tree: {exc!r}",
               file=sys.stderr)
-        return False
+        return KillOutcome.REFUSED
     procs = [*children, parent]
     for proc in procs:
         _signal(proc, "terminate")
@@ -376,8 +402,8 @@ def kill_process_tree(identity: ProcessIdentity | None) -> bool:
     if errors:
         print(f"[kill] killing process {identity.pid}'s tree met errors: "
               f"{'; '.join(errors)}", file=sys.stderr)
-        return False
-    return True
+        return KillOutcome.REFUSED
+    return KillOutcome.KILLED
 
 
 _locks: dict[str, threading.RLock] = {}
@@ -871,8 +897,12 @@ class CloseOut:
 @workflow(purpose="Close out a pipeline nothing is running any more: end its "
                   "running rows (failed as interrupted, or cancelled for the "
                   "user when a cancel was asked for), write a row for every "
-                  "target still without one, ask Storage to release what the "
-                  "pipeline held, remove its record, store its status and end, "
+                  "target still without one (a cancelled entry in its draft's "
+                  "draft-run.json for a draft-mode target, when that draft run "
+                  "is this pipeline's), ask Storage to release what the "
+                  "pipeline held, keep how it ended when it never launched "
+                  "(cancelled, or failed as interrupted), remove its record, "
+                  "store its status and end, "
                   "stop the pipeline's labelled containers, and release the "
                   "engine's lock when the engines on record are gone",
           inputs="project root, pipeline id; the pipeline's record and rows",
@@ -932,7 +962,8 @@ def close_out_pipeline(project_root: Path | str, pipeline_id: str, *,
                          "launch kept in the cache")
         doc_hash = _frozen_document_hash(project_root, pipeline_id)
 
-        口 = AutoStep(step_num=4, name="Write a row for every target without one")
+        口 = AutoStep(step_num=4, name="Write a row, or a draft-mode entry, for every "
+                                       "target without one")
         written = _write_cancelled_rows(
             pipeline_id, str(project_root), doc_hash, user_cancelled=user,
             no_cause_reason=CANCEL_REASON_INTERRUPTED)
@@ -955,10 +986,19 @@ def close_out_pipeline(project_root: Path | str, pipeline_id: str, *,
             print(f"[close-out] releasing ended runs' records raised: {exc}",
                   file=sys.stderr)
 
-        口 = AutoStep(step_num=7, name="Remove the record")
+        if not layout.pipeline_doc_path(Path(project_root), pipeline_id).exists():
+            # Its owner went before it launched (a detached pipeline whose own
+            # process never got there): no row tells how it ended, so the
+            # ending is kept, as a launch that ended on record keeps it.
+            口 = AutoStep(step_num=7, name="Keep how a pipeline that never launched ended")
+            keep_launch_ending(project_root, pipeline_id,
+                               CANCELLED_BEFORE_LAUNCH_REASON if user
+                               else INTERRUPTED_RUN_MESSAGE, cancelled=user)
+
+        口 = AutoStep(step_num=8, name="Remove the record")
         gone = remove_pipeline_record(project_root, pipeline_id)
 
-        口 = AutoStep(step_num=8, name="Store the pipeline's status and end")
+        口 = AutoStep(step_num=9, name="Store the pipeline's status and end")
         store_pipeline_outcome(project_root, pipeline_id)
 
         # A step's container outlives the engine that started it and may
@@ -967,7 +1007,7 @@ def close_out_pipeline(project_root: Path | str, pipeline_id: str, *,
         from ..environments import container_labels, stop_containers
 
         try:
-            口 = AutoStep(step_num=9, name="Stop the pipeline's containers")
+            口 = AutoStep(step_num=10, name="Stop the pipeline's containers")
             stopped = stop_containers(
                 container_labels(project_root, pipeline_id=pipeline_id))
             if stopped.error is not None:
@@ -979,7 +1019,7 @@ def close_out_pipeline(project_root: Path | str, pipeline_id: str, *,
 
         # The engine this pipeline ran was killed, or died with its owner,
         # and left its lock; best-effort, a failure is printed inside.
-        口 = AutoStep(step_num=10, name="Remove the lock files that name only "
+        口 = AutoStep(step_num=11, name="Remove the lock files that name only "
                                        "pipelines on record here as gone")
         lock = release_idle_engine_lock(project_root)
         return CloseOut(pipeline_id=pipeline_id, runs_failed=failed,
@@ -1002,6 +1042,9 @@ class CancelOutcome:
         ended_before: Whether the pipeline ended between the cancel's flag and
             its turn at the lock (another process closed it out, with the
             user's reason, or its owner finished): nothing was left to cancel.
+        kill_refused: Whether the engine's kill was refused (access denied,
+            say): the engine may still run, so nothing was cancelled or
+            closed out; the record stays, its cancel flag set.
     """
 
     pipeline_id: str
@@ -1011,6 +1054,31 @@ class CancelOutcome:
     owner_alive: bool
     close_out: CloseOut | None
     ended_before: bool = False
+    kill_refused: bool = False
+
+
+ENGINE_NOT_STOPPED_HINT = ("Stop the engine process yourself, then cancel the "
+                           "pipeline again.")
+"""What to do after a cancel whose engine kill was refused, on every surface."""
+
+
+def engine_not_stopped_message(pipeline_id: str) -> str:
+    """The words for a cancel whose engine kill was refused, on every surface.
+
+    The CLI's ``wfc cancel`` and the canvas's cancel route both say this when a
+    cancel ends with ``CancelOutcome.kill_refused`` (or the route's own kill of
+    its job's process is refused); each adds ``ENGINE_NOT_STOPPED_HINT`` in its
+    own way.
+
+    Args:
+        pipeline_id: The pipeline whose engine was not stopped.
+
+    Returns:
+        One sentence pair: the engine may still run, nothing was cancelled.
+    """
+    return (f"The engine of pipeline {pipeline_id} could not be stopped: it may "
+            f"still be running. Nothing was cancelled; its steps and its record "
+            f"are left as they are.")
 
 
 @workflow(purpose="Cancel a pipeline through its record: set the cancel flag "
@@ -1070,29 +1138,42 @@ def cancel_recorded_pipeline(project_root: Path | str, pipeline_id: str) -> Canc
         if record is not None and not record.cancel_requested:
             record = request_cancel(project_root, pipeline_id) or record
 
-        killed = False
+        killed = KillOutcome.NOT_RUNNING
         if record is not None:
-            # A kill that fails is printed and the cancel carries on: the
-            # rows still end cancelled for the user.
             try:
                 口 = AutoStep(step_num=3, name="Kill the engine's tree on identity match")
                 killed = kill_process_tree(record.engine)
-            except Exception as exc:  # noqa: BLE001 - the cancel must reach its rows
+            except Exception as exc:  # noqa: BLE001 - read as a refused kill
                 print(f"[cancel] killing pipeline {pipeline_id}'s engine raised: "
                       f"{exc!r}", file=sys.stderr)
+                killed = KillOutcome.REFUSED
+        if killed is KillOutcome.REFUSED:
+            assert record is not None  # only a kill attempted on a record is refused
+            口 = Step(step_num=4, name="Stop at a refused kill",
+                     purpose="The engine may still run and write rows, so "
+                             "nothing is closed out: the record (its cancel "
+                             "flag set) and the rows stay, and the outcome says "
+                             "the kill was refused",
+                     critical="whoever ends the pipeline later walks with the "
+                              "user's reason, read from the flag")
+            return CancelOutcome(pipeline_id=pipeline_id, had_record=True,
+                                 engine_killed=False, runs_cancelled=0,
+                                 owner_alive=probe_process(record.owner)
+                                 is ProcessState.ALIVE,
+                                 close_out=None, kill_refused=True)
 
         # After the kill, whether it raised or found nothing: a step's
         # container outlives the engine that started it. A stop that cannot
         # finish is printed and the cancel carries on.
         from ..environments import container_labels, stop_containers
 
-        口 = AutoStep(step_num=4, name="Stop the pipeline's containers")
+        口 = AutoStep(step_num=5, name="Stop the pipeline's containers")
         stopped = stop_containers(container_labels(project_root, pipeline_id=pipeline_id))
         if stopped.error is not None:
             print(f"[cancel] pipeline {pipeline_id}'s containers may still be "
                   f"running: {stopped.error}", file=sys.stderr)
 
-        口 = Step(step_num=5, name="Cancel the running rows for the user",
+        口 = Step(step_num=6, name="Cancel the running rows for the user",
                  purpose="cancel_pipeline flips each running row to cancelled "
                          "with the user reason and removes the samples the "
                          "pipeline restored")
@@ -1102,8 +1183,9 @@ def cancel_recorded_pipeline(project_root: Path | str, pipeline_id: str) -> Canc
                        and probe_process(record.owner) is ProcessState.ALIVE)
         closed: CloseOut | None = None
         if not owner_alive:
-            口 = AutoStep(step_num=6, name="Owner gone: close out with the user reason")
+            口 = AutoStep(step_num=7, name="Owner gone: close out with the user reason")
             closed = close_out_pipeline(project_root, pipeline_id, user_cancelled=True)
         return CancelOutcome(pipeline_id=pipeline_id, had_record=record is not None,
-                             engine_killed=killed, runs_cancelled=flipped,
+                             engine_killed=killed is KillOutcome.KILLED,
+                             runs_cancelled=flipped,
                              owner_alive=owner_alive, close_out=closed)

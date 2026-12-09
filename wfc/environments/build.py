@@ -276,19 +276,12 @@ def register(
     # Read before any build, so a [registry] table that cannot be read is
     # refused before Docker is asked to do anything.
     base = _registry_base(project_dir)
-    if base is not None and push:
-        # A name no registry accepts is refused here, before any Docker
-        # work, when the image would be pushed: a built image, or a byo
-        # local/ one. A byo registry image is never pushed, so never refused.
-        from .registry import push_name_problem
-
-        byo_image = strip_docker_scheme(str(source.get("image") or ""))
-        if row.builds_image or byo_image.startswith(_LOCAL_REPOSITORY_PREFIX):
-            name_problem = push_name_problem(
-                name, registering=True,
-                registered=name in manifest.get("envs", {}))
-            if name_problem is not None:
-                raise ValueError(name_problem)
+    # A name no registry accepts is refused here, before any Docker work.
+    name_problem = push_name_refusal(
+        name, base=base, backend=backend, image=source.get("image"), push=push,
+        registered=name in manifest.get("envs", {}))
+    if name_problem is not None:
+        raise ValueError(name_problem)
 
     if row.builds_image:
         口 = AutoStep(step_num=3, name="Build the image from a staged source")
@@ -712,6 +705,39 @@ def _undo_record(name: str, project_dir: Path, fingerprint: str, *,
             _restore_bytes(layout.env_capture_dir(project_dir, name, fingerprint)
                            / layout.CAPTURE_PUSHED_FILENAME, None)
     _restore_bytes(layout.env_manifest_path(project_dir), prior_manifest)
+
+
+def push_name_refusal(name: str, *, base: str | None, backend: str,
+                      image: object, push: bool, registered: bool) -> str | None:
+    """Say why registering *name* is refused for a name no registry accepts.
+
+    Only an image that would be pushed is refused: a project with a registry
+    base, without ``--no-push``, and a built image or a byo ``local/`` one.
+    A byo registry image is never pushed, so never refused.
+
+    Args:
+        name: The env name.
+        base: The project's registry base, or ``None``.
+        backend: The resolved backend.
+        image: The byo ``--image``, or ``None``.
+        push: Whether the image would be pushed (``False`` for ``--no-push``).
+        registered: Whether ``.wfc/envs.json`` records *name*.
+
+    Returns:
+        The refusal's reason, or ``None``.
+
+    Raises:
+        ValueError: *backend* is not a backend.
+    """
+    if base is None or not push:
+        return None
+    from .registry import push_name_problem
+
+    byo_image = strip_docker_scheme(str(image or ""))
+    if backend_row(backend).builds_image or byo_image.startswith(
+            _LOCAL_REPOSITORY_PREFIX):
+        return push_name_problem(name, registering=True, registered=registered)
+    return None
 
 
 def _registry_base(project_dir: Path) -> str | None:
@@ -1139,7 +1165,8 @@ def _solve_build(name: str, spec, gen_kwargs: dict,
                          "naming requests that do not exist becomes a refusal "
                          "naming them and suggesting pixi")
         list_kwargs: dict = {"target": conda_df.EXPLICIT_LIST_STAGE,
-                             "output_dir": list_dir}
+                             "output_dir": list_dir,
+                             **progress.build_controls()}
         sink = progress.build_sink()
         if sink is not None:
             list_kwargs["sink"] = sink
@@ -1304,6 +1331,9 @@ def _build_and_resolve(
     image_name = f"{_LOCAL_REPOSITORY_PREFIX}{name}"
     build_tag = f"{image_name}:_wfc-build"
     build_kwargs: dict = {"labels": labels} if labels else {}
+    # The stop event and spinner choice of the open registration, when it
+    # sets them (the canvas, --verbose); the plain CLI hands neither.
+    build_kwargs.update(progress.build_controls())
     sink = progress.build_sink()
     if output is not None:
         log_sink = sink

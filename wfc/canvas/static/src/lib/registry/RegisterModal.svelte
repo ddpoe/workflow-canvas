@@ -167,7 +167,7 @@
       const failed = (body.preChecks ?? []).filter((c: PreCheck) => c.status === 'fail');
       if (!ok || !body.ok) {
         issues = failed.length > 0 ? failed
-          : [{ status: 'fail', label: 'Check refused', detail: body.detail ?? `HTTP ${status}` }];
+          : [{ status: 'fail', label: 'Check refused', detail: body.message ?? `HTTP ${status}` }];
         step = 'refused';
         return;
       }
@@ -194,7 +194,7 @@
         await check('The folder changed since it was checked, so it was checked again.');
         return;
       }
-      issues = [{ status: 'fail', label: 'Registration refused', detail: body.detail ?? `HTTP ${status}` }];
+      issues = [{ status: 'fail', label: 'Registration refused', detail: body.message ?? `HTTP ${status}` }];
       step = 'refused';
     } catch (err) {
       issues = [{ status: 'fail', label: 'Registration failed', detail: String(err) }];
@@ -249,7 +249,7 @@
     try {
       const { ok, status, body } = await registerRecord(k, bodyFor(k), dryRun);
       if (!ok) {
-        serverError = body.detail ?? `HTTP ${status}`;
+        serverError = body.message ?? `HTTP ${status}`;
         preChecks = body.preChecks ?? [];
         return;
       }

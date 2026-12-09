@@ -44,10 +44,10 @@ from wfc.execution.draft import (
 )
 from wfc.execution.pipeline_record import (
     ENTRY_POINT_CLI,
-    process_identity,
     write_pipeline_record,
 )
 from wfc.execution.recovery import close_out_pipeline
+from wfc.storage.lock_file import process_identity
 from wfc.persistence import Run, get_session
 
 #: The line ``wfc prune-envs`` prints when the runs could not be read.

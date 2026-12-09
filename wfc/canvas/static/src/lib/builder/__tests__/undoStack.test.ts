@@ -1,18 +1,19 @@
 /**
  * The undo stack replays canvas snapshots
- * (canvas-ui case `catalog.builder-undo-stack`), and
+ * (canvas-ui case `catalog.builder-undo-stack`), a snapshot holds the
+ * pipeline's name, variables and bindings as well as its nodes, and
  * every delete path ends in the same state
  * (canvas-ui case `catalog.builder-delete-nodes`).
- *
- * No other Vitest module and no Playwright spec touches the undo stack or
- * `deleteNodes`.
  */
 import { describe, it, expect, beforeEach } from 'vitest';
 import { get } from 'svelte/store';
 import type { Node, Edge } from '@xyflow/svelte';
-import { nodes, edges, selectedNodeId, deleteNodes } from '../stores';
+import { nodes, edges, selectedNodeId, deleteNodes, pipelineName, pipelineVariables, runState } from '../stores';
 import { pushState, undo, redo, canUndo, canRedo } from '../undo';
-import type { CanvasNodeData } from '../../shared/types';
+// Importing the pipeline module hands the undo stack its bindings access,
+// as the app does at start.
+import { pendingBoundVariables, loadIntoCanvas } from '../pipeline';
+import type { CanvasNodeData, PipelineJSON } from '../../shared/types';
 
 function mkNode(id: string): Node<CanvasNodeData> {
   return {
@@ -113,6 +114,75 @@ describe('the undo stack replays canvas snapshots', () => {
     // rather than holding a snapshot of the restore.
     expect(canUndo()).toBe(false);
     expect(get(nodes).map(n => n.id)).toEqual(['node_1']);
+  });
+});
+
+describe('an undo step holds the whole pipeline, not only its nodes', () => {
+  const NEXT = {
+    name: 'next', samples: [], links: [],
+    nodes: [{ id: 'node_9', type: 'method', method: 'm', module: 'mod', params: {} }],
+  } as unknown as PipelineJSON;
+
+  beforeEach(() => {
+    runState.set({ jobId: null, running: false, pipelineError: null });
+  });
+
+  it('undo puts back the name, variables and bindings, and redo brings the change back', () => {
+    nodes.set([mkNode('node_1')]);
+    pipelineName.set('first');
+    pipelineVariables.set({ threshold: { type: 'int', value: 150 } });
+    pendingBoundVariables.set({ 'node_1::cutoff': 'threshold' });
+
+    pushState();
+    pipelineName.set('renamed');
+    pipelineVariables.set({});
+    pendingBoundVariables.set({});
+
+    undo();
+    expect(get(pipelineName)).toBe('first');
+    expect(get(pipelineVariables)).toEqual({ threshold: { type: 'int', value: 150 } });
+    expect(get(pendingBoundVariables)).toEqual({ 'node_1::cutoff': 'threshold' });
+
+    redo();
+    expect(get(pipelineName)).toBe('renamed');
+    expect(get(pipelineVariables)).toEqual({});
+    expect(get(pendingBoundVariables)).toEqual({});
+  });
+
+  it('one undo after a load gives back the whole pipeline the load replaced', async () => {
+    nodes.set([mkNode('node_1')]);
+    pipelineName.set('first');
+    pipelineVariables.set({ threshold: { type: 'int', value: 150 } });
+    pendingBoundVariables.set({ 'node_1::cutoff': 'threshold' });
+
+    await loadIntoCanvas(NEXT);
+    expect(get(pipelineName)).toBe('next');
+
+    undo();
+    expect(get(nodes).map(n => n.id)).toEqual(['node_1']);
+    expect(get(pipelineName)).toBe('first');
+    expect(get(pipelineVariables)).toEqual({ threshold: { type: 'int', value: 150 } });
+    expect(get(pendingBoundVariables)).toEqual({ 'node_1::cutoff': 'threshold' });
+    expect(canUndo()).toBe(false);
+  });
+
+  it('an undo back across a load leaves the canvas not running; an undo within one canvas keeps the run', async () => {
+    nodes.set([mkNode('node_1')]);
+    await loadIntoCanvas(NEXT);
+    // The loaded pipeline is now running on the canvas.
+    runState.set({ jobId: 'p_next', running: true, pipelineError: null });
+
+    // An edit within the running canvas, undone: the run is still watched.
+    pushState();
+    pipelineName.set('edited');
+    undo();
+    expect(get(runState).running).toBe(true);
+
+    // Back across the load: the canvas it restores is not the running one.
+    undo();
+    expect(get(nodes).map(n => n.id)).toEqual(['node_1']);
+    expect(get(runState).running).toBe(false);
+    expect(get(runState).jobId).toBeNull();
   });
 });
 

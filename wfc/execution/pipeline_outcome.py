@@ -17,16 +17,28 @@ that writes its ``status`` and ``ended_at`` columns.
   the table), then the helper's computation for every row.
 - :func:`discard_pipeline_launch` removes the row of a launch that never
   started (its pipeline record could not be written).
+- :func:`refuse_recorded_launch` ends a pipeline that was on record before its
+  launch (``run-pipeline --detach``) when the launch then refused it, or a
+  cancel stopped it before it: the reason is kept in its run dir and the row
+  ends ``failed`` (refused) or ``cancelled``.
+- :func:`keep_launch_ending` keeps that reason; the close-out of a pipeline
+  that never launched keeps one too.
 
 The status rule: a pipeline's runs as ``(status, cancel_reason)`` and its
 pending targets go to ``pipeline_status``. A pipeline has pending targets
 only while it has a pipeline record: the runs its frozen document expects
 minus the rows it has, never below zero. The end is its rows' latest finish
-time once the status is not ``running``, else none.
+time once the status is not ``running``, else none. A pipeline with no run
+and no draft step is read before that rule: one whose launch ending is kept
+ended as it says (``failed`` or ``cancelled``, at its time); one on record
+whose frozen document is not written yet is still being launched, so it is
+``running`` (a detached pipeline between ``--detach`` and its own process's
+launch).
 """
 from __future__ import annotations
 
 import json
+import sys
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -37,7 +49,13 @@ from sqlmodel import col, select
 
 from .. import layout
 from ..persistence import PipelineRun, Run, get_session, stored_time_utc, write_transaction
-from .lifecycle import PIPELINE_RUNNING, expected_targets, pipeline_status
+from .lifecycle import (
+    PIPELINE_CANCELLED,
+    PIPELINE_FAILED,
+    PIPELINE_RUNNING,
+    expected_targets,
+    pipeline_status,
+)
 from .pipeline_record import (
     PipelineRecordError,
     list_pipeline_records,
@@ -156,6 +174,124 @@ def discard_pipeline_launch(pipeline_id: str) -> bool:
             return False
         session.delete(row)
     return True
+
+
+@dataclass(frozen=True)
+class LaunchRefusal:
+    """How a pipeline that never launched ended, and when.
+
+    A pipeline put on record before its launch (``run-pipeline --detach``)
+    that ended there: its launch's checks refused it, a cancel stopped it
+    first, or its owner was gone and it was closed out.
+
+    Attributes:
+        reason: Why it ended: the refusal's message, or the cancel's or the
+            close-out's words.
+        at: When it ended (UTC, naive, as run rows store times).
+        cancelled: Whether a cancel ended it (its status is then
+            ``cancelled``, else ``failed``).
+    """
+
+    reason: str
+    at: datetime | None
+    cancelled: bool = False
+
+
+def launch_refusal(project_root: Path | str, pipeline_id: str) -> LaunchRefusal | None:
+    """How a pipeline that never launched ended, as its run dir keeps it.
+
+    Args:
+        project_root: The wfc project root.
+        pipeline_id: The pipeline.
+
+    Returns:
+        The ending, or None when its run dir holds none (or none readable).
+    """
+    path = layout.launch_refusal_path(Path(project_root), pipeline_id)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    try:
+        at = datetime.fromisoformat(str(data.get("at")))
+        at = at.astimezone(UTC).replace(tzinfo=None) if at.tzinfo is not None else at
+    except ValueError:
+        at = None
+    return LaunchRefusal(reason=str(data.get("reason") or ""), at=at,
+                         cancelled=data.get("cancelled") is True)
+
+
+#: Why a pipeline cancelled before its launch ended, as its run dir keeps it.
+CANCELLED_BEFORE_LAUNCH_REASON = "Cancelled by user before its launch: nothing was started"
+
+
+@task(purpose="Keep, in a pipeline's run dir, how it ended before its launch: "
+              "the reason, the time, and whether a cancel ended it",
+      inputs="project root, pipeline id, the reason, whether a cancel ended it",
+      outputs="whether this ending was written",
+      critical="the first ending kept stays; the status helper reads it for a "
+               "pipeline with no run and no draft step")
+def keep_launch_ending(project_root: Path | str, pipeline_id: str, reason: str, *,
+                       cancelled: bool = False) -> bool:
+    """Keep, in its run dir, how a pipeline that never launched ended.
+
+    The first ending kept stays: a later one is not written over it.
+    Best-effort: a file that cannot be written is printed.
+
+    Args:
+        project_root: The wfc project root.
+        pipeline_id: The pipeline.
+        reason: Why it ended.
+        cancelled: Whether a cancel ended it.
+
+    Returns:
+        True when this ending was written.
+    """
+    path = layout.launch_refusal_path(Path(project_root), pipeline_id)
+    ending = {"reason": reason, "at": datetime.now(UTC).isoformat(),
+              "cancelled": cancelled}
+    try:
+        with path.open("x", encoding="utf-8") as handle:
+            handle.write(json.dumps(ending, indent=2))
+    except FileExistsError:
+        return False
+    except OSError as exc:
+        print(f"[run_pipeline] could not keep why pipeline {pipeline_id} ended "
+              f"before its launch ({path}): {exc}", file=sys.stderr)
+        return False
+    return True
+
+
+@task(purpose="End a pipeline put on record before its launch that the launch "
+              "then refused (a detached run whose own checks failed) or a "
+              "cancel stopped first: keep the reason in its run dir, remove "
+              "its record and store its outcome, failed or cancelled",
+      inputs="project root, pipeline id, the reason, whether a cancel ended it",
+      outputs="the status stored: failed, or cancelled",
+      critical="the id stays listed and explained: the row ends and the "
+               "reason is kept beside it, so a printed id never dangles")
+def refuse_recorded_launch(project_root: Path | str, pipeline_id: str,
+                           reason: str, *, cancelled: bool = False) -> str | None:
+    """End a recorded pipeline that never launched, with the reason.
+
+    Args:
+        project_root: The wfc project root.
+        pipeline_id: The pipeline, on record (``reserve_pipeline_record``).
+        reason: Why the launch refused it, or the cancel's words.
+        cancelled: Whether a cancel asked before the launch ended it.
+
+    Returns:
+        The status stored (``failed``, or ``cancelled``), or None when the
+        pipeline has no row.
+    """
+    from .pipeline_record import remove_pipeline_record
+
+    root = Path(project_root)
+    keep_launch_ending(root, pipeline_id, reason, cancelled=cancelled)
+    remove_pipeline_record(root, pipeline_id)
+    return store_pipeline_outcome(root, pipeline_id)
 
 
 def pipeline_outcome(
@@ -288,8 +424,22 @@ def _store_outcomes(project_root: Path | str, pipeline_ids: list[str] | None,
                 recorded_count, draft_count = count
                 pending = (max(recorded_count - len(runs), 0)
                            + max(draft_count - len(steps), 0))
-            status, ended_at = pipeline_outcome(
-                [*runs, *(draft_step_run(step) for step in steps)], pending)
+            unlaunched = not runs and not steps
+            refused = launch_refusal(project_root, row.pipeline_id) if unlaunched else None
+            if refused is not None:
+                # Ended at its launch after it was on record: nothing ran.
+                status = PIPELINE_CANCELLED if refused.cancelled else PIPELINE_FAILED
+                ended_at = refused.at
+            elif (unlaunched and row.pipeline_id in counts
+                  and not layout.pipeline_doc_path(Path(project_root),
+                                                   row.pipeline_id).exists()):
+                # On record, its frozen document not written yet: its launch
+                # is under way (a detached pipeline before its own process
+                # launched it), so it is running, not done.
+                status, ended_at = PIPELINE_RUNNING, None
+            else:
+                status, ended_at = pipeline_outcome(
+                    [*runs, *(draft_step_run(step) for step in steps)], pending)
             row.status = status
             row.ended_at = ended_at
             if steps:
@@ -397,13 +547,18 @@ def backfill_pipeline_runs(project_root: Path | str) -> PipelineBackfill:
 
 
 __all__ = [
+    "CANCELLED_BEFORE_LAUNCH_REASON",
+    "LaunchRefusal",
     "PipelineBackfill",
     "StoredOutcome",
     "backfill_pipeline_runs",
     "discard_pipeline_launch",
     "document_name",
+    "keep_launch_ending",
+    "launch_refusal",
     "pipeline_document_name",
     "pipeline_outcome",
     "record_pipeline_launch",
+    "refuse_recorded_launch",
     "store_pipeline_outcome",
 ]

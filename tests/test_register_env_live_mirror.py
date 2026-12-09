@@ -6,12 +6,12 @@ Scope:
   * :func:`wfc.environments.host._resolve_pixi_standalone` falls back to a local
     ``<project>/.pixi/envs/<env>`` directory when the configured pixi_root
     glob produces zero matches.
-  * :func:`wfc.environments.verbs._stage_from_path` shapes the source payload correctly for
+  * :func:`wfc.environments.register_steps.stage_from_path` shapes the source payload correctly for
     conda and pixi (including the pixi.toml sibling pickup) and rejects
     other backends.
   * The CLI mutex around positional typed-spec ⨯ ``--backend`` ⨯ ``--from``
     errors before any docker subprocess fires.
-  * :func:`wfc.environments.verbs._stage_live_env_source` pixi branch stages the resolved
+  * :func:`wfc.environments.register_steps.stage_live_env_source` pixi branch stages the resolved
     env's project lock, toml and pip freeze, and refuses a missing lock.
 
 All tests are pure-python and do not need docker / pixi / conda installed.
@@ -120,36 +120,36 @@ def test_stage_from_path_pixi_picks_up_sibling_pixi_toml(tmp_path):
     """For ``--backend pixi``, an adjacent pixi.toml next to the lock file
     is staged too — losing it would build an image without the manifest
     that pixi reads at install-time."""
-    from wfc.environments.verbs import _stage_from_path
+    from wfc.environments.register_steps import stage_from_path
 
     lock = tmp_path / "pixi.lock"
     lock.write_text("version: 4\n", encoding="utf-8")
     toml = tmp_path / "pixi.toml"
     toml.write_text("[project]\nname = \"x\"\n", encoding="utf-8")
 
-    source = _stage_from_path(backend="pixi", from_path=lock)
+    source = stage_from_path(backend="pixi", from_path=lock)
     assert source["pixi_lock_content"] == "version: 4\n"
     assert source["pixi_toml_content"] == "[project]\nname = \"x\"\n"
     assert source["pip_freeze_content"] == ""
 
 
 def test_stage_from_path_conda_shapes_explicit_list(tmp_path):
-    from wfc.environments.verbs import _stage_from_path
+    from wfc.environments.register_steps import stage_from_path
 
     explicit = tmp_path / "explicit.txt"
     explicit.write_text("# conda-explicit\n@EXPLICIT\nhttps://x/pkg-1.0.tar.bz2\n", encoding="utf-8")
 
-    source = _stage_from_path(backend="conda", from_path=explicit)
+    source = stage_from_path(backend="conda", from_path=explicit)
     assert "@EXPLICIT" in source["explicit_list_content"]
     assert source["pip_freeze_content"] == ""
 
 
 def test_stage_from_path_rejects_byo_and_inherit(tmp_path):
-    from wfc.environments.verbs import _stage_from_path
+    from wfc.environments.register_steps import stage_from_path
     f = tmp_path / "x.txt"
     f.write_text("noop", encoding="utf-8")
     with pytest.raises(ValueError, match="pixi, conda or uv, not 'byo'"):
-        _stage_from_path(backend="byo", from_path=f)
+        stage_from_path(backend="byo", from_path=f)
 
 
 # =============================================================================
@@ -241,7 +241,7 @@ def test_register_from_records_source_fingerprint_that_round_trips(
     stub_docker_image_content(monkeypatch)
     stub_docker_image_inspect(monkeypatch, "sha256:" + "c" * 64)
 
-    # Shape mirrors wfc.environments.verbs._stage_from_path: full lock/explicit-list content
+    # Shape mirrors wfc.environments.register_steps.stage_from_path: full lock/explicit-list content
     # plus an empty pip-freeze section.
     source = {source_key: lock_text, "pip_freeze_content": ""}
     record = envs_mod.register(
@@ -327,7 +327,7 @@ def test_register_byo_captures_only_image_json(tmp_project, monkeypatch):
 def test_stage_live_env_source_pixi_stages_project_lock_toml_and_freeze(
     tmp_path, monkeypatch
 ):
-    from wfc.environments.verbs import _stage_live_env_source
+    from wfc.environments.register_steps import stage_live_env_source
 
     # A pixi project tree under the configured [pixi] root: the env lives at
     # <root>/<project>-<hash>/envs/<env>/, and the lock and toml sit at the
@@ -354,7 +354,7 @@ def test_stage_live_env_source_pixi_stages_project_lock_toml_and_freeze(
     # The pip subprocess is the one external edge — stub it.
     fake_pip_freeze(monkeypatch, "numpy==1.26.4\n", frozen_from=frozen_from)
 
-    source = _stage_live_env_source("pixi:wcia:hello", project_dir)
+    source = stage_live_env_source("pixi:wcia:hello", project_dir)
 
     assert source == {
         "pixi_lock_content": lock_text,
@@ -365,4 +365,4 @@ def test_stage_live_env_source_pixi_stages_project_lock_toml_and_freeze(
 
     (pixi_project / "pixi.lock").unlink()
     with pytest.raises(FileNotFoundError, match="pixi install"):
-        _stage_live_env_source("pixi:wcia:hello", project_dir)
+        stage_live_env_source("pixi:wcia:hello", project_dir)

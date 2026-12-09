@@ -322,7 +322,7 @@ def test_output_options_are_the_pinned_upstream_versions(
     assert newest.status_code == 200, newest.text
     assert newest.json()["all"] == ["label", "perimeter"]
     assert unknown.status_code == 404, unknown.text
-    assert "f" * 64 in unknown.json()["detail"]
+    assert "f" * 64 in unknown.json()["message"]
 
 
 @pytest.mark.parametrize(

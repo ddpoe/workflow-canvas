@@ -240,10 +240,10 @@ def run_materialize(
         # sorts first is never read instead.
         slot = input_sources["selector_slot"]
         project_root_for_samples = get_project_root()
-        # Storage checks each restored copy before it is read (the sentinel
-        # keeps the restore rule from running again): a changed copy is
-        # restored from a checked cache entry with a warning naming it, and
-        # one that cannot be is a failure naming the sample.
+        # Storage checks each restored copy before it is read (the copy may
+        # have changed since this pipeline's restore rule ran): a changed
+        # copy is restored from a checked cache entry with a warning naming
+        # it, and one that cannot be is a failure naming the sample.
         if sample == COLLAPSED_SAMPLE and collapsed_samples:
             to_check = list(collapsed_samples)
         else:
@@ -261,7 +261,7 @@ def run_materialize(
         # Collapsed-fan-in root branch: sample is COLLAPSED_SAMPLE and one
         # --collapsed-sample flag was emitted per bundled sample by
         # _generate_rule; restore_sample has populated each one by now (the
-        # .sample_ready sentinels in the rule's input: block gate it).
+        # pipeline's restore markers in the rule's input: block gate it).
         if sample == COLLAPSED_SAMPLE and collapsed_samples:
             missing: list[str] = []
             for s in collapsed_samples:

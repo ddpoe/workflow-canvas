@@ -125,7 +125,7 @@ def test_the_pipelines_summary_gives_each_pipeline_its_status_and_expected_count
     # start names its zone (UTC), so a browser reads the moment it was stored.
     from datetime import UTC, datetime
 
-    from wfc.canvas.draft_views import pipeline_rows
+    from wfc.execution.pipeline_list import pipeline_rows
     rows = pipeline_rows()
     for pid, summary in summaries.items():
         started = rows[pid].started_at
@@ -138,11 +138,11 @@ def test_the_pipelines_summary_gives_each_pipeline_its_status_and_expected_count
                      "drafts": [], "draftStepCount": 0, "draftSteps": [],
                      "cleared": None}
     assert summaries["p-failed"] == {
-        "pipelineId": "p-failed", "status": "failed", "expected": 6,
+        "pipelineId": "p-failed", "status": "failed", "expected": 6, "done": 0,
         "nodeOrder": ["a", "b", "c"], **recorded_only,
     }
     assert summaries["p-stopped"] == {
-        "pipelineId": "p-stopped", "status": "cancelled", "expected": None,
+        "pipelineId": "p-stopped", "status": "cancelled", "expected": None, "done": 0,
         "nodeOrder": None, **recorded_only,
     }
 

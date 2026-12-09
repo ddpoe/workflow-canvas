@@ -1,4 +1,4 @@
-<!-- generated from pm_mvp::docs/consumer/reference/cli-environments @ ba17fb148d72; do not edit -->
+<!-- generated from pm_mvp::docs/consumer/reference/cli-environments @ 796af31258c5; do not edit -->
 
 # Environment and Dev-Loop Commands
 
@@ -112,9 +112,9 @@ Print a table of the registered envs with columns NAME, BACKEND, CONTAINER (the 
 
 See [Register an Environment](../tutorials/registering-an-environment.md) for a walkthrough.
 
-`wfc register-env` prints a line when each phase starts and ends, with the time it took (the capture and each call it makes, the solve build, the build, the resolve, the stage, the record, the push when it pushes, and the commit), and a line every half minute or so while a long phase runs without a terminal. It keeps a log of the registration at `.wfc/logs/register-env/<env>-<UTC time>.log`: those lines, every command wfc ran and Docker's full build output. The log's path is printed at the end and named in any error; send it with an issue. The folder is ignored by git. Ctrl-C during the capture or either build stops the build, prints one line and exits 130, and records nothing.
+`wfc register-env` prints a line when each phase starts and ends, with the time it took (the capture and each call it makes, the solve build, the build, the resolve, the stage, the record, the push when it pushes, and the commit), and a line every half minute or so while a long phase runs without a terminal. On a terminal a spinner runs during the build; `--verbose` turns it off and prints Docker's build output as it arrives. The still-running lines name the build step either way. It keeps a log of the registration at `.wfc/logs/register-env/<env>-<UTC time>.log`: those lines, every command wfc ran and Docker's full build output. The log's path is printed at the end and named in any error; send it with an issue. The folder is ignored by git. Ctrl-C during the capture or either build stops the build, prints one line and exits 130, and records nothing. Only one build of an env name runs at a time in a project: a second `register-env` of the same name, from the command line or the canvas, is refused and names the build that is running. The canvas's Registry → Envs tab registers an env the same way; see [Browse and Register in the Registry](../how-to/browse-the-registry.md#an-environment).
 
-`wfc list-envs` ends with a line when an earlier run or crash left something running for this project (run containers of ended runs, env builds nothing is waiting for), giving the counts and naming `wfc prune-envs`; it prints none when it cannot reach Docker.
+`wfc list-envs` ends with a line when an earlier run or crash left something running for this project (run containers of ended runs, env builds nothing is waiting for), giving the counts and naming `wfc prune-envs`; it prints none when it cannot reach Docker. When a session is disconnected, the listing also ends with one line, "<N> session(s) disconnected: see `wfc sessions`.", and with none disconnected it prints no such line.
 
 `wfc prune-envs [--dry-run] [--yes]` stops what an earlier run or crash left running for this project: run containers whose run has ended (or whose pipeline crashed, or whose `wfc try` is gone), containers that were created and never started, and env builds no wfc command is waiting for. It prints the list first and asks `Proceed?`; `--dry-run` prints it and stops nothing; with no terminal and no `--yes` it stops nothing. It never touches a run that is still running or another project's containers. It also counts the env images no method version uses and the build cache, and removes neither. Ctrl-C part way through stops with one line saying what is still there and exits 130.
 
@@ -126,7 +126,23 @@ Each container is removed when the command ends. Anything you change inside it, 
 
 ### wfc jupyter
 
-`wfc jupyter <env> [--port PORT]`, where `<env>` is the env's name. Start Jupyter Lab in the env's container. Open the `http://127.0.0.1:<port>/?token=...` URL that Jupyter prints.
+`wfc jupyter <env> [--port PORT]`, where `<env>` is the env's name (`--env NAME` also names it). Start Jupyter Lab in the env's container. It prints a starting line, waits until JupyterLab answers, opens the link in your browser (not with `--no-open`) and prints one banner; the session runs until Ctrl+C. The banner, as wfc words it:
+
+```
+JupyterLab is ready:
+
+  http://127.0.0.1:<port>/lab?token=...
+
+It is open in your browser. 127.0.0.1 means this computer: the link works only here.
+Notebooks are saved in <folder> (this session's notebook: <file>).
+Keep this window open while you work. Press Ctrl+C here to stop the session.
+```
+
+With `--no-open` the line after the link starts "Open the link in your browser." in place of "It is open in your browser." When the session ends it prints "JupyterLab stopped. Your notebooks are in <folder>." JupyterLab's own output shows only with `--verbose`. A session that stops before JupyterLab answers prints its last lines and exit code; a slow start prints one waiting line. `--port` picks the port of the link on this computer (default: the first free one from 8888 to 8999); the link is published on 127.0.0.1 only. The env must include `jupyterlab`.
+
+JupyterLab opens in the project's `notebooks/` folder (created when missing), or in `--notebook-dir DIR`. Each session writes a starter notebook there, named for what it opened; the same combination reuses it and keeps your cells. A folder outside the project is available in the container at `/notebooks`. Notebooks stay in their folder after the session ends. `wfc jupyter --notebook <file>` opens again the session a starter notebook was made by; a flag typed beside it overrides the saved value.
+
+`--sample NAME` (repeatable) makes a sample's read copy available in the session, with or without `--method`; `WFC_SAMPLE_PATHS` lists the paths. For reading samples, outputs and drafts by name, see [Open Samples and Run Outputs in a Notebook](../how-to/open-samples-and-outputs-in-a-notebook.md).
 
 With `--method DIR --module M` instead of an env name, the session runs in the env the method's `method.yaml` names and gets the inputs, parameters and run folder a step of that method gets, so `RunContext()` works inside it. The folder becomes the module's draft of that method. `wfc shell` takes the same flags.
 
@@ -143,7 +159,7 @@ With `--method DIR --module M` instead of an env name, the session runs in the e
 
 ### wfc shell
 
-`wfc shell <env>`, where `<env>` is the env's name. Open an interactive shell (`bash`, or `sh` if the image has no bash) in the env's container. `--method DIR --module M` sets it up for a method, as for `wfc jupyter`.
+`wfc shell <env>`, where `<env>` is the env's name. Open an interactive shell (`bash`, or `sh` if the image has no bash) in the env's container. `--env NAME` also names the env, and `--sample NAME` makes a sample's read copy available, as for `wfc jupyter`. `--method DIR --module M` sets it up for a method, as for `wfc jupyter`.
 
 ```{eval-rst}
 .. argparse::
@@ -166,6 +182,41 @@ With `--method DIR --module M` instead of an env name, the session runs in the e
    :func: build_parser
    :prog: wfc
    :path: exec
+   :nodescription:
+   :noepilog:
+   :nodefault:
+```
+
+### wfc sessions
+
+List this project's running sessions (the containers of `wfc jupyter`, `wfc shell` and `wfc exec`): the session's id (the container id's first characters), its verb, its env, its notebook, when it started and its state. A session is **connected** while the wfc command that started it is still running, and **disconnected** when that command has ended and the container still runs. Below the table:
+
+- for a connected session: "A connected session stops with Ctrl+C in the window it was started from (a shell: type exit). If you lost that window, `wfc close-sessions <id>` closes it." (the first connected session's id fills `<id>`);
+- for a disconnected one: "A disconnected session is one whose wfc command has ended: it can no longer look up runs and samples. Save anything open in it, then run `wfc close-sessions --disconnected`."
+
+With none running it prints "No sessions are running for this project." `--json` prints the sessions as one JSON object.
+
+```{eval-rst}
+.. argparse::
+   :module: wfc.cli
+   :func: build_parser
+   :prog: wfc
+   :path: sessions
+   :nodescription:
+   :noepilog:
+   :nodefault:
+```
+
+### wfc close-sessions
+
+`wfc close-sessions ID [ID ...]`, `--disconnected` or `--all` (exactly one form). An id may be a prefix of at least 4 characters that matches exactly one session; a shorter or ambiguous one refuses the whole command. It lists the sessions it would close and asks `Proceed?` before it stops anything; `--yes` closes what is listed without asking (with no terminal and no `--yes`, nothing is closed). Exit 130 when Ctrl+C interrupts the close. `--disconnected` closes only sessions whose command has ended and never one that is connected; closing a connected session is a choice you make by id or with `--all`. A session is looked at again just before it is stopped: one that is already gone is left alone, and one that shares its labels with another session is not closed (the cause is named). Exit 1 when a session could not be closed.
+
+```{eval-rst}
+.. argparse::
+   :module: wfc.cli
+   :func: build_parser
+   :prog: wfc
+   :path: close-sessions
    :nodescription:
    :noepilog:
    :nodefault:

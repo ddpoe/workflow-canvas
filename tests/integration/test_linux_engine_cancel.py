@@ -35,7 +35,7 @@ from wfc import layout
 from wfc.environments import container_labels, stop_containers
 from wfc.execution import read_pipeline_record
 from wfc.execution.lifecycle import PIPELINE_CANCELLED
-from wfc.execution.pipeline_record import process_identity
+from wfc.storage.lock_file import process_identity
 from wfc.execution.recovery import cancel_recorded_pipeline, kill_process_tree
 from wfc.persistence import CANCEL_REASON_USER, PipelineRun, Run, get_session
 

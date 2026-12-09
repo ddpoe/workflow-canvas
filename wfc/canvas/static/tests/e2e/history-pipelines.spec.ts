@@ -32,7 +32,9 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CAPTURE_GALLERY } from '../../playwright.config';
 import { setupRouteReplay } from '../../src/lib/__fixtures__/route-replay';
-import { behaviorCatalog, nodeState, type Timeline } from '../../src/lib/__fixtures__/timelines';
+import {
+  behaviorCatalog, nodeState, type Timeline, type WorkflowStatusResponse,
+} from '../../src/lib/__fixtures__/timelines';
 
 // Test E's picture is written only when the gallery is asked for, to
 // `tests/e2e/gallery/history-load/` or the folder `PW_GALLERY_OUT` names.
@@ -417,12 +419,13 @@ test.describe('History pipelines view (smoke)', () => {
     await page.setViewportSize(size);
     await setupHistoryRoutes(page);
     await serveDocument(page, 'pipe_done', chainDocument('pipe_done'));
+    await serveEndedStatus(page, 'pipe_done', chainDocument('pipe_done').nodes.map(n => n.id));
     await page.goto('/?fixture=history-pipelines');
     await page.waitForSelector('.view-switcher', { timeout: 10_000 });
     await page.locator('.view-switcher .seg', { hasText: 'Pipelines' }).click();
 
     await page.locator('.pipeline-row', { hasText: 'pipe_done' }).locator('.open-btn').click();
-    await expect(page.locator('.flash-toast')).toHaveText('Loaded pipe_done into canvas');
+    await expect(page.locator('.flash-toast')).toHaveText('Loaded pipe_done into canvas with its last run');
     await page.locator('button.tab', { hasText: 'Builder' }).click();
     await expectWholePipelineInView(page);
 
@@ -522,7 +525,7 @@ test.describe('History pipelines view (smoke)', () => {
     await page.locator('button.tab', { hasText: 'History' }).click();
     await page.locator('.pipeline-row', { hasText: 'pipe_mixed' }).locator('.open-btn').click();
     await page.getByRole('button', { name: 'Discard and load' }).click();
-    await expect(page.locator('.flash-toast')).toHaveText('Failed to load pipeline: API error 500: boom');
+    await expect(page.locator('.flash-toast')).toHaveText('Failed to load pipeline: HTTP 500: boom');
 
     await page.locator('button.tab', { hasText: 'Builder' }).click();
     await expect(page.locator('.svelte-flow__node')).toHaveCount(6);
@@ -629,6 +632,23 @@ async function serveModules(page: Page): Promise<void> {
 async function serveDocument(page: Page, pipelineId: string, document: unknown): Promise<void> {
   await page.route(`**/api/workflow/${pipelineId}/editable`, async (route) => {
     await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(document) });
+  });
+}
+
+/** Serve the status of a pipeline that has ended with every one of `nodeIds` completed. */
+async function serveEndedStatus(page: Page, pipelineId: string, nodeIds: string[]): Promise<void> {
+  const answer: WorkflowStatusResponse = {
+    job_id: pipelineId,
+    overall_status: 'completed',
+    node_states: Object.fromEntries(nodeIds.map(id => [id, nodeState({
+      status: 'completed', run_ids: [`r_${id}`], tally: { running: 0, completed: 1, failed: 0 },
+    })])),
+    thread_alive: false,
+    log: '',
+    error: null,
+  };
+  await page.route(`**/api/workflow/status/${pipelineId}`, async (route) => {
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(answer) });
   });
 }
 

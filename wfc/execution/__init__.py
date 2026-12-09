@@ -60,11 +60,13 @@ The disk probe warns when the project is on a Windows network drive. The
 view probe writes a scratch file into each directory it probes and removes it
 again.
 ``wfc init``, ``wfc doctor`` and the canvas's run gate share them.
-``env_image_checks`` runs four more rows, which ``wfc doctor`` prints
+``env_image_checks`` runs five more rows, which ``wfc doctor`` prints
 after them: the registry, the method versions that cannot run, whether a
-step's container sees the project, and what an earlier run or crash left
+step's container sees the project, what an earlier run or crash left
 running (``check_leftovers``, over Execution's own ``run_liveness``, which
-``wfc prune-envs`` and ``wfc list-envs`` pass to Environments too). That
+``wfc prune-envs`` and ``wfc list-envs`` pass to Environments too), and the
+sessions whose wfc command has ended (``check_sessions``, from
+Environments' session listing). That
 liveness counts a crashed pipeline's runs as ended (its record's owner and
 engine both gone: ``judge_liveness`` gives no alive, and ``RunLiveness.
 second_look`` re-reads its heartbeats before ``wfc prune-envs`` stops
@@ -73,6 +75,7 @@ anything), and a running draft step whose recorded process is gone (a dead
 ``share_checks`` is ``wfc share``'s read-only checklist of what a
 collaborator will be missing.
 """
+from ..storage.lock_file import ProcessIdentity, process_identity
 from .composer import (
     DatabaseUnreachableError,
     LoadedPipeline,
@@ -80,6 +83,7 @@ from .composer import (
     load_pipeline_from_document,
     load_pipeline_from_path,
 )
+from .detach import DetachedPipeline, start_detached_pipeline
 from .lifecycle import (
     PIPELINE_CANCELLED,
     PIPELINE_FAILED,
@@ -98,18 +102,20 @@ from .one_method import (
     run_one_method,
     save_one_method_pipeline,
 )
-from .pipeline import GitNotReadyError, run_pipeline
+from .pipeline import CheckedLaunch, GitNotReadyError, check_launch, run_pipeline
 from .pipeline_record import (
     ENTRY_POINT_CANVAS,
     ENTRY_POINT_CLI,
     PipelineRecord,
     PipelineRecordError,
-    ProcessIdentity,
     cancel_requested,
+    frozen_document,
     frozen_step_map,
+    is_minted_pipeline_id,
     is_pipeline_id,
     list_pipeline_records,
-    process_identity,
+    new_pipeline_id,
+    pipeline_exists,
     read_pipeline_record,
     request_cancel,
 )
@@ -124,22 +130,30 @@ from .readiness import (
     check_registry,
     check_runnable_versions,
     check_samples,
+    check_sessions,
+    docker_not_ready,
     env_image_checks,
+    not_ready_hint,
+    not_ready_message,
+    not_ready_text,
     run_all_checks,
     run_liveness,
     share_checks,
 )
 from .recovery import (
+    ENGINE_NOT_STOPPED_HINT,
     INTERRUPTED_RUN_MESSAGE,
     CancelOutcome,
     CloseOut,
     HeartbeatSampler,
+    KillOutcome,
     ProcessState,
     UnknownPipelineError,
     Verdict,
     assess_pipeline,
     cancel_recorded_pipeline,
     close_out_pipeline,
+    engine_not_stopped_message,
     judge_liveness,
     kill_process_tree,
     probe_process,
@@ -151,6 +165,7 @@ from .run_step import run_step
 __all__ = [
     "ENTRY_POINT_CANVAS",
     "ENTRY_POINT_CLI",
+    "ENGINE_NOT_STOPPED_HINT",
     "INTERRUPTED_RUN_MESSAGE",
     "PIPELINE_CANCELLED",
     "PIPELINE_FAILED",
@@ -159,12 +174,14 @@ __all__ = [
     "PIPELINE_SUCCEEDED",
     "CancelOutcome",
     "CheckResult",
+    "CheckedLaunch",
     "CloseOut",
     "DatabaseUnreachableError",
     "ExpectedTarget",
     "ExpectedTargets",
     "GitNotReadyError",
     "HeartbeatSampler",
+    "KillOutcome",
     "LoadedPipeline",
     "PipelineDocumentError",
     "PipelineRecord",
@@ -181,20 +198,33 @@ __all__ = [
     "check_docker",
     "check_dvc",
     "check_git",
+    "check_launch",
+    "DetachedPipeline",
+    "start_detached_pipeline",
     "check_leftovers",
     "check_registry",
     "check_runnable_versions",
     "check_samples",
+    "check_sessions",
     "close_out_pipeline",
+    "docker_not_ready",
+    "engine_not_stopped_message",
     "env_image_checks",
+    "not_ready_hint",
+    "not_ready_message",
+    "not_ready_text",
     "expected_targets",
+    "frozen_document",
     "frozen_step_map",
+    "is_minted_pipeline_id",
     "is_pipeline_id",
     "judge_liveness",
     "kill_process_tree",
     "list_pipeline_records",
     "load_pipeline_from_document",
     "load_pipeline_from_path",
+    "new_pipeline_id",
+    "pipeline_exists",
     "pipeline_status",
     "probe_process",
     "process_identity",

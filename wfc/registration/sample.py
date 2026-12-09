@@ -5,9 +5,10 @@ The bytes (a file's or a directory's) are handed to Storage's sample store.
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
-from axiom_annotations import Step, task
+from axiom_annotations import AutoStep, Step, task
 from sqlmodel import select
 
 from .. import layout
@@ -57,6 +58,12 @@ def register_sample(
     Nothing is copied into the sample workspace at registration: Layout
     derives where the ``restore_sample`` rule will materialize the sample
     later (``.wfc/workspace/samples/{name}/{file name}``) from that name.
+
+    Then builds the sample's read copy through Storage
+    (``sample_read_copy``, under ``.wfc/runs/sample-copies/``), which no
+    pipeline's end removes, so a session or the reader can read the sample
+    right after registration. A copy that cannot be built is named on
+    stderr with ``wfc cache pull --sample``; the registration stands.
 
     If the cache write fails, no row is written.
 
@@ -193,5 +200,17 @@ def register_sample(
         )
         session.add(sample)
         session.commit()
+
+    # The sample's read copy, so a session or the reader can read it at
+    # once. The bytes were just cached, so nothing is pulled; a copy that
+    # cannot be built leaves the registration standing.
+    from ..storage import ResolveOutputError, sample_read_copy
+    try:
+        口 = AutoStep(step_num=4, name="Build the sample's read copy")
+        sample_read_copy(project_root, name)
+    except (ResolveOutputError, OSError) as exc:
+        print(f"WARNING: sample '{name}' is registered, but its read copy "
+              f"could not be built: {exc}. `wfc cache pull --sample {name}` builds "
+              f"it.", file=sys.stderr)
 
     return dest

@@ -33,7 +33,7 @@ from wfc.execution.draft import (
     record_draft_step,
 )
 from wfc.execution.pipeline_outcome import store_pipeline_outcome
-from wfc.execution.pipeline_record import ProcessIdentity, process_identity
+from wfc.storage.lock_file import ProcessIdentity, process_identity
 from wfc.execution.validation import check_pipeline
 
 pytestmark = pytest.mark.usefixtures("quiet_update_check")

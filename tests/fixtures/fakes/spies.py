@@ -287,6 +287,83 @@ def spy_pull_again(monkeypatch) -> list[str]:
     return pulled
 
 
+@spy(
+    boundary="wfc.execution.session_service.start_read_service -- every "
+             "session read service a command starts (the session launch "
+             "imports it from the module at call time)",
+    preserves="everything: each start proceeds and the real service runs; "
+              "the address it was asked to listen on is recorded",
+    not_proven="nothing",
+    backed_by="pm_mvp::tests.test_cli_try::"
+              "test_wfc_try_runs_an_unregistered_folder_and_records_nothing",
+)
+def spy_read_service_starts(monkeypatch) -> list[str]:
+    """Record every session read service started.
+
+    Considered: ``spy_pull_again``'s call-through pattern, which this
+    follows; no existing entry stands at the read service's start, and a
+    check of the step's variables alone would miss a service started but
+    not handed to the step.
+
+    Args:
+        monkeypatch: An active ``pytest.MonkeyPatch``.
+
+    Returns:
+        The list the requested bind addresses accumulate into.
+    """
+    from wfc.execution import session_service
+
+    started: list[str] = []
+    real = session_service.start_read_service
+
+    def starting(bind_host="127.0.0.1", **kwargs):
+        started.append(str(bind_host))
+        return real(bind_host, **kwargs)
+
+    monkeypatch.setattr(session_service, "start_read_service", starting)
+    return started
+
+
+@spy(
+    boundary="wfc.execution.session_service.start_read_service -- every "
+             "session read service a command starts, a session's restart "
+             "included (the session entry and its watch import it at call "
+             "time)",
+    preserves="everything: each start proceeds and the real service runs; "
+              "the running service object is recorded so a test can end it "
+              "through its own stop()",
+    not_proven="nothing",
+    backed_by="pm_mvp::tests.test_session_reader_watch::"
+              "test_lookups_come_back_by_themselves_once",
+)
+def spy_read_services(monkeypatch) -> list:
+    """Record every session read service started, as the running objects.
+
+    Considered: ``spy_read_service_starts`` (records only the address asked
+    for, and its callers compare a list of strings, so its return cannot
+    change); the watch test needs the service itself, to end it the way a
+    service that stopped serving looks (its thread ended).
+
+    Args:
+        monkeypatch: An active ``pytest.MonkeyPatch``.
+
+    Returns:
+        The list the started ``SessionReadService`` objects accumulate into.
+    """
+    from wfc.execution import session_service
+
+    started: list = []
+    real = session_service.start_read_service
+
+    def starting(*args, **kwargs):
+        service = real(*args, **kwargs)
+        started.append(service)
+        return service
+
+    monkeypatch.setattr(session_service, "start_read_service", starting)
+    return started
+
+
 class ConversionLog:
     """What ``spy_image_conversions`` saw: the conversions in flight, and a hold on them.
 
@@ -438,3 +515,61 @@ def spy_checkout_builds(monkeypatch, hold_s: float = 0.2) -> CheckoutBuildLog:
 
     monkeypatch.setattr(cache, "_place_members", placing)
     return log
+
+
+class HeldReads:
+    """The gate ``hold_log_route_reads`` puts before the log routes' reads.
+
+    Attributes:
+        entered: Set once a read has started waiting.
+        release: Set by the test to let every waiting read go on.
+        reading: Set while a read waits, cleared when it goes on.
+    """
+
+    def __init__(self) -> None:
+        self.entered = threading.Event()
+        self.release = threading.Event()
+        self.reading = threading.Event()
+
+
+@spy(
+    boundary="wfc.canvas.routes.logs.get_session -- the database session the "
+             "log routes open for each read of the run",
+    preserves="everything: each read opens the real session and reads the "
+              "real run; the spy holds each read before it opens, until the "
+              "test releases it (five seconds at most), and says while it "
+              "waits, so a read made on the server's event loop holds the "
+              "loop for that long",
+    not_proven="nothing",
+    backed_by="pm_mvp::tests.test_canvas_logs::"
+              "test_another_request_is_answered_while_a_log_streams",
+)
+def hold_log_route_reads(monkeypatch) -> HeldReads:
+    """Hold every database read the log routes make until the test releases it.
+
+    Args:
+        monkeypatch: An active ``pytest.MonkeyPatch``.
+
+    Returns:
+        The gate: when a read is waiting, and the event that releases it.
+    """
+    import contextlib
+
+    from wfc.canvas.routes import logs as logs_route
+
+    gate = HeldReads()
+    real = logs_route.get_session
+
+    @contextlib.contextmanager
+    def held_session():
+        gate.reading.set()
+        gate.entered.set()
+        try:
+            gate.release.wait(timeout=5)
+        finally:
+            gate.reading.clear()
+        with real() as session:
+            yield session
+
+    monkeypatch.setattr(logs_route, "get_session", held_session)
+    return gate

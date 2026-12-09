@@ -23,6 +23,7 @@ from ..contracts import (
     version_entry,
     version_refusal,
 )
+from ..contracts.refusal import Refusal, mention, mention_list, refusal_about
 from .link_names import link_name_errors, links_named_by_slot
 from .variables import param_sets_refusal
 
@@ -196,11 +197,7 @@ def _node_contracts(nodes: list[dict], contract_map: dict,
         contract = version_entry(entry, node.get("version"))
         if contract is None:
             continue
-        # A registered pin is a version identity (a hash on the run path),
-        # so only the draft is named; the node id says which node it is.
-        label = (f"{qualified}'s draft" if node.get("version") == DRAFT_PIN
-                 else qualified)
-        contracts[str(node.get("id"))] = (label, contract)
+        contracts[str(node.get("id"))] = (_contract_label(node), contract)
     return contracts
 
 
@@ -253,12 +250,69 @@ def unwired_input_errors(nodes: list[dict], links: list[dict], contract_map: dic
         for name, spec in inputs.items():
             if name in fed or input_is_optional(spec):
                 continue
-            errors.append(
-                f"Node '{node_id}': {label} declares input '{name}', which "
-                f"nothing is connected to (its inputs: {_slot_list(inputs)}). "
-                f"Connect a link to '{name}', or declare it `required: false` "
-                f"in the method's method.yaml."
-            )
+            errors.append(refusal_about(
+                node_id, f"{label} declares input '{name}', which nothing is connected "
+                f"to (its inputs: {_slot_list(inputs)}). Connect a link to "
+                f"'{name}', or declare it `required: false` in the method's "
+                f"method.yaml."))
+    return errors
+
+
+def unknown_link_end_refusal(source: str, target: str,
+                             known: Iterable[str]) -> Refusal | None:
+    """The words refusing a link whose end is not a node of the document.
+
+    A link names both ends, so the reader can find the link from the node
+    that is in the document and see which id it names that is not.
+
+    Args:
+        source: The link's source node id.
+        target: The link's target node id.
+        known: Every node id of the document.
+
+    Returns:
+        The refusal, about the end that is a node (``None`` when neither
+        is); ``None`` when both ends are nodes of the document.
+    """
+    known = set(known)
+    if source in known and target in known:
+        return None
+    if source not in known and target not in known:
+        return Refusal(
+            f"The link from '{source}' to '{target}' joins no node of the "
+            f"pipeline: neither id is a node. Remove the link.")
+    if source not in known:
+        return refusal_about(target, (
+            f"the link from '{source}' comes from no node of the pipeline "
+            f"('{source}' is not a node). Remove the link, or add the node "
+            f"'{source}'."))
+    return refusal_about(source, (
+        f"the link to '{target}' goes to no node of the pipeline ('{target}' "
+        f"is not a node). Remove the link, or add the node '{target}'."))
+
+
+def unknown_link_end_errors(nodes: list[dict], links: list[dict]) -> list[str]:
+    """The rule against a link to or from a node the document does not hold.
+
+    Structural validation and the load's parse both call this, so either
+    moment refuses the link with the same message, naming both its ends.
+
+    Args:
+        nodes: The document's nodes.
+        links: The document's links.
+
+    Returns:
+        One message per link with an end that is not a node.
+    """
+    known = {str(n.get("id")) for n in nodes if isinstance(n, Mapping)}
+    errors: list[str] = []
+    for lnk in links:
+        if not isinstance(lnk, Mapping):
+            continue
+        refusal = unknown_link_end_refusal(str(lnk.get("source")),
+                                           str(lnk.get("target")), known)
+        if refusal is not None:
+            errors.append(refusal)
     return errors
 
 
@@ -295,22 +349,105 @@ def link_slot_errors(nodes: list[dict], links: list[dict],
             label, contract = contracts[source]
             outputs = contract.get("output_slots")
             if isinstance(outputs, dict) and source_slot not in outputs:
-                errors.append(
-                    f"Node '{source}': the link to '{target}' names output "
-                    f"'{source_slot}', which {label} does not declare (its "
-                    f"outputs: {_slot_list(outputs)}). Link a declared output, "
-                    f"or declare '{source_slot}' in the method's method.yaml."
-                )
+                errors.append(refusal_about(
+                    source, "the link to ", mention(target),
+                    f" names output '{source_slot}', which {label} does not "
+                    f"declare (its outputs: {_slot_list(outputs)}). Link a "
+                    f"declared output, or declare '{source_slot}' in the "
+                    f"method's method.yaml.", other_node_id=target))
         if target_slot and target in contracts:
             label, contract = contracts[target]
             inputs = contract.get("input_slots")
             if isinstance(inputs, dict) and target_slot not in inputs:
-                errors.append(
-                    f"Node '{target}': the link from '{source}' names input "
-                    f"'{target_slot}', which {label} does not declare (its "
-                    f"inputs: {_slot_list(inputs)}). Link a declared input, "
-                    f"or declare '{target_slot}' in the method's method.yaml."
-                )
+                errors.append(refusal_about(
+                    target, "the link from ", mention(source),
+                    f" names input '{target_slot}', which {label} does not "
+                    f"declare (its inputs: {_slot_list(inputs)}). Link a "
+                    f"declared input, or declare '{target_slot}' in the "
+                    f"method's method.yaml.", other_node_id=source))
+    return errors
+
+
+def _contract_label(node: Mapping[str, Any]) -> str:
+    """A method node's method as a message names it: ``module.method``, or its draft.
+
+    Args:
+        node: A method node of a pipeline document.
+
+    Returns:
+        ``module.method``, or ``<module.method>'s draft`` for a draft node.
+    """
+    qualified = f"{node.get('module') or ''}.{node.get('method', '')}"
+    # A registered pin is a version identity (a hash on the run path),
+    # so only the draft is named; the node id says which node it is.
+    return f"{qualified}'s draft" if node.get("version") == DRAFT_PIN else qualified
+
+
+def unnamed_output_refusal(source_node: Mapping[str, Any], target: str,
+                           outputs: Iterable[str]) -> str | None:
+    """The words refusing a link that names no output of a method with several.
+
+    One sentence for every reader of a link's source end: the check, the
+    load and the cache-status preview.
+
+    Args:
+        source_node: The link's source method node (``id``, ``module``,
+            ``method``, ``version``).
+        target: The link's target node id.
+        outputs: The output names the source node's version declares.
+
+    Returns:
+        The refusal when the version declares two or more outputs, else
+        ``None``: a link naming no output reads a method's one output.
+    """
+    names = [str(name) for name in outputs]
+    if len(names) < 2:
+        return None
+    return refusal_about(
+        source_node.get("id"), "the link to ", mention(target),
+        f" names no output, and {_contract_label(source_node)} has several "
+        f"outputs: {', '.join(names)}. Name the one to use on the link: set "
+        f"\"source_slot\" on the link in the pipeline file, or connect the link "
+        f"from an output in the canvas.", other_node_id=target)
+
+
+def unnamed_output_errors(nodes: list[dict], links: list[dict],
+                          contract_map: dict) -> list[str]:
+    """The source-end slot rule, written once for both moments.
+
+    A link out of a method node names the output it reads (``source_slot``),
+    unless the node's version declares at most one output, which the link
+    then reads. A link naming none out of a method that declares several is
+    refused, listing the outputs to choose from (``unnamed_output_refusal``).
+    A draft node is read against its draft's contract. A link out of a
+    selector or a reference is not read here (a reference's outputs are its
+    run's, which the load's binding checks), and a node whose method the map
+    does not hold, or whose version it cannot run, is left to the rules that
+    refuse those. Structural validation and the load's legality stage both
+    call this, so either moment refuses the same link with the same message.
+
+    Args:
+        nodes: The document's nodes; only method nodes are read.
+        links: The document's links, their ends named by slot.
+        contract_map: Registration's contract map keyed ``module.method``.
+
+    Returns:
+        One message per refused link, naming the source node, the target
+        node, the method and its outputs, and the fix.
+    """
+    contracts = _node_contracts(nodes, contract_map)
+    by_id = {str(n.get("id")): n for n in nodes}
+    errors: list[str] = []
+    for lnk in links:
+        source = str(lnk.get("source"))
+        if lnk.get("source_slot") or source not in contracts:
+            continue
+        outputs = contracts[source][1].get("output_slots")
+        refusal = unnamed_output_refusal(
+            by_id[source], str(lnk.get("target")),
+            outputs if isinstance(outputs, dict) else ())
+        if refusal is not None:
+            errors.append(refusal)
     return errors
 
 
@@ -352,18 +489,18 @@ def nameless_link_errors(nodes: list[dict], links: list[dict],
         if link_target_slot(lnk, inputs) is not None:
             continue
         if inputs:
-            errors.append(
-                f"Node '{target}': the link from '{source}' does not name the "
-                f"input it feeds ({label}'s inputs: {', '.join(inputs)}). Name "
-                f"it: set \"target_slot\" on the link in the pipeline file, or "
-                f"connect the link to an input in the canvas."
-            )
+            errors.append(refusal_about(
+                target, "the link from ", mention(source),
+                f" does not name the input it feeds ({label}'s inputs: "
+                f"{', '.join(inputs)}). Name it: set \"target_slot\" on the "
+                f"link in the pipeline file, or connect the link to an input "
+                f"in the canvas.", other_node_id=source))
         else:
-            errors.append(
-                f"Node '{target}': the link from '{source}' does not name the "
-                f"input it feeds, and {label} declares no inputs. Remove the "
-                f"link, or declare the input in the method's method.yaml."
-            )
+            errors.append(refusal_about(
+                target, "the link from ", mention(source),
+                f" does not name the input it feeds, and {label} declares no "
+                f"inputs. Remove the link, or declare the input in the "
+                f"method's method.yaml.", other_node_id=source))
     return errors
 
 
@@ -393,12 +530,12 @@ def single_input_errors(file_counts: dict[tuple[str, str], int],
         spec = input_slots[node_id].get(slot)
         if spec is None or input_takes_many(spec):
             continue
-        errors.append(
-            f"Input '{slot}' on node '{node_id}' takes one file, but {count} "
-            f"files reach it (several links, or a selector that bundles its "
-            f"samples). Declare `multiple: true` on the input in method.yaml "
-            f"if the method collects several files, or wire one file into it."
-        )
+        rest = (f"takes one file, but {count} files reach it (several links, "
+                f"or a selector that bundles its samples). Declare `multiple: "
+                f"true` on the input in method.yaml if the method collects "
+                f"several files, or wire one file into it.")
+        errors.append(Refusal(f"Input '{slot}' on node '{node_id}' {rest}",
+                              node_id, parts=(f"input '{slot}' {rest}",)))
     return errors
 
 
@@ -423,13 +560,12 @@ def second_selector_errors(method_selectors: dict[str, list[str]]) -> list[str]:
     for node_id, selectors in method_selectors.items():
         if len(selectors) < 2:
             continue
-        named = ", ".join(f"'{s}'" for s in selectors)
-        errors.append(
-            f"Method node '{node_id}' has {len(selectors)} per-sample input "
-            f"selectors upstream ({named}); a method node takes one per-sample "
-            f"selector. Wire the other selector into its own method node, or "
-            f"select every sample on one selector."
-        )
+        errors.append(refusal_about(
+            node_id, f"has {len(selectors)} per-sample input selectors upstream (",
+            *mention_list(selectors, quoted=True),
+            "); a method node takes one per-sample selector. Wire the other "
+            "selector into its own method node, or select every sample on one "
+            "selector.", noun="Method node", as_subject=True))
     return errors
 
 
@@ -470,21 +606,23 @@ def fan_in_upstream_errors(
         if not selectors:
             continue
         if len(selectors) > 1:
-            named = ", ".join(f"'{s}'" for s in selectors)
-            errors.append(
-                f"Method node '{node_id}' has {len(selectors)} fan-in input "
-                f"selectors upstream ({named}); a method node takes one "
-                f"fan-in selector. Select every sample on one selector, or "
-                f"wire the other selector into its own method node."
-            )
+            errors.append(refusal_about(
+                node_id, f"has {len(selectors)} fan-in input selectors upstream (",
+                *mention_list(selectors, quoted=True),
+                "); a method node takes one fan-in selector. Select every "
+                "sample on one selector, or wire the other selector into its "
+                "own method node.", noun="Method node", as_subject=True))
             continue
         total = upstream_link_counts.get(node_id, len(selectors))
         if total > 1:
-            errors.append(
+            errors.append(Refusal(
                 f"Fan-in mode on '{selectors[0]}' is only supported when "
                 f"it is the sole upstream of its consumer. Consumer "
-                f"'{node_id}' has {total} upstreams."
-            )
+                f"'{node_id}' has {total} upstreams.", node_id,
+                parts=(f"has {total} upstreams, but fan-in mode on ",
+                       mention(selectors[0]), " is only supported when it is "
+                       "the sole upstream of its consumer."),
+                other_node_id=selectors[0]))
     return errors
 
 
@@ -546,7 +684,7 @@ def validate_structure(document: dict, contract_map: dict, *,
         key = f"{mod_name}.{method}"
         info = contract_map.get(key)
         if info is None:
-            errors.append(f"Unknown method: {mod_name}.{method!r}")
+            errors.append(Refusal(f"Unknown method: {mod_name}.{method!r}", node.get("id")))
             continue
         # A node that cannot run a draft (unpinned on a DRAFT method, a
         # draft the method lacks, another folder's draft) is refused here
@@ -560,9 +698,18 @@ def validate_structure(document: dict, contract_map: dict, *,
     # A link end named twice and differently, a link naming a slot its
     # node's version does not declare, then a link naming no input into a
     # method that does not declare exactly one -- the rules the load refuses
-    # them by for `wfc run-pipeline` (one rule, both moments).
+    # them by for `wfc run-pipeline` (one rule, both moments). A link with an
+    # end that is not a node is refused first, naming both ends, and no other
+    # rule reads it.
+    dangling = unknown_link_end_errors(nodes, links)
+    errors.extend(dangling)
+    if dangling:
+        known = {str(n.get("id")) for n in nodes}
+        links = [lnk for lnk in links if str(lnk.get("source")) in known
+                 and str(lnk.get("target")) in known]
     errors.extend(link_name_errors(links))
     errors.extend(link_slot_errors(nodes, links, contract_map))
+    errors.extend(unnamed_output_errors(nodes, links, contract_map))
     errors.extend(nameless_link_errors(nodes, links, contract_map))
 
     # A required input nothing is connected to -- refused here and at the
@@ -595,11 +742,11 @@ def validate_structure(document: dict, contract_map: dict, *,
             continue
         if len(sources) > 1:
             edge_refused.add((tgt, slot))
-            errors.append(
-                f"Input slot '{slot}' on node '{tgt}' has "
-                f"{len(sources)} incoming edges; only one edge per slot is "
-                f"supported. Sources: {', '.join(sources)}."
-            )
+            rest = (f"has {len(sources)} incoming edges; only one edge per "
+                    f"slot is supported. Sources: ")
+            errors.append(Refusal(
+                f"Input slot '{slot}' on node '{tgt}' {rest}{', '.join(sources)}.",
+                tgt, parts=(f"input slot '{slot}' {rest}", *mention_list(sources), ".")))
 
     # Single inputs: an input without `multiple: true` takes one file. A
     # reference fan-in or a fan-in selector into it is refused here, as the
@@ -624,10 +771,9 @@ def validate_structure(document: dict, contract_map: dict, *,
         if _node_type(node) == "input_selector" and (node.get("fan_mode") or "out") == "in":
             fan_in_selectors[str(node.get("id"))] = node
             if not (node.get("samples") or []):
-                errors.append(
-                    f"Input selector '{node.get('id')}' has fan_mode='in' but no "
-                    f"samples selected. Fan-in requires at least one sample."
-                )
+                errors.append(refusal_about(
+                    node.get("id"), "has fan_mode='in' but no samples selected. Fan-in "
+                    "requires at least one sample.", noun="Input selector", as_subject=True))
 
     if fan_in_selectors:
         # Group links by target for multi-upstream detection.
@@ -674,10 +820,9 @@ def validate_structure(document: dict, contract_map: dict, *,
             continue  # system nodes are valid roots
         node_id = str(node.get("id"))
         if node_id not in incoming:
-            errors.append(
-                f"Method node '{node_id}' cannot be a pipeline root. "
-                f"Use an input_selector or run_reference system node as the root "
-                f"and connect it to this method node."
-            )
+            errors.append(refusal_about(
+                node_id, "cannot be a pipeline root. Use an input_selector or "
+                "run_reference system node as the root and connect it to this "
+                "method node.", noun="Method node", as_subject=True))
 
     return {"valid": len(errors) == 0, "errors": errors, "warnings": warnings}

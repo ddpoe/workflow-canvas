@@ -116,4 +116,6 @@ def canvas_client(project_root: Path, monkeypatch):
     state._reached_pipelines.clear()
     state._archive_job["thread"] = None
     state._archive_job["progress"] = None
+    state._canvas_tabs.reset()
+    state._env_builds.reset()
     return TestClient(server.app, raise_server_exceptions=False)

@@ -204,7 +204,7 @@ describe('Export runs dialog', () => {
   it('shows every reason the download is refused with', async () => {
     serve(
       mkPlan({}),
-      { status: 409, body: { detail: { message: 'The export is refused. Nothing was written.', reasons: ['Run 5 not found.'] } } },
+      { status: 409, body: { kind: 'export_refused', message: 'The export is refused. Nothing was written.', reasons: ['Run 5 not found.'], hint: null } },
     );
     const onClose = vi.fn();
     const view = render(ExportRunsDialog, { props: { runIds: ['7'], onClose } });

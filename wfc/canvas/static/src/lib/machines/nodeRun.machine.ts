@@ -9,8 +9,14 @@
  * and `cancelled.unknownReason` for a reason the canvas does not know).
  *
  * Lifetime: one per canvas node. Spawned by `pipelineRunActor` on
- * entry to `preflight`/`polling`; torn down when the node is deleted
- * from the canvas.
+ * entry to `preflight`/`polling`, and by its RESTORE; torn down when the
+ * node is deleted from the canvas.
+ *
+ * Restore-only paths: RESTORE takes an `idle` node straight to the end
+ * state its record gives (never through `running`), including `cleared`,
+ * a draft-mode step whose draft's results were cleared. NO_RECORD takes a
+ * `queued` node back to `idle` when its pipeline ended with no record of
+ * it.
  *
  * Tests in `__tests__/nodeRun.test.ts` cover every transition.
  */
@@ -53,6 +59,40 @@ export interface NodeRunContext {
   originalRunId?: string;
   // Stale payload — what changed upstream that invalidated this node.
   dependencyChange?: string;
+  // Cleared payload — the recorded reason the draft's results were
+  // cleared, when the record gives one.
+  clearedReason?: string;
+}
+
+// ── Restore ────────────────────────────────────────────────────────────
+//
+// An ended pipeline opened on the canvas puts each node straight into the
+// end state its record gives, with no `running` phase. The outcome is the
+// event `services.ts::runStatusToNodeState` maps the node's status to (the
+// one mapper the poller uses), or CLEARED for a draft-mode step whose
+// draft's results were cleared.
+
+/** The end states a restore can put a node into, as the mapper names them. */
+export type RestoredOutcome =
+  | { type: 'RUN_OK'; tally: RunTally; error_message?: string }
+  | { type: 'RUN_FAILED'; error_message: string; error_traceback?: string }
+  | { type: 'UPSTREAM_FAILED'; upstreamNodeId?: string; upstreamRunId?: string }
+  | { type: 'USER_STOP' }
+  | { type: 'NOT_RUN' }
+  | { type: 'INTERRUPTED' }
+  | { type: 'ENGINE_FAILED' }
+  | { type: 'CANCELLED'; cancelReason?: string }
+  | { type: 'CACHE_HIT'; cacheKey: string; originalRunId?: string }
+  | { type: 'CLEARED'; clearedReason?: string };
+
+/**
+ * One node's recorded end state: the outcome, the run the node keeps (by
+ * the poller's rule), and the tally a watched node's heartbeat carries.
+ */
+export interface NodeRestore {
+  outcome: RestoredOutcome;
+  runId?: string;
+  tally?: RunTally;
 }
 
 // ── Events ─────────────────────────────────────────────────────────────
@@ -82,7 +122,32 @@ export type NodeRunEvent =
   | { type: 'ORPHAN_DETECTED'; pipelineStderrTail?: string }
   | { type: 'CACHE_HIT'; cacheKey: string; originalRunId?: string }
   | { type: 'STALE'; dependencyChange?: string }
+  // The pipeline ended and its record holds nothing for this node: a
+  // queued node goes back to `idle` (no mark).
+  | { type: 'NO_RECORD' }
+  // Restore-only: put an `idle` node straight into its recorded end state.
+  | ({ type: 'RESTORE' } & NodeRestore)
   | { type: 'RESET' };
+
+/** A guard true for a RESTORE whose outcome is `kind`. */
+function restoresAs(kind: RestoredOutcome['type']) {
+  return ({ event }: { event: NodeRunEvent }) =>
+    event.type === 'RESTORE' && event.outcome.type === kind;
+}
+
+/** The RESTORE event a restore transition's action reads. */
+function restoreEvent(event: NodeRunEvent): Extract<NodeRunEvent, { type: 'RESTORE' }> {
+  return event as Extract<NodeRunEvent, { type: 'RESTORE' }>;
+}
+
+/** The RESTORE event's outcome, narrowed to `kind`. */
+function outcomeOf<K extends RestoredOutcome['type']>(
+  event: NodeRunEvent,
+  kind: K,
+): Extract<RestoredOutcome, { type: K }> | undefined {
+  const o = restoreEvent(event).outcome;
+  return o.type === kind ? (o as Extract<RestoredOutcome, { type: K }>) : undefined;
+}
 
 // ── Streaming child stub ───────────────────────────────────────────────
 //
@@ -129,6 +194,24 @@ export function makeNodeRunMachine(defaultNodeId: string = 'unknown') {
     },
     actors: {
       streamingActor: streamingActorSlot,
+    },
+    // RESTORE's branches, one per recorded end state. Named so the
+    // machine diagram tells the branches apart.
+    guards: {
+      restoresWithFailures: ({ event }) =>
+        event.type === 'RESTORE' &&
+        event.outcome.type === 'RUN_OK' &&
+        (event.outcome.tally?.failed ?? 0) > 0,
+      restoresSucceeded: restoresAs('RUN_OK'),
+      restoresFailed: restoresAs('RUN_FAILED'),
+      restoresUpstreamFailed: restoresAs('UPSTREAM_FAILED'),
+      restoresUserStop: restoresAs('USER_STOP'),
+      restoresNotRun: restoresAs('NOT_RUN'),
+      restoresInterrupted: restoresAs('INTERRUPTED'),
+      restoresEngineFailed: restoresAs('ENGINE_FAILED'),
+      restoresCancelled: restoresAs('CANCELLED'),
+      restoresCached: restoresAs('CACHE_HIT'),
+      restoresCleared: restoresAs('CLEARED'),
     },
   }).createMachine({
     id: 'nodeRun',
@@ -177,6 +260,77 @@ export function makeNodeRunMachine(defaultNodeId: string = 'unknown') {
               originalRunId: ({ event }) => event.originalRunId,
             }),
           },
+          // Restore-only: an ended pipeline opened on the canvas puts the
+          // node straight into its recorded end state. The context it
+          // keeps is what a watched node holds after the same answer: the
+          // run and tally its heartbeat would carry, then the outcome's.
+          RESTORE: [
+            {
+              guard: 'restoresWithFailures',
+              target: 'completed_with_failures',
+              actions: assign({
+                runId: ({ event }) => restoreEvent(event).runId,
+                tally: ({ event }) => restoreEvent(event).tally,
+                finalTally: ({ event }) => outcomeOf(event, 'RUN_OK')?.tally,
+                error_message: ({ event }) => outcomeOf(event, 'RUN_OK')?.error_message,
+              }),
+            },
+            {
+              guard: 'restoresSucceeded',
+              target: 'succeeded',
+              actions: assign({
+                runId: ({ event }) => restoreEvent(event).runId,
+                tally: ({ event }) => restoreEvent(event).tally,
+                finalTally: ({ event }) => outcomeOf(event, 'RUN_OK')?.tally,
+              }),
+            },
+            {
+              guard: 'restoresFailed',
+              target: 'failed',
+              actions: assign({
+                runId: ({ event }) => restoreEvent(event).runId,
+                tally: ({ event }) => restoreEvent(event).tally,
+                error_message: ({ event }) => outcomeOf(event, 'RUN_FAILED')?.error_message,
+                error_traceback: ({ event }) => outcomeOf(event, 'RUN_FAILED')?.error_traceback,
+              }),
+            },
+            // The `cancelled` entry keeps the event's run, as for a watched
+            // cancel.
+            {
+              guard: 'restoresUpstreamFailed',
+              target: 'cancelled.becauseUpstream',
+              actions: assign({
+                upstreamNodeId: ({ event }) => outcomeOf(event, 'UPSTREAM_FAILED')?.upstreamNodeId,
+                upstreamRunId: ({ event }) => outcomeOf(event, 'UPSTREAM_FAILED')?.upstreamRunId,
+              }),
+            },
+            { guard: 'restoresUserStop', target: 'cancelled.becauseUser' },
+            { guard: 'restoresNotRun', target: 'cancelled.notRun' },
+            { guard: 'restoresInterrupted', target: 'cancelled.interrupted' },
+            { guard: 'restoresEngineFailed', target: 'cancelled.engineFailed' },
+            {
+              guard: 'restoresCancelled',
+              target: 'cancelled.unknownReason',
+              actions: assign({
+                cancelReason: ({ event }) => outcomeOf(event, 'CANCELLED')?.cancelReason,
+              }),
+            },
+            {
+              guard: 'restoresCached',
+              target: 'cached',
+              actions: assign({
+                cacheKey: ({ event }) => outcomeOf(event, 'CACHE_HIT')?.cacheKey,
+                originalRunId: ({ event }) => outcomeOf(event, 'CACHE_HIT')?.originalRunId,
+              }),
+            },
+            {
+              guard: 'restoresCleared',
+              target: 'cleared',
+              actions: assign({
+                clearedReason: ({ event }) => outcomeOf(event, 'CLEARED')?.clearedReason,
+              }),
+            },
+          ],
         },
       },
 
@@ -212,6 +366,9 @@ export function makeNodeRunMachine(defaultNodeId: string = 'unknown') {
               originalRunId: ({ event }) => event.originalRunId,
             }),
           },
+          // The pipeline ended and its record holds nothing for this node:
+          // it never ran, and nothing says why. It shows no mark.
+          NO_RECORD: { target: 'idle' },
         },
       },
 
@@ -375,6 +532,11 @@ export function makeNodeRunMachine(defaultNodeId: string = 'unknown') {
         },
       },
       stale: {
+        type: 'final',
+      },
+      // Restore-only: a draft-mode step whose draft's results were cleared
+      // after the pipeline ran. `clearedReason` holds the recorded reason.
+      cleared: {
         type: 'final',
       },
     },

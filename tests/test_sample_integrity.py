@@ -1,9 +1,9 @@
 """A restored sample is what wfc registered before a step reads it.
 
-The Snakemake restore rule does not run again while a sample's
-``.sample_ready`` sentinel stands, so materialize asks Storage's
-``check_sample`` before every read: a copy edited in the workspace is
-restored from a checked cache entry, with a warning naming the sample.
+A copy can change after a pipeline's restore rule made it, so materialize
+asks Storage's ``check_sample`` before every read: a copy edited in the
+workspace is restored from a checked cache entry, with a warning naming
+the sample.
 Restored copies, files and directories alike, are read-only and stamped
 only after their bytes match the sample's ``content_hash``.
 """
@@ -95,25 +95,24 @@ def _assert_view(path: Path, root: Path, md5: str) -> None:
 
 @workflow(
     purpose="an edited restored sample is put back to its registered bytes "
-            "before the step reads it, even with the ready sentinel present: "
+            "before the step reads it, after the restore made it: "
             "the step log and console warn naming the sample, the output is "
             "computed from the registered bytes, and no later launch is "
             "served a result over edited bytes",
     inputs="a one-step pipeline over a file sample whose restored copy is "
-           "edited in the workspace while its .sample_ready sentinel stands",
+           "edited in the workspace after the restore made it",
     outputs="the run's output equal to the genuine input, a warning naming "
             "the sample on stderr, a read-only re-stamped copy",
 )
 def test_an_edited_restored_sample_is_repaired_before_the_step_reads_it(
         tmp_path, monkeypatch, capfd):
     """Flips adversarial B1a."""
-    _ = Step(step_num=1, name="Build the project with the sentinel standing",
-             purpose="Production restore_sample writes the copy; the sentinel "
-                     "keeps the engine from restoring it again")
+    _ = Step(step_num=1, name="Build the project with the sample restored",
+             purpose="Production restore_sample writes the copy")
     project = build_project(
         Scenario(nodes=[selector(), node("n1", inputs=[wire(SELECTOR_ID)],
                                          behavior=Behavior(echo_input="data"))],
-                 samples=["S1"], sample_ready_sentinel=True),
+                 samples=["S1"]),
         root=tmp_path / "proj", monkeypatch=monkeypatch)
     data = layout.restored_sample_path(project.root, "S1", "S1.csv")
     genuine = data.read_bytes()
@@ -283,7 +282,7 @@ def test_a_changed_copy_is_not_repaired_from_a_changed_cache_entry(
             "and nothing raises",
     inputs="a one-step pipeline over a sample registered pushed at once or "
            "left to the push worker, whose cache object and restored copy are "
-           "then directory trees, with the ready sentinel standing",
+           "then directory trees",
     outputs="a failed step and run row whose message names the malformed "
             "entry and `wfc register-sample --name S1`, no traceback",
 )
@@ -291,7 +290,7 @@ def test_a_step_over_a_malformed_sample_entry_is_refused_naming_the_re_registrat
         tmp_path, monkeypatch, capfd, pushed):
     from wfc.persistence import PushStatus
 
-    _ = Step(step_num=1, name="Build the project with the sentinel standing",
+    _ = Step(step_num=1, name="Build the project with the sample restored",
              purpose="Registered through production; inside a pipeline the "
                      "push is left to the worker")
     if not pushed:
@@ -299,7 +298,7 @@ def test_a_step_over_a_malformed_sample_entry_is_refused_naming_the_re_registrat
     project = build_project(
         Scenario(nodes=[selector(), node("n1", inputs=[wire(SELECTOR_ID)],
                                          behavior=Behavior(echo_input="data"))],
-                 samples=["S1"], sample_ready_sentinel=True),
+                 samples=["S1"]),
         root=tmp_path / "proj", monkeypatch=monkeypatch)
     monkeypatch.delenv("WFC_PIPELINE_ID", raising=False)
     row = _row("S1")
@@ -361,7 +360,7 @@ def _drive_over_an_edited_copy(tmp_path, monkeypatch, behavior: Behavior):
     project = build_project(
         Scenario(nodes=[selector(), node("n1", inputs=[wire(SELECTOR_ID)],
                                          behavior=behavior)],
-                 samples=["S1"], sample_ready_sentinel=True),
+                 samples=["S1"]),
         root=tmp_path / "proj", monkeypatch=monkeypatch)
     data = layout.restored_sample_path(project.root, "S1", "S1.csv")
     _replace_view(data, TAMPERED)

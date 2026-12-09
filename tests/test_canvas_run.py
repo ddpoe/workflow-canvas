@@ -31,6 +31,7 @@ from wfc.persistence import Module, Method, Run
 
 from tests.conftest import pin_project_root
 from tests.fixtures.fakes import (
+    failing_frozen_document_write,
     fake_engine_process,
     restore_readiness_probe,
     seed_active_job,
@@ -356,10 +357,12 @@ class TestRunReadinessGate:
             resp = client.post("/api/workflow/run", json=_make_pipeline_input())
 
         assert resp.status_code == 409
-        detail = resp.json()["detail"]
-        assert detail["kind"] == "not_runnable_docker"
-        assert detail["message"] == "docker msg"
-        assert detail["hint"] == "docker hint"
+        body = resp.json()
+        assert body["kind"] == "not_runnable_docker"
+        # The terminal's words (Execution's not-ready wording), on one line.
+        assert body["message"] == "This project isn't ready to run — docker msg"
+        assert body["hint"] == ("docker hint Run `wfc doctor` to see all "
+                                "run-readiness checks.")
         assert called["ran"] is False
         assert _active_jobs == {}
 
@@ -370,7 +373,7 @@ class TestRunReadinessGate:
         with stub_pipeline_submission(run_pipeline=lambda **k: 0):
             resp = client.post("/api/workflow/run", json=_make_pipeline_input())
         assert resp.status_code == 409
-        assert resp.json()["detail"]["kind"] == "not_runnable_git"
+        assert resp.json()["kind"] == "not_runnable_git"
         assert _active_jobs == {}
 
 
@@ -1330,5 +1333,92 @@ def test_canvas_submission_substitutes_variables_before_the_load(client):
     with stub_pipeline_submission(run_pipeline=fake_run_pipeline):
         resp = client.post("/api/workflow/run", json=payload)
     assert resp.status_code == 400, resp.text
-    assert "nope" in resp.json()["detail"]
+    assert "nope" in resp.json()["message"]
     _active_jobs.clear()
+
+
+# =============================================================================
+# A caller-chosen pipeline id
+# =============================================================================
+
+
+@workflow(
+    purpose="The run route repeated with one caller-chosen id, the second time "
+            "after a canvas restart, returns the pipeline the first started and "
+            "starts nothing second (Tier 2)",
+)
+def test_a_repeated_pipeline_id_returns_the_existing_pipeline_across_a_restart(
+        client, canvas_project, monkeypatch):
+    """A retry after a dropped connection starts nothing twice."""
+    from wfc.execution import new_pipeline_id
+
+    started: list[str] = []
+
+    def fake_run_pipeline(**kwargs):
+        started.append(kwargs["pipeline_id"])
+        return 0
+
+    chosen = new_pipeline_id()
+    payload = {**_make_pipeline_input(), "pipeline_id": chosen}
+    with stub_pipeline_submission(run_pipeline=fake_run_pipeline):
+        first = client.post("/api/workflow/run", json=payload)
+        assert first.status_code == 200, first.text
+        _active_jobs[chosen]["thread"].join(timeout=5)
+
+        restarted = canvas_client(canvas_project.project.root, monkeypatch)
+        assert chosen not in _active_jobs
+        again = restarted.post("/api/workflow/run", json=payload)
+
+    assert again.status_code == 200, again.text
+    assert first.json()["job_id"] == again.json()["job_id"] == chosen
+    assert first.json()["existing"] is False
+    assert again.json()["existing"] is True
+    assert again.json()["step_map"] == first.json()["step_map"]
+    assert started == [chosen]
+    assert chosen not in _active_jobs
+    _active_jobs.clear()
+
+
+def test_a_pipeline_id_whose_document_write_failed_starts_on_retry(client, canvas_project):
+    """A claim whose frozen document could not be written is given back: the
+    retry of the same id starts the pipeline instead of answering
+    ``existing: true`` for an empty run directory."""
+    from wfc.execution import new_pipeline_id
+
+    started: list[str] = []
+
+    def fake_run_pipeline(**kwargs):
+        started.append(kwargs["pipeline_id"])
+        return 0
+
+    chosen = new_pipeline_id()
+    payload = {**_make_pipeline_input(), "pipeline_id": chosen}
+    with stub_pipeline_submission(run_pipeline=fake_run_pipeline):
+        with failing_frozen_document_write():
+            failed = client.post("/api/workflow/run", json=payload)
+        assert failed.status_code == 500, failed.text
+        assert not layout.pipeline_run_dir(canvas_project.project.root, chosen).exists()
+        assert chosen not in _active_jobs
+
+        retried = client.post("/api/workflow/run", json=payload)
+        assert retried.status_code == 200, retried.text
+        _active_jobs[chosen]["thread"].join(timeout=5)
+
+    assert retried.json()["existing"] is False
+    assert started == [chosen]
+    _active_jobs.clear()
+
+
+def test_a_pipeline_id_not_in_the_minted_form_is_refused_before_anything_is_written(
+        client, canvas_project):
+    """An id the server would never mint is refused; no run directory appears."""
+    payload = {**_make_pipeline_input(), "pipeline_id": "my-run-1"}
+    with stub_pipeline_submission(run_pipeline=lambda **_: 0):
+        resp = client.post("/api/workflow/run", json=payload)
+
+    assert resp.status_code == 400, resp.text
+    body = resp.json()
+    assert body["kind"] == "invalid_pipeline_id"
+    assert "my-run-1" in body["message"]
+    assert not layout.pipeline_run_dir(canvas_project.project.root, "my-run-1").exists()
+    assert not _active_jobs

@@ -258,7 +258,7 @@ def test_a_registered_path_with_a_directory_component_is_refused(
 
     A row whose ``registered_path`` holds a directory component is a
     malformed record: the restore refuses it naming re-registration and
-    writes nothing, neither the data nor the readiness sentinel.
+    writes nothing.
     """
     from wfc.storage import MalformedSampleRecordError, restore_sample, sample_data_path
 

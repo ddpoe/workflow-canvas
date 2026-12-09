@@ -54,8 +54,8 @@ function seed(draft: MethodDef = LABEL): void {
   edges.set([{ id: 'e1', source: 'd', target: 'p', sourceHandle: 'output', targetHandle: 'data' }]);
 }
 
-function mount(id: string, status: RunStatus = 'idle'): HTMLElement {
-  const data = { ...canvas.find(n => n.id === id)!.data, runStatus: status };
+function mount(id: string, status: RunStatus = 'idle', extra: Partial<CanvasNodeData> = {}): HTMLElement {
+  const data = { ...canvas.find(n => n.id === id)!.data, runStatus: status, ...extra };
   const { container } = render(CustomNode, { props: { data, id } });
   return container.querySelector('.custom-node') as HTMLElement;
 }
@@ -108,5 +108,47 @@ describe('draft nodes draw the draft dash and flag', () => {
     const bad = mount('d').querySelector('[data-testid="draft-invalid"]') as HTMLElement;
     expect(bad.textContent).toBe('⚠ invalid');
     expect(bad.title).toBe('label: env wfc-qc-env is not registered');
+  });
+});
+
+/**
+ * A draft-mode step whose draft's results were cleared after its pipeline
+ * ran (decisions::d-6): drawn as a draft-mode node that has not run, plus
+ * the glyph and words that say why. Cleared is not a run status, so no
+ * status colour.
+ */
+describe('a cleared draft-mode step', () => {
+  const REASON = 'the label draft was edited';
+
+  it('keeps the not-run dash and its flag, and its footer reads ∅ results cleared with the reason on hover', () => {
+    const el = mount('p', 'cleared', { clearedReason: REASON });
+    expect(el.classList.contains('dash-2')).toBe(true);
+    expect(el.style.getPropertyValue('--dash-color')).toBe('var(--dash-neutral)');
+    expect(el.querySelector('[data-testid="draft-flag"]')!.classList.contains('strong')).toBe(false);
+    const mark = el.querySelector('[data-testid="node-cleared"]') as HTMLElement;
+    expect(mark.textContent!.replace(/\s+/g, ' ').trim()).toBe('∅ results cleared');
+    expect(mark.title).toBe(`Results cleared: ${REASON}`);
+    // The draft marker light grey (4.5:1 on the node body), not the dash grey.
+    expect(mark.getAttribute('style')).toContain('var(--marker-light)');
+    // Not a run outcome: no "· latest kept", no CACHED pill, no tally.
+    expect(el.querySelector('.latest-kept')).toBeNull();
+    expect(el.querySelector('.cached-pill')).toBeNull();
+    expect(el.querySelector('.param-count')).toBeNull();
+  });
+
+  it('with no reason at hand says only that the results were cleared', () => {
+    const mark = mount('d', 'cleared').querySelector('[data-testid="node-cleared"]') as HTMLElement;
+    expect(mark.textContent!.replace(/\s+/g, ' ').trim()).toBe('∅ results cleared');
+    expect(mark.title).toBe('Results cleared');
+  });
+
+  it('a refusal still takes the failed border and the footer', () => {
+    const el = mount('p', 'cleared', {
+      clearedReason: REASON,
+      refusals: [{ nodeId: 'p', message: 'missing input' }],
+    });
+    expect(el.style.getPropertyValue('--dash-color')).toBe('var(--status-failed)');
+    expect(el.querySelector('[data-testid="node-refused"]')).not.toBeNull();
+    expect(el.querySelector('[data-testid="node-cleared"]')).toBeNull();
   });
 });

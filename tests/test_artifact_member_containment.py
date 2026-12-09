@@ -78,7 +78,7 @@ def test_member_route_serves_members_and_refuses_traversal(tmp_project,
     assert ok.status_code == 200 and ok.content == b"TIF-a"
     refused = client.get(f"/api/wfc/run/{rid}/artifact/tiles%5Ct0.tif")
     assert refused.status_code == 400
-    assert "backslash" in refused.json()["detail"]
+    assert "backslash" in refused.json()["message"]
 
 
 #: The routes that read an artifact by its displayed name besides the file route.
@@ -110,7 +110,7 @@ def test_reading_routes_refuse_what_the_file_route_refuses(tmp_project, monkeypa
         by_file = client.get(f"/api/wfc/run/{rid}/artifact/{path}")
         by_route = client.get(f"/api/wfc/run/{rid}/{route}/{path}")
         assert by_file.status_code == 400, (name, by_file.text)
-        assert reason in by_file.json()["detail"], name
+        assert reason in by_file.json()["message"], name
         assert (by_route.status_code, by_route.json()) == (400, by_file.json()), name
 
 

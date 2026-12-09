@@ -15,9 +15,19 @@ Every container wfc starts carries labels that say whose it is:
   container now; an earlier wfc did while registering a conda env (with the
   project label), and ``wfc prune-envs`` still reads the label to place one
   it left.
+- The session labels, on every dev-loop container (``wfc jupyter``,
+  ``wfc shell``, ``wfc exec``) and never on a step's: ``wfc.session``
+  (:data:`SESSION_LABEL`, the verb), ``wfc.session.owner``
+  (:data:`SESSION_OWNER_LABEL`, the wfc process that started it, in the
+  creator label's ``<pid>:<creation time>`` form and read back by
+  :func:`parse_creator_label`), ``wfc.session.env``
+  (:data:`SESSION_ENV_LABEL`) and, for ``jupyter`` with a notebook,
+  ``wfc.session.notebook`` (:data:`SESSION_NOTEBOOK_LABEL`, the file's name).
+  :mod:`wfc.environments.sessions` lists the sessions by them.
 
 :func:`container_labels` builds the label set a launch hands
-:func:`wfc.environments.argv.build_docker_command`. The labels are what a
+:func:`wfc.environments.argv.build_docker_command` (:func:`session_labels`
+for a session). The labels are what a
 stop finds a container by, and what ``wfc prune-envs`` places a container
 that is not running by; they never enter a cache key, a fingerprint or a
 run's invocation record.
@@ -54,6 +64,14 @@ PIPELINE_LABEL: Final[str] = "wfc.pipeline"
 RUN_LABEL: Final[str] = "wfc.run"
 #: The label naming the wfc process that created a never-started container.
 CREATOR_LABEL: Final[str] = "wfc.creator"
+#: The label naming a session's verb (``jupyter``, ``shell``, ``exec``).
+SESSION_LABEL: Final[str] = "wfc.session"
+#: The label naming the wfc process that started a session, as ``<pid>:<creation time>``.
+SESSION_OWNER_LABEL: Final[str] = "wfc.session.owner"
+#: The label naming the env a session runs.
+SESSION_ENV_LABEL: Final[str] = "wfc.session.env"
+#: The label naming the notebook file a ``jupyter`` session opened.
+SESSION_NOTEBOOK_LABEL: Final[str] = "wfc.session.notebook"
 
 #: Hex characters of the project root's hash the project label keeps.
 _PROJECT_HASH_CHARS: Final[int] = 12
@@ -117,6 +135,33 @@ def container_labels(project_root: str | Path, *, pipeline_id: str | None = None
         labels[PIPELINE_LABEL] = str(pipeline_id)
     if run_id:
         labels[RUN_LABEL] = str(run_id)
+    return labels
+
+
+def session_labels(project_root: str | Path, *, verb: str, owner: str, env: str,
+                   notebook: str | None = None) -> dict[str, str]:
+    """Return the labels a session's container carries: the project's, then the session's.
+
+    Args:
+        project_root: The project root (the project label).
+        verb: ``jupyter``, ``shell`` or ``exec``.
+        owner: The wfc process that starts the session, as
+            :func:`creator_label` writes it; ``""`` when it could not be read
+            (the session then counts as connected for its whole life).
+        env: The env's name.
+        notebook: The notebook file's name, for ``jupyter``; ``None`` for
+            none (no notebook label).
+
+    Returns:
+        ``{label: value}``: the project label, the verb, the owner, the env
+        and the notebook when given; no pipeline or run label.
+    """
+    labels = container_labels(project_root)
+    labels[SESSION_LABEL] = str(verb)
+    labels[SESSION_OWNER_LABEL] = str(owner)
+    labels[SESSION_ENV_LABEL] = str(env)
+    if notebook:
+        labels[SESSION_NOTEBOOK_LABEL] = str(notebook)
     return labels
 
 

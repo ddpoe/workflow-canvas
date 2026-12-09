@@ -328,14 +328,27 @@ def resolve_input_identities(
             source_slot = entry.source_slot
             if source_slot is None:
                 slots = recorded_output_slots(run_id, session=session)
-                if len(slots) != 1:
-                    listing = ", ".join(slots) or "(none)"
+                # A link naming no output of a method that declares several
+                # is refused at check and at load (Graph's
+                # unnamed_output_errors). What reaches here is run-time
+                # state: a run that recorded no output to read (an output
+                # it declares but did not write), or an entry no document
+                # was checked for.
+                if not slots:
                     raise ValueError(
                         f"Step '{step}': input slot '{entry.input_slot}' names "
-                        f"no output of run {entry.run_id}, and that run does "
-                        f"not have exactly one recorded output to fall back on "
-                        f"(its outputs: {listing}). Name the output in the "
-                        f"entry: '{entry.input_slot}:<output>:{entry.run_id}'."
+                        f"no output of run {entry.run_id}, and that run "
+                        f"recorded no output to read (an output its method "
+                        f"declares was not written). Re-run that step, or name "
+                        f"an output it recorded in the entry: "
+                        f"'{entry.input_slot}:<output>:{entry.run_id}'."
+                    )
+                if len(slots) != 1:
+                    raise ValueError(
+                        f"Step '{step}': input slot '{entry.input_slot}' names "
+                        f"no output of run {entry.run_id}, which has several "
+                        f"outputs: {', '.join(slots)}. Name the one to use in "
+                        f"the entry: '{entry.input_slot}:<output>:{entry.run_id}'."
                     )
                 source_slot = slots[0]
             upstream_runs.append(UpstreamRunIdentity(

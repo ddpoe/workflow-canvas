@@ -206,7 +206,7 @@ def test_the_canvas_routes_read_either_spelling_and_refuse_a_contradiction(
         assert verdict["valid"] is False and verdict["errors"] == [message], verdict
         for route in ("/api/workflow/run", "/api/wfc/cache-status"):
             resp = client.post(route, json=refused["document"])
-            assert (resp.status_code, resp.json()["detail"]) == (400, message), (
+            assert (resp.status_code, resp.json()["message"]) == (400, message), (
                 route, resp.text)
         assert not _active_jobs
 

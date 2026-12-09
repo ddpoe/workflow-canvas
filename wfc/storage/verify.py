@@ -4,8 +4,8 @@
 (``integrity.check_entry``) with ``[integrity] inputs = "hash"`` whatever the
 project's setting, so a matching stamp or stat record never vouches:
 
-- **samples**: each registered sample's cache entry, and its restored copy
-  when one is present;
+- **samples**: each registered sample's cache entry, and its read copy
+  (``.wfc/runs/sample-copies/``) and restored copy when present;
 - **outputs**: each output the archive pass has not reached, file and
   directory alike, against collect's hash when the row carries one, else
   against collect's stat record. A changed output is marked changed (the
@@ -26,7 +26,7 @@ under each record that names it; when a sample's restore pulls it again
 after that pull failed, every record naming it shows it repaired.
 
 With ``repair`` it puts back what wfc can restore exactly, from bytes it
-recorded: a sample's copy from its checked cache entry, a checkout rebuilt
+recorded: a sample's copies from its checked cache entry, a checkout rebuilt
 from its objects, and an object recorded pushed (by any record naming it)
 pulled again after the changed local copy is set aside. What it cannot
 repair is listed with the action that does: a changed pre-archive output
@@ -302,13 +302,87 @@ def _entry_problem(walk: _Walk, kind: str, content_hash: str, subject: str,
     return problem
 
 
-@task(purpose="Re-hash every registered sample's cache entry and its restored copy; "
-              "with repair, pull a changed pushed entry again and restore a changed "
-              "copy from its checked entry",
-      inputs="the sample rows; their cache entries, restored copies and stamps",
+def _entry_pulled_by_a_rebuild(walk: _Walk, content_hash: str,
+                               entries: dict[str, list[VerifyProblem]]) -> None:
+    """Show an entry repaired once a copy's rebuild pulled it again itself.
+
+    A rebuild of a sample's copy checks the entry first and pulls it again
+    when the walk's own pull failed: the entry is what wfc recorded now, for
+    every record naming it.
+
+    Args:
+        walk: The walk.
+        content_hash: The entry's hash.
+        entries: Each entry's problems so far, one per sample naming it.
+    """
+    if walk.repairs.get(content_hash) is None:
+        return
+    walk.repairs[content_hash] = None
+    for earlier in entries.get(content_hash, []):
+        earlier.repaired = True
+        earlier.action = "Pulled it again from the remote."
+
+
+def _read_copy_problem(walk: _Walk, sample: Sample) -> VerifyProblem | None:
+    """Check a sample's read copy when present; with repair, rebuild a changed one.
+
+    A rebuild that fails, an error writing the copy included, leaves the
+    problem listed with the error as its action.
+
+    Args:
+        walk: The walk.
+        sample: The sample row (carrying a content hash).
+
+    Returns:
+        The problem, or None when there is no copy or it is what wfc
+        registered.
+    """
+    from .resolve import CheckoutFailedError, NotInCacheError
+    from .restore import _is_bare_file_name
+    from .sample_copy import sample_read_copy
+
+    name, content_hash = sample.name, sample.content_hash
+    assert content_hash is not None  # callers pass hashed samples only
+    recorded = sample.registered_path or ""
+    if not _is_bare_file_name(recorded):
+        return None  # The restored copy's check names the malformed row.
+    copy = layout.sample_copy_path(walk.root, content_hash, recorded)
+    if not os.path.lexists(copy):
+        return None
+    stamp = layout.sample_copy_stamp(walk.root, content_hash, recorded)
+    if check_entry(copy, recorded_hash=content_hash, stamp=stamp,
+                   setting=_SETTING).intact:
+        return None
+    repair = sample_repair(name)
+    problem = VerifyProblem(
+        kind=KIND_SAMPLES, subject=f"sample '{name}' read copy", path=str(copy),
+        detail=f"not what wfc registered (content_hash {content_hash})",
+        action="Run `wfc verify --repair` to rebuild it from its cache entry.",
+    )
+    if content_hash in walk.malformed:
+        problem.action = (f"Its cache entry is malformed, so wfc cannot "
+                          f"rebuild it. {repair}")
+        return problem
+    if walk.repair:
+        try:
+            sample_read_copy(walk.root, name, pull=True, setting=_SETTING)
+            problem.repaired = True
+            problem.action = "Rebuilt it from its cache entry."
+        except (NotInCacheError, CheckoutFailedError, MalformedEntryError, OSError) as exc:
+            # A write that fails (a full disk, a held file) is this copy's
+            # problem; the walk goes on to the next.
+            problem.action = f"It cannot be rebuilt: {exc}"
+    return problem
+
+
+@task(purpose="Re-hash every registered sample's cache entry, its read copy and its "
+              "restored copy; with repair, pull a changed pushed entry again and "
+              "rebuild or restore a changed copy from its checked entry",
+      inputs="the sample rows; their cache entries, read copies, restored copies "
+             "and stamps",
       outputs="the samples' problems, each marked repaired or naming its repair")
 def _verify_samples(walk: _Walk, samples: list[Sample]) -> list[VerifyProblem]:
-    """Check each sample's cache entry, then its restored copy when present.
+    """Check each sample's cache entry, then its read copy and its restored copy when present.
 
     Args:
         walk: The walk.
@@ -319,6 +393,7 @@ def _verify_samples(walk: _Walk, samples: list[Sample]) -> list[VerifyProblem]:
     """
     from .restore import (
         MalformedSampleRecordError,
+        hold_sample,
         restore_verified,
         sample_data_path,
     )
@@ -339,7 +414,16 @@ def _verify_samples(walk: _Walk, samples: list[Sample]) -> list[VerifyProblem]:
             problems.append(entry)
             entries.setdefault(content_hash, []).append(entry)
 
-        口 = Step(step_num=1.2, name="Check the restored copy",
+        口 = Step(step_num=1.2, name="Check the read copy",
+                 purpose="Re-hash the sample's read copy when present; with "
+                         "repair, rebuild it from its checked cache entry")
+        copy_problem = _read_copy_problem(walk, sample)
+        if copy_problem is not None:
+            problems.append(copy_problem)
+            if copy_problem.repaired:
+                _entry_pulled_by_a_rebuild(walk, content_hash, entries)
+
+        口 = Step(step_num=1.3, name="Check the restored copy",
                  purpose="Re-hash the copy against the sample's hash; a copy of "
                          "a malformed entry is listed and never restored")
         try:
@@ -364,20 +448,16 @@ def _verify_samples(walk: _Walk, samples: list[Sample]) -> list[VerifyProblem]:
                               f"restore it. {repair}")
             continue
         if walk.repair:
-            口 = AutoStep(step_num=1.3, name="Restore the copy")
-            why = restore_verified(name, content_hash, content_hash in walk.pushed,
-                                   dest, walk.root, _SETTING)
+            # One writer of the view at a time, as a pipeline's restore.
+            with hold_sample(walk.root, name):
+                口 = AutoStep(step_num=1.4, name="Restore the copy")
+                why = restore_verified(name, content_hash,
+                                       content_hash in walk.pushed,
+                                       dest, walk.root, _SETTING)
             if why is None:
                 problem.repaired = True
                 problem.action = "Restored the registered bytes from its cache entry."
-                if walk.repairs.get(content_hash) is not None:
-                    # The restore checked the entry first and pulled it again
-                    # itself after the pull above failed: the entry is what
-                    # wfc recorded now, for every record naming it.
-                    walk.repairs[content_hash] = None
-                    for earlier in entries.get(content_hash, []):
-                        earlier.repaired = True
-                        earlier.action = "Pulled it again from the remote."
+                _entry_pulled_by_a_rebuild(walk, content_hash, entries)
             else:
                 problem.action = why
     return problems

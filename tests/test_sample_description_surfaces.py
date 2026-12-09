@@ -47,7 +47,7 @@ def test_register_route_stores_the_description_the_sample_list_serves(
         "name": "empty", "source": str(empty)})
 
     assert resp.status_code == 400
-    assert "empty" in resp.json()["detail"]
+    assert "empty" in resp.json()["message"]
     with get_session() as session:
         assert session.exec(
             select(Sample).where(Sample.name == "empty")).first() is None

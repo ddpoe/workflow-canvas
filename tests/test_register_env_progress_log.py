@@ -21,49 +21,13 @@ from pathlib import Path
 import pytest
 from axiom_annotations import Step, workflow
 
-from tests.fixtures.fakes import (
-    canned_process,
-    fake_subprocess_run,
-    real_subprocess_run,
-    short_register_env_heartbeat,
-    stub_docker_build,
-    stub_host_conda_platform,
-)
+from tests.fixtures.env_builds import ENV, live_conda
+from tests.fixtures.fakes import short_register_env_heartbeat, stub_docker_build
 from wfc import layout
 from wfc.environments import progress
 
-ENV = "tools"
-CONDA_LIST = ("@EXPLICIT\n"
-              "https://conda.anaconda.org/conda-forge/linux-64/"
-              "python-3.11.0-h.conda#0a\n")
 # The faked build's output: more lines than the 40 an error keeps.
 BUILD_LINES = [f"#{i} step output line {i}" for i in range(1, 61)]
-# What the faked daemon answers `docker image inspect --format <f>` with.
-INSPECT = {"{{.Id}}": "sha256:" + "c" * 64 + "\n",
-           "{{json .}}": json.dumps({"RootFS": {"Layers": ["sha256:" + "1" * 64]},
-                                     "Config": {"Env": ["PATH=/usr/bin"],
-                                                "User": "", "WorkingDir": "/"}})}
-
-
-def _live_conda(monkeypatch, tmp_path: Path) -> Path:
-    """A conda env on the host, its two capture calls answered by a fake."""
-    conda_root = tmp_path / "conda"
-    (conda_root / "envs" / ENV / "conda-meta").mkdir(parents=True)
-
-    def host(cmd, *args, **kwargs):
-        if cmd[:3] == ["conda", "info", "--base"]:
-            return canned_process(stdout=f"{conda_root}\n")(cmd)
-        if cmd[:3] == ["conda", "list", "--explicit"]:
-            return canned_process(stdout=CONDA_LIST)(cmd)
-        if cmd[:3] == ["docker", "image", "inspect"]:
-            return canned_process(stdout=INSPECT[cmd[cmd.index("--format") + 1]])(cmd)
-        if cmd[0] in ("conda", "docker"):
-            raise AssertionError(f"unexpected call {cmd}")
-        return real_subprocess_run(cmd, *args, **kwargs)
-
-    fake_subprocess_run(monkeypatch, host)
-    stub_host_conda_platform(monkeypatch, "linux-64")
-    return conda_root
 
 
 def _register() -> int:
@@ -98,7 +62,7 @@ def test_phases_heartbeat_and_log_off_a_terminal(tmp_project, monkeypatch,
     口 = Step(step_num=1, name="A live conda env and a build that runs a while",
              purpose="The heartbeat interval is shortened; the faked build "
                      "streams its output to the sink, then runs past it")
-    _live_conda(monkeypatch, tmp_path_factory.mktemp("host"))
+    live_conda(monkeypatch, tmp_path_factory.mktemp("host"))
     short_register_env_heartbeat(monkeypatch, 0.05)
 
     def build(build_dir, tag, labels=None, *, sink=None):
@@ -164,7 +128,7 @@ def test_phases_heartbeat_and_log_off_a_terminal(tmp_project, monkeypatch,
                   "the build's whole output, not only the error's last lines")
 def test_a_failed_build_names_the_log_which_holds_the_whole_output(
         tmp_project, monkeypatch, capsys, tmp_path_factory):
-    _live_conda(monkeypatch, tmp_path_factory.mktemp("host"))
+    live_conda(monkeypatch, tmp_path_factory.mktemp("host"))
 
     def build(build_dir, tag, labels=None, *, sink=None):
         for line in BUILD_LINES:
@@ -199,7 +163,7 @@ def test_ctrl_c_during_the_build_ends_with_one_line_and_records_nothing(
         tmp_project, monkeypatch, capsys, tmp_path_factory):
     from wfc.environments.docker import BuildInterruptedError
 
-    _live_conda(monkeypatch, tmp_path_factory.mktemp("host"))
+    live_conda(monkeypatch, tmp_path_factory.mktemp("host"))
     stub_docker_build(monkeypatch, BuildInterruptedError(client_ended=True))
 
     rc = _register()

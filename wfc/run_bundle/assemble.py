@@ -115,19 +115,46 @@ class BundleResult:
     steps: int
 
 
-def out_refusal(out: Path | str) -> str | None:
+def out_refusal(out: Path | str, *, name: str = "--out") -> str | None:
     """Why the bundle cannot be written to *out*, or ``None`` when it can.
 
+    The one destination rule of an export, on every surface: *out* names
+    the zip file to write, never a folder to put it in. A file already there
+    is written over.
+
     Args:
-        out: The zip file to write (``--out``).
+        out: The zip file to write.
+        name: What the surface calls *out* (``--out`` for ``wfc export-run``,
+            ``out`` for the Canvas API's field).
 
     Returns:
-        The refusal when *out* names a directory: ``--out`` names the zip
-        file, never a folder to put it in.
+        The refusal when *out* names a directory, else ``None``.
     """
     if Path(out).is_dir():
-        return f"--out names the directory {out}; name the zip file to write instead."
+        return (f"{name} names the directory {out}; {name} is the zip file to write, "
+                f"not a folder to put it in. Name the zip file instead.")
     return None
+
+
+def export_reasons(plan: ExportPlan, out: Path | str | None = None, *,
+                   name: str = "--out") -> list[str]:
+    """Every reason an export cannot be written: the plan's, then the destination's.
+
+    Args:
+        plan: The export plan.
+        out: The zip file to write, or ``None`` when the surface writes no
+            file of its own choosing (the canvas's download).
+        name: What the surface calls *out* (see :func:`out_refusal`).
+
+    Returns:
+        The reasons in the order a surface lists them; empty when the bundle
+        can be written.
+    """
+    reasons = [r.reason for r in plan.refusals]
+    refused_out = out_refusal(out, name=name) if out is not None else None
+    if refused_out is not None:
+        reasons.append(refused_out)
+    return reasons
 
 
 def safe_sample(sample: str | None) -> str:

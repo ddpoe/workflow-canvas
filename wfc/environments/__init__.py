@@ -105,6 +105,22 @@ container command lines that run from them.
 - ``check``: the registration-time env check (:func:`check_method_env`).
 - ``dev_loop``: ``wfc shell``, ``wfc exec`` and ``wfc jupyter`` in an env's
   container.
+- ``starter_notebook``: the notebook a ``wfc jupyter`` session writes into
+  its notebook folder (a :class:`StarterNotebook` of values;
+  :func:`write_starter_notebook` creates it or refreshes its marked top
+  cell and saved setup, keeping every other cell) and
+  :func:`read_saved_setup`, the setup ``wfc jupyter --notebook`` relaunches
+  from (refused with a :class:`StarterNotebookError`).
+- ``sessions``: the project's running sessions (``wfc jupyter``, ``shell``,
+  ``exec``): :func:`list_sessions` gives each a :class:`Session` with a
+  short id, verb, env, notebook, start and its state, :data:`CONNECTED` or
+  :data:`DISCONNECTED` (:func:`session_state`, over the session labels
+  :func:`session_labels` builds and the process table);
+  :func:`listing_lines` and :func:`session_items` are ``wfc sessions``'
+  text and JSON, :func:`disconnected_pointer` ``wfc list-envs``' one line
+  about them; :func:`plan_close_sessions` and :func:`apply_close_sessions` are
+  ``wfc close-sessions``' plan and apply (a :class:`ClosePlan`, a
+  :class:`CloseResult`, refusals as :class:`CloseSessionsRefused`).
 - ``verbs``: the ``wfc list-envs``, ``show-env``, ``delete-env`` and
   ``register-env`` bodies.
 
@@ -112,6 +128,7 @@ Every path comes from ``wfc.layout``; the env-spec grammar and the
 container-ref shape are ``wfc.contracts``'.
 """
 
+from . import jobs
 from .argv import (
     accepts_read_only_binds,
     build_apptainer_command,
@@ -147,11 +164,16 @@ from .containers import (
     PIPELINE_LABEL,
     PROJECT_LABEL,
     RUN_LABEL,
+    SESSION_ENV_LABEL,
+    SESSION_LABEL,
+    SESSION_NOTEBOOK_LABEL,
+    SESSION_OWNER_LABEL,
     ContainerQueryError,
     ContainerStop,
     container_labels,
     list_containers,
     project_label,
+    session_labels,
     stop_containers,
 )
 from .docker import docker_server_version, local_image_ref, save_image
@@ -199,6 +221,18 @@ from .manifest import (
     save_manifest,
 )
 from .packages import PIP_FREEZE_DELIMITER, parse_packages
+from .register_env import (
+    BUILD_RUNNING,
+    REFUSED,
+    STOPPED,
+    TOKEN_MISSING,
+    TOKEN_STALE,
+    RegisterEnvPlan,
+    RegisterEnvRequest,
+    RegisterEnvResult,
+    plan_register_env,
+    run_register_env,
+)
 from .registry import (
     IMAGE_BYO_REGISTRY,
     IMAGE_ELSEWHERE,
@@ -240,11 +274,47 @@ from .runnable import (
     ensure_version_runnable,
     version_run_ref,
 )
+from .sessions import (
+    CONNECTED,
+    DISCONNECTED,
+    ClosePlan,
+    CloseResult,
+    CloseSessionsRefused,
+    Session,
+    SessionClose,
+    apply_close_sessions,
+    disconnected_pointer,
+    list_sessions,
+    listing_failed_text,
+    listing_lines,
+    plan_close_sessions,
+    session_items,
+    session_phrase,
+    session_state,
+    started_text,
+)
+from .starter_notebook import (
+    StarterNotebook,
+    StarterNotebookError,
+    read_saved_setup,
+    write_starter_notebook,
+)
 
 __all__ = [
     "BIND_EMPTY",
     "BIND_NOT_RUN",
     "BIND_VISIBLE",
+    "BUILD_RUNNING",
+    "REFUSED",
+    "STOPPED",
+    "TOKEN_MISSING",
+    "TOKEN_STALE",
+    "RegisterEnvPlan",
+    "RegisterEnvRequest",
+    "RegisterEnvResult",
+    "jobs",
+    "plan_register_env",
+    "run_register_env",
     "CONNECT_REPOSITORY_STEPS",
     "IMAGE_BYO_REGISTRY",
     "IMAGE_ELSEWHERE",
@@ -264,6 +334,25 @@ __all__ = [
     "PIP_FREEZE_DELIMITER",
     "PROJECT_LABEL",
     "RUN_LABEL",
+    "DISCONNECTED",
+    "CONNECTED",
+    "SESSION_ENV_LABEL",
+    "SESSION_LABEL",
+    "SESSION_NOTEBOOK_LABEL",
+    "SESSION_OWNER_LABEL",
+    "Session",
+    "SessionClose",
+    "ClosePlan",
+    "CloseResult",
+    "CloseSessionsRefused",
+    "apply_close_sessions",
+    "disconnected_pointer",
+    "listing_failed_text",
+    "listing_lines",
+    "plan_close_sessions",
+    "session_items",
+    "session_phrase",
+    "started_text",
     "BindCheck",
     "BindExpectations",
     "BuildStop",
@@ -289,6 +378,8 @@ __all__ = [
     "PushPlan",
     "PushRefused",
     "PushResult",
+    "StarterNotebook",
+    "StarterNotebookError",
     "accepts_read_only_binds",
     "apply_prune",
     "apply_push",
@@ -324,6 +415,7 @@ __all__ = [
     "leftover_counts",
     "list_containers",
     "list_envs",
+    "list_sessions",
     "load_manifest",
     "load_manifest_for_register",
     "local_image_ref",
@@ -343,6 +435,7 @@ __all__ = [
     "push_tag",
     "push_target",
     "pushable_envs",
+    "read_saved_setup",
     "recreate_command",
     "register",
     "registry_base",
@@ -352,6 +445,8 @@ __all__ = [
     "resolve_env_fingerprint",
     "save_image",
     "save_manifest",
+    "session_labels",
+    "session_state",
     "stop_containers",
     "strip_docker_scheme",
     "unpushable_lines",
@@ -359,4 +454,5 @@ __all__ = [
     "version_bin_dir",
     "version_interpreter",
     "version_run_ref",
+    "write_starter_notebook",
 ]

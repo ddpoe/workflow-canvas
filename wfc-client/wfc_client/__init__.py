@@ -26,8 +26,13 @@ from __future__ import annotations
 from .context import InputPath, RunContext
 from .decorator import method
 from .main import run
+from .reader import Draft, DraftStep, Method, Project, ReaderError, Run, Sample, connect
 
 # The package version; kept equal to ``version`` in wfc-client/pyproject.toml.
-__version__ = "0.3.1"
+__version__ = "0.4.0b1"
 
-__all__ = ["method", "run", "RunContext", "InputPath"]
+__all__ = [
+    "method", "run", "RunContext", "InputPath",
+    "connect", "Project", "ReaderError",
+    "Sample", "Run", "Method", "Draft", "DraftStep",
+]

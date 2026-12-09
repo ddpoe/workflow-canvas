@@ -1,6 +1,6 @@
 /**
  * Browser smoke for the Registry Modules tab's Colour picker and the Envs
- * tab's pointer to the command line (part of case 23).
+ * tab's Register, which opens the env dialog (part of case 23).
  *
  * The registry endpoints are route-mocked (no FastAPI process). The colour
  * check answers as the server does for a colour too close to the failed
@@ -25,7 +25,7 @@ const REFUSED = {
   suggested: '#b25a7b', suggestedName: 'pale violet red',
 };
 
-test('a refused module colour suggests a shade; the saved one shows on the Methods tab; Envs Register points to the CLI', async ({ page }) => {
+test('a refused module colour suggests a shade; the saved one shows on the Methods tab; Envs Register opens the env dialog', async ({ page }) => {
   const patches: unknown[] = [];
   const json = (body: unknown, status = 200) => ({ status, contentType: 'application/json', body: JSON.stringify(body) });
   await page.route('**/api/**', async (route) => {
@@ -75,14 +75,11 @@ test('a refused module colour suggests a shade; the saved one shows on the Metho
   await page.getByRole('button', { name: /^Methods/ }).click();
   await expect(page.getByTestId('module-heading').locator('.ltag')).toHaveCSS('border-color', 'rgb(178, 90, 123)');
 
-  // Envs: Register points to the command line.
+  // Envs: Register opens the env dialog (env-dialog.spec.ts walks it through).
   await page.getByRole('button', { name: /^Envs/ }).click();
   await page.getByRole('button', { name: '+ Register env' }).click();
   const dialog = page.getByRole('dialog');
-  await expect(dialog.getByRole('heading')).toHaveText('Envs are registered from the command line');
-  await expect(dialog.getByTestId('env-cli-command')).toHaveText('wfc register-env --help');
-  await expect(dialog.getByRole('link', { name: /Registering an Environment/ })).toHaveAttribute(
-    'href', /tutorials\/registering-an-environment\.html$/);
+  await expect(dialog.getByRole('heading')).toHaveText('Register an env');
   await dialog.getByRole('button', { name: 'Close' }).click();
   await expect(dialog).toBeHidden();
 });

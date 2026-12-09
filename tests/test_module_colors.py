@@ -175,7 +175,9 @@ def test_set_module_colour_through_the_routes(tmp_project, monkeypatch):
     head, before = _head(tmp_project), modules_json.read_bytes()
     resp = client.patch("/api/registry/modules/seg", json={"color": "#50E7A3"})
     assert resp.status_code == 400
-    detail = resp.json()["detail"]
+    assert resp.json()["kind"] == "color_refused"
+    assert resp.json()["message"] == STATUS_MESSAGE
+    detail = resp.json()["check"]
     assert (detail["ok"], detail["failedTest"], detail["reserved"]) == (
         False, "distance", "completed")
     assert detail["message"] == STATUS_MESSAGE

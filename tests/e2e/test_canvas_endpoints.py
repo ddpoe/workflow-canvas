@@ -59,7 +59,8 @@ def test_empty_pipeline_returns_400(client):
         f"Expected 400 for empty pipeline, got {response.status_code}: {response.text}"
     )
     body = response.json()
-    assert "detail" in body, f"Expected error detail in response: {body}"
+    assert body["kind"] == "document_refused", body
+    assert body["message"], f"Expected the refusal's words in response: {body}"
 
 
 @workflow(

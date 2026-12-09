@@ -396,12 +396,6 @@ class Scenario:
             all. The sibling starting state of ``empty_samples``: a
             collapsed fan-in names both kinds of offender, and only
             declaring both proves it names each for its own reason.
-        sample_ready_sentinel: Also drop the ``.sample_ready`` dotfile the
-            DVC restore rule leaves in each sample directory. The runtime
-            collapsed-fan-in resolver walks the directory and must skip
-            dotfiles; without the sentinel present there is nothing for it
-            to skip, so a resolver that stopped skipping them would go
-            unnoticed.
         image_digest: Bare sha256 hex the env record's container ref is
             pinned to. ``None`` uses the stub placeholder, whose shape is
             valid but which no runtime can pull. A test that builds the
@@ -437,7 +431,6 @@ class Scenario:
     sample_file_names: Mapping[str, str] = field(default_factory=dict)
     empty_samples: tuple[str, ...] = ()
     missing_samples: tuple[str, ...] = ()
-    sample_ready_sentinel: bool = False
     image_digest: str | None = None
     modules: Mapping[str, ModuleSpec] = field(default_factory=dict)
     drafts: tuple[str, ...] = ()

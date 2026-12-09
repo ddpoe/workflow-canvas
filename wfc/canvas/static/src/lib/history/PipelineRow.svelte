@@ -6,10 +6,9 @@
    * `.child-grid` tracks. The status is the server summary's. The Runs cell
    * draws the runs bar and its counts in words. While the pipeline runs, the
    * row shows Stop and "Watch in Canvas ↗" (watchPipeline.ts) in place of
-   * "Open in Canvas ↗". "Open in Canvas ↗" is wired
-   * through checkRunningBlock + confirmReplaceIfDirty before
-   * fetchPipelineDocument + loadPipeline; the ⋯ menu holds it again with
-   * the download and the pipeline id's copy.
+   * "Open in Canvas ↗". "Open in Canvas ↗" is openPipeline.ts (asks
+   * before replacing a canvas with nodes, then loads as one undo step);
+   * the ⋯ menu holds it again with the download and the pipeline id's copy.
    */
   import {
     expandedPipelineIds,
@@ -18,16 +17,10 @@
     loadRuns,
   } from './historyStore.js';
   import { cancelJob } from '../machines/services.js';
-  import { fetchPipelineDocument, pipelineDownloadUrl } from './historyApi.js';
+  import { pipelineDownloadUrl } from './historyApi.js';
   import { watchPipelineInCanvas } from './watchPipeline.js';
-  import {
-    confirmReplaceIfDirty,
-    checkRunningBlock,
-    loadPipeline,
-    canvasPipelineId,
-  } from '../builder/pipeline.js';
+  import { openPipelineInCanvas } from './openPipeline.js';
   import { showFlash } from '../builder/stores.js';
-  import { fitPipelineRequest } from '../shared/uiState.js';
   import {
     formatRelativeTime,
     formatTimestamp,
@@ -42,9 +35,8 @@
 
   interface Props {
     row: PipelineRowSummary;
-    currentCanvasPipelineId: string | null;
   }
-  let { row, currentCanvasPipelineId }: Props = $props();
+  let { row }: Props = $props();
 
   let expanded = $derived($expandedPipelineIds.has(row.pipelineId));
   let pipelineLabel = $derived(row.name);
@@ -92,34 +84,7 @@
   let menuOpen = $state(false);
 
   async function openPipeline(): Promise<void> {
-    if (await checkRunningBlock(currentCanvasPipelineId)) return;
-    if (!(await confirmReplaceIfDirty(pipelineLabel))) return;
-    try {
-      const json = await fetchPipelineDocument(row.pipelineId);
-      const loading = loadPipeline(json);
-      // Action 1: take on the loaded pipeline's identity — subsequent
-      // gates (Toolbar import, RunDetailPanel actions) will scope the
-      // running-block to this id.  pipeline.json itself carries
-      // no pipeline_id field; the directory name (= row.pipelineId
-      // prop) is the authoritative source.
-      canvasPipelineId.set(row.pipelineId);
-      // The load's own notice about links it left out stays up in place of this one.
-      const loaded = await loading;
-      // The pipeline is on the canvas: bring all of it into view. A load
-      // that failed asks for no fit.
-      fitPipelineRequest.set(true);
-      if (loaded.leftOut.length === 0) showFlash(`Loaded ${pipelineLabel} into canvas`, 'success');
-    } catch (err) {
-      const code = err instanceof Error ? err.message : String(err);
-      if (code === 'PIPELINE_DOCUMENT_NOT_FOUND') {
-        showFlash(
-          'Pipeline document not available — this pipeline never reached the run-generation stage.',
-          'error',
-        );
-      } else {
-        showFlash(`Failed to load pipeline: ${code}`, 'error');
-      }
-    }
+    await openPipelineInCanvas(row.pipelineId, pipelineLabel);
   }
 
   function handleOpenPipeline(e: MouseEvent): void {

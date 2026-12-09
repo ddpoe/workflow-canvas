@@ -151,7 +151,7 @@ def test_demo_remove_takes_a_restored_sample_folder(tmp_project, capsys):
     folder = layout.sample_dir(tmp_project, name)
     view = layout.restored_sample_path(tmp_project, name, row.registered_path)
     obj = layout.dvc_cache_entry(tmp_project, row.content_hash)
-    assert view.is_file() and layout.sample_ready_sentinel(tmp_project, name).exists()
+    assert view.is_file()
 
     capsys.readouterr()
     assert remove_demo(tmp_project, assume_yes=True) == 0

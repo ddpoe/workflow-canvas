@@ -197,8 +197,8 @@ def _register_and_restore(project: Path, name: str, data: bytes) -> tuple[Path, 
 
 @workflow(
     purpose="a prune that removes a pushed sample's cache entry takes the "
-            "entry's views with it: the restored sample's folder (data and "
-            "readiness sentinel) and stamp, and its directory checkout with "
+            "entry's views with it: the restored sample's folder and "
+            "stamp, and its directory checkout with "
             "its stamp; a kept entry's object stays read-only and its view stays",
     inputs="a restored directory sample recorded pushed, with its checkout "
            "built; a restored file sample never pushed",
@@ -233,7 +233,6 @@ def test_a_pruned_entry_takes_its_restored_view_and_checkout(tmp_project, capsys
     checkout = local_path(tmp_project, h)
     members = manifest_members(tmp_project, h)
     assert checkout.is_dir() and members
-    assert layout.sample_ready_sentinel(tmp_project, "D1").exists()
 
     口 = Step(step_num=2, name="Dry-run the prune",
              purpose="The dry run lists the views the prune would remove with "
@@ -241,9 +240,12 @@ def test_a_pruned_entry_takes_its_restored_view_and_checkout(tmp_project, capsys
     assert cache_prune(include_local=True, dry_run=True) == 0
     out = capsys.readouterr().out
     view_lines = out.split("Views removed with them", 1)[1].splitlines()
-    assert view_lines[0].endswith(": 2"), out
-    listed = {line.strip() for line in view_lines[1:3]}
-    assert listed == {str(layout.sample_dir(tmp_project, "D1")), str(checkout)}, out
+    # Each pruned sample entry's read copy goes too; no pipeline holds one.
+    copies = {str(layout.sample_copy_dir(tmp_project, rows[n].content_hash))
+              for n in ("D1", "K1")}
+    assert view_lines[0].endswith(": 4"), out
+    listed = {line.strip() for line in view_lines[1:5]}
+    assert listed == {str(layout.sample_dir(tmp_project, "D1")), str(checkout)} | copies, out
     assert str(layout.sample_dir(tmp_project, "K1")) not in out
     assert checkout.is_dir() and layout.sample_dir(tmp_project, "D1").is_dir()
 
@@ -262,7 +264,6 @@ def test_a_pruned_entry_takes_its_restored_view_and_checkout(tmp_project, capsys
                      "the bytes its pruned entry held")
     assert held_view.read_bytes() == b"held\n"
     assert not os.access(held_view, os.W_OK)
-    assert layout.sample_ready_sentinel(tmp_project, "K1").exists()
 
 
 @workflow(
@@ -531,10 +532,9 @@ def _objects_of(project: Path, content_hash: str) -> list[str]:
 
 
 def _assert_view_gone_entry_kept(project: Path, name: str) -> None:
-    """The sample's folder, sentinel and stamp are gone; each cache object reads intact with no re-hash."""
+    """The sample's folder and stamp are gone; each cache object reads intact with no re-hash."""
     row = _sample_row(name)
     assert not layout.sample_dir(project, name).exists(), f"{name}'s view is removed"
-    assert not layout.sample_ready_sentinel(project, name).exists(), f"{name}'s sentinel is removed"
     assert not layout.sample_stamp(project, name).exists(), f"{name}'s stamp is removed"
     for md5 in _objects_of(project, row.content_hash):
         verdict = _check_object(project, md5, SETTING)
@@ -543,14 +543,14 @@ def _assert_view_gone_entry_kept(project: Path, name: str) -> None:
 
 
 @workflow(
-    purpose="two pipelines hold one sample: the end of the first, which "
-            "restored it, keeps the view the second's step reads (the second's "
-            "restore rule never ran: the first's sentinel stood) and removes "
+    purpose="two pipelines hold one sample: each pipeline's restore leaves its "
+            "own marker, the second finding the copy the first made; the end "
+            "of the first keeps the view the second's step reads and removes "
             "the sample only it held; the end of the second removes the shared "
-            "view with its sentinel and stamp, the cache entry untouched",
+            "view with its stamp, the cache entry untouched",
     inputs="a file sample and a directory sample registered through production; "
-           "pipeline p1 restores both, pipeline p2's step checks the file sample "
-           "before it reads",
+           "pipeline p1 restores both, pipeline p2 restores the file sample "
+           "and its step checks it before it reads",
     outputs="p1's end removes only the directory sample; p2 reads the file "
             "sample whole; p2's end removes it; no in-use record is left",
 )
@@ -581,36 +581,38 @@ def test_a_sample_two_pipelines_hold_stays_until_the_second_ends(tmp_project, mo
     genuine = view.read_bytes()
     assert held_keys(InUseKind.sample_view) == {"S1", "D1"}
 
-    口 = Step(step_num=2, name="Pipeline p2's step checks S1 before it reads",
-             purpose="p1's sentinel stands, so p2's restore rule does not run; "
-                     "the check before the read is p2's record")
-    assert layout.sample_ready_sentinel(tmp_project, "S1").exists()
+    口 = Step(step_num=2, name="Pipeline p2 restores S1, and its step checks it",
+             purpose="p2's restore rule runs too, its marker p2's own; it finds "
+                     "the copy p1 made intact, and the check before the read "
+                     "finds it so")
+    restore_sample("S1", project_root=tmp_project, pipeline_id="p2")
+    for pipeline in ("p1", "p2"):
+        assert layout.pipeline_sample_ready_marker(tmp_project, pipeline, "S1").exists()
+    assert view.read_bytes() == genuine
     assert check_sample("S1", tmp_project, SETTING, pipeline_id="p2").status == SAMPLE_INTACT
 
     口 = Step(step_num=3, name="Pipeline p1 ends while p2 reads S1",
              purpose="Only the sample no other pipeline holds goes")
     assert end_pipeline_samples(tmp_project, "p1") == ["D1"]
     _assert_view_gone_entry_kept(tmp_project, "D1")
-    assert layout.sample_ready_sentinel(tmp_project, "S1").exists(), "p2 still needs S1's sentinel"
     assert view.read_bytes() == genuine, "p2 reads S1 whole after p1 ended"
 
     口 = Step(step_num=4, name="Pipeline p2 ends",
-             purpose="The last holder's end removes the view, its sentinel and stamp")
+             purpose="The last holder's end removes the view and its stamp")
     assert end_pipeline_samples(tmp_project, "p2") == ["S1"]
     _assert_view_gone_entry_kept(tmp_project, "S1")
     assert held_keys(InUseKind.sample_view) == set(), "every record of both pipelines is released"
 
 
 @workflow(
-    purpose="a step whose pipeline's restore rule was skipped (another "
-            "pipeline's sentinel stood) and whose view that pipeline's end "
-            "then removed restores the view before it reads; a restore "
+    purpose="a step whose view another pipeline's end removed before the "
+            "step's check restores the view before it reads; a restore "
             "outside a pipeline records no holder",
     inputs="a file sample restored standalone, then held by pipeline p1, whose "
            "end removes it",
     outputs="the standalone restore leaves no record; pipeline p2's check "
-            "finds the view gone, restores it read-only with its sentinel, and "
-            "p2's end removes it again",
+            "finds the view gone, restores it read-only and stamped, and p2's "
+            "end removes it again",
 )
 def test_a_step_whose_view_another_pipeline_removed_restores_it(tmp_project, monkeypatch):
     from wfc.persistence import InUseKind
@@ -626,7 +628,7 @@ def test_a_step_whose_view_another_pipeline_removed_restores_it(tmp_project, mon
     assert held_keys(InUseKind.sample_view) == set()
 
     口 = Step(step_num=2, name="Pipeline p1 reads it and ends",
-             purpose="p1's end removes the view p2's rule saw ready")
+             purpose="p1's end removes the view before p2's step checks it")
     assert check_sample("S1", tmp_project, SETTING, pipeline_id="p1").status == SAMPLE_INTACT
     assert end_pipeline_samples(tmp_project, "p1") == ["S1"]
     assert not view.exists()
@@ -635,7 +637,42 @@ def test_a_step_whose_view_another_pipeline_removed_restores_it(tmp_project, mon
              purpose="The view is restored from the cache entry, read-only")
     assert check_sample("S1", tmp_project, SETTING, pipeline_id="p2").status == SAMPLE_INTACT
     _assert_read_only_view(view, obj)
-    assert layout.sample_ready_sentinel(tmp_project, "S1").exists()
     assert layout.sample_stamp(tmp_project, "S1").exists()
     assert end_pipeline_samples(tmp_project, "p2") == ["S1"]
     _assert_view_gone_entry_kept(tmp_project, "S1")
+
+
+def test_a_restore_waits_while_another_writer_holds_the_sample(tmp_project, monkeypatch):
+    """One writer of a sample's view at a time.
+
+    Two pipelines over one sample both run their restore; the second waits
+    while the first holds the sample, then finds the copy and writes its
+    own pipeline's marker.
+    """
+    import threading
+
+    from wfc.registration import register_sample
+    from wfc.storage import hold_sample, restore_sample
+
+    monkeypatch.delenv("WFC_PIPELINE_ID", raising=False)
+    data = b"id,value\n1,S1\n"
+    src = tmp_project.parent / f"{tmp_project.name}-S1.csv"
+    src.write_bytes(data)
+    register_sample("S1", src, project_root=tmp_project)
+    view = layout.restored_sample_path(tmp_project, "S1", _sample_row("S1").registered_path)
+
+    done = threading.Event()
+
+    def restore() -> None:
+        restore_sample("S1", project_root=tmp_project, pipeline_id="p2")
+        done.set()
+
+    restorer = threading.Thread(target=restore, daemon=True)
+    with hold_sample(tmp_project, "S1"):
+        restorer.start()
+        assert not done.wait(timeout=1.0), "a restore wrote while another writer held the sample"
+        assert not view.exists()
+    assert done.wait(timeout=60), "the restore never ran once the sample was released"
+    restorer.join(timeout=60)
+    assert view.read_bytes() == data
+    assert layout.pipeline_sample_ready_marker(tmp_project, "p2", "S1").exists()

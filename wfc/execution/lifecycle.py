@@ -18,7 +18,6 @@ import json
 import shutil
 import sys
 import threading
-import uuid
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -132,7 +131,9 @@ def freeze_launch_documents(
         The pipeline id, its log dir and the frozen document's path.
     """
     project_root = Path(project_root)
-    pipeline_id = pipeline_id if pipeline_id is not None else str(uuid.uuid4())
+    from .pipeline_record import new_pipeline_id
+
+    pipeline_id = pipeline_id if pipeline_id is not None else new_pipeline_id()
     log_dir = layout.pipeline_run_dir(project_root, pipeline_id)
     log_dir.mkdir(parents=True, exist_ok=True)
     layout.pipeline_run_logs_dir(project_root, pipeline_id).mkdir(exist_ok=True)
@@ -792,6 +793,11 @@ class ExpectedTargets:
             it is not here.
         draft_targets: The draft-mode targets, the same way: they end in
             their draft's ``draft-run.json``, never in a run row.
+        draft_owners: Each draft-mode node's raw document id mapped to its
+            owning draft's ``(module, method)``, whose ``draft-run.json``
+            holds the node's entries.
+        draft_versions: Each draft-mode node's raw document id mapped to the
+            version its document node names.
     """
 
     steps: list
@@ -799,6 +805,8 @@ class ExpectedTargets:
     raw_id_by_step: dict[str, str]
     targets: list[ExpectedTarget]
     draft_targets: list[ExpectedTarget] = field(default_factory=list)
+    draft_owners: dict[str, tuple[str, str]] = field(default_factory=dict)
+    draft_versions: dict[str, Any] = field(default_factory=dict)
 
     @property
     def node_order(self) -> list[str]:
@@ -884,10 +892,16 @@ def expected_targets(pipeline_id: str, project_root: str) -> ExpectedTargets | N
             by_key[target.key] = replace(prior, variants=(*prior.variants, variant))
     # Draft-mode targets are never recorded: Graph's one rule names them.
     draft_mode = draft_owners(raw_document)
+    owner_nodes = {node_id: document_node(raw_document, owner) or {}
+                   for node_id, owner in draft_mode.items()}
     return ExpectedTargets(
         steps=steps, resolved_params=resolved_params, raw_id_by_step=raw_id_by_step,
         targets=[t for t in by_key.values() if t.node_id not in draft_mode],
-        draft_targets=[t for t in by_key.values() if t.node_id in draft_mode])
+        draft_targets=[t for t in by_key.values() if t.node_id in draft_mode],
+        draft_owners={node_id: (str(n.get("module")), str(n.get("method")))
+                      for node_id, n in owner_nodes.items()},
+        draft_versions={node_id: (document_node(raw_document, node_id) or {}).get("version")
+                        for node_id in draft_mode})
 
 
 #: The pipeline statuses ``pipeline_status`` gives.
@@ -993,12 +1007,17 @@ def _pipeline_has_failure(pipeline_id: str, project_root: str) -> bool:
 @workflow(purpose="Pipeline-end cancelled-row walk: expand the frozen document's "
                   "targets, compare them against the run rows, record each "
                   "claim-refused target as a failed row, find each missing "
-                  "target's nearest failed ancestor by BFS, and write one "
-                  "cancelled row per missing target with its reason",
+                  "target's nearest failed ancestor by BFS, write one "
+                  "cancelled row per missing target with its reason, and "
+                  "write a cancelled entry with the same reason for each "
+                  "draft-mode target that never started, in its owning "
+                  "draft's draft-run.json when that draft run is this "
+                  "pipeline's",
           inputs="pipeline id, project root (locates the frozen pipeline.json), "
                  "the launch's document hash, whether the user cancelled, the "
                  "reason and message for a target with no failed ancestor",
-          outputs="number of cancelled rows written")
+          outputs="number of cancelled rows written; the draft-mode entries "
+                  "in the drafts' draft-run.json")
 def _write_cancelled_rows(pipeline_id: str, project_root: str,
                           pipeline_doc_hash: str | None = None, *,
                           user_cancelled: bool = False,
@@ -1023,12 +1042,21 @@ def _write_cancelled_rows(pipeline_id: str, project_root: str,
     without a row is one whose method was unregistered after the pipeline
     was scheduled: there is no method row to write.
 
-    Idempotent: targets that already have any Run row (any status) are
-    skipped. Re-invocation writes no duplicates.
+    A draft-mode target (Graph's ``draft_owners``) never has a row. One that
+    never started (no entry in this pipeline's draft runs) gets a
+    ``cancelled`` entry in its owning draft's ``draft-run.json``, with the
+    same reason rule, a failed draft step counting as a failed ancestor; it
+    is written only when that draft's stored draft run is this pipeline's,
+    so another pipeline's draft results are never replaced and a draft that
+    never started here, with the steps below it, has no entry.
+
+    Idempotent: targets that already have any Run row (any status), or a
+    draft entry, are skipped. Re-invocation writes no duplicates.
 
     Always on: on a fully-successful pipeline this finds zero
-    missing targets and writes zero rows -- the cost of the walk is
-    O(steps * samples * variants) DB reads.
+    missing targets and writes zero rows -- the cost is one query for
+    the pipeline's Run rows plus an in-memory walk over its expected
+    targets.
 
     Tiebreak when multiple failed ancestors are equidistant: the
     lowest ``run.id``.
@@ -1048,7 +1076,8 @@ def _write_cancelled_rows(pipeline_id: str, project_root: str,
         no_cause_message: The error message such a row carries, or ``None``.
 
     Returns:
-        Number of cancelled rows written (useful for tests / logging).
+        Number of cancelled rows written (useful for tests / logging); the
+        draft entries are not counted.
     """
     口 = Step(step_num=1, name="Expand the frozen document's targets",
              purpose="Enumerate every (node, sample, variant) target the "
@@ -1067,10 +1096,22 @@ def _write_cancelled_rows(pipeline_id: str, project_root: str,
     # DAG adjacency keyed by StepDef.node_id (upstream parents for BFS).
     step_by_nid: dict[str, Any] = {s.node_id: s for s in steps}
 
-    口 = Step(step_num=2, name="Compare against the run rows",
+    口 = Step(step_num=2, name="Compare against the run rows and the draft steps",
              purpose="Load the pipeline's Run rows; index the present targets "
                      "and the failed rows by (raw node id, sample, params "
-                     "fingerprint), lowest run id first")
+                     "fingerprint), lowest run id first. When the document has "
+                     "draft-mode targets, read this pipeline's draft steps: "
+                     "the targets they entered, and the failed ones",
+             critical="Draft records are read only for a document with "
+                      "draft-mode targets: every other pipeline end skips them")
+    from .draft import cancel_unreached_draft_steps, pipeline_draft_steps
+
+    drafted = ([step for _draft, step in pipeline_draft_steps(pipeline_id, project_root)]
+               if expected.draft_targets else [])
+    entered = {(str(s.get("node_id")), str(s.get("sample"))) for s in drafted}
+    failed_drafts = {(str(s.get("node_id")), str(s.get("sample")))
+                     for s in drafted if s.get("status") == "failed"}
+
     with get_session() as session:
         existing_runs = session.exec(
             select(Run).where(Run.pipeline_id == pipeline_id)
@@ -1184,7 +1225,8 @@ def _write_cancelled_rows(pipeline_id: str, project_root: str,
                          "through depends_on to the nearest failed ancestor "
                          "(equidistant hits tie-break on the lowest run id), and "
                          "give the row its reason: user after a user cancel, "
-                         "else upstream_failed with a failed ancestor, and "
+                         "else upstream_failed with a failed ancestor (a failed "
+                         "row, or a failed draft step, which has no row), and "
                          "without one the caller's reason with its message -- "
                          "not_run by default, engine_failed when the engine "
                          "failed with no step failing, interrupted when a "
@@ -1192,14 +1234,22 @@ def _write_cancelled_rows(pipeline_id: str, project_root: str,
                  critical="Every expected target ends with a row; only a target "
                           "whose method is no longer registered is skipped. "
                           "The caller chooses the no-cause reason; the walk "
-                          "never infers an engine-side reason itself")
+                          "never infers an engine-side reason itself. The one "
+                          "walk and the one reason choice serve the draft-mode "
+                          "entries of step 6 too")
         # BFS upstream in the DAG from a given node to find the nearest
         # failed ancestor for a (sample, variant) combo. Same-depth hits
         # are collected together and tie-broken by lowest run id.
         def _find_failed_ancestor(
             start_nid: str, sample: str, variant: str
-        ) -> int | None:
+        ) -> tuple[bool, int | None]:
+            """Whether an ancestor failed, and the nearest failed row's id.
+
+            A failed draft step has no row: it counts as a failed ancestor
+            with no id, and the walk goes on looking for a failed row.
+            """
             seen: set[str] = set()
+            failed_draft = False
             # Frontier carries a list of node ids at the current depth;
             # BFS proceeds level-by-level so all equidistant hits land
             # in the same sweep.
@@ -1224,14 +1274,37 @@ def _write_cancelled_rows(pipeline_id: str, project_root: str,
                         _step_key(anc_step, anc_sample, anc_params))
                     if rid is not None:
                         level_hits.append(rid)
+                    elif (raw_id_by_step[anc_step.node_id], anc_sample) in failed_drafts:
+                        failed_draft = True
                     # Always traverse through to upstream parents (a
                     # successful intermediate doesn't block finding the
                     # originating failure further upstream).
                     next_frontier.extend(anc_step.depends_on)
                 if level_hits:
-                    return min(level_hits)
+                    return True, min(level_hits)
                 frontier = next_frontier
-            return None
+            return failed_draft, None
+
+        def _cancel_cause(target: ExpectedTarget) -> tuple[int | None, str, str | None]:
+            """A missing target's failed ancestor row, reason and error message.
+
+            The walk runs under each of the target's variant names in turn
+            until one finds a failed row (an ancestor that sweeps differs by
+            name). The target's sample is its own axis: COLLAPSED_SAMPLE for
+            a collapsed step, a sample name for the rest.
+            """
+            failed, cause_run_id = False, None
+            for variant in target.variants:
+                found, cause_run_id = _find_failed_ancestor(
+                    target.step.node_id, target.sample, variant)
+                failed = failed or found
+                if cause_run_id is not None:
+                    break
+            if user_cancelled:
+                return cause_run_id, CANCEL_REASON_USER, None
+            if failed:
+                return cause_run_id, CANCEL_REASON_UPSTREAM_FAILED, None
+            return None, no_cause_reason, no_cause_message
 
         new_rows: list[Run] = []
         finished_at = datetime.now(UTC)
@@ -1242,25 +1315,7 @@ def _write_cancelled_rows(pipeline_id: str, project_root: str,
             if key in actual_keys:
                 continue
 
-            # Missing target -- walk upstream to find the cause, under each
-            # of its variant names in turn until one finds a failed ancestor
-            # (an ancestor that sweeps differs by name). The target's sample
-            # is its own axis: COLLAPSED_SAMPLE for a collapsed step, a
-            # sample name for the rest.
-            cause_run_id = next(
-                (rid for rid in (_find_failed_ancestor(step.node_id,
-                                                       target.sample, variant)
-                                 for variant in target.variants)
-                 if rid is not None),
-                None)
-            message = None
-            if user_cancelled:
-                reason = CANCEL_REASON_USER
-            elif cause_run_id is not None:
-                reason = CANCEL_REASON_UPSTREAM_FAILED
-            else:
-                reason = no_cause_reason
-                message = no_cause_message
+            cause_run_id, reason, message = _cancel_cause(target)
 
             # Look up method_id -- skip with a warning if the method
             # has been unregistered since the run was scheduled.
@@ -1297,6 +1352,42 @@ def _write_cancelled_rows(pipeline_id: str, project_root: str,
                 f"[cancelled-walk] wrote {len(new_rows)} cancelled row(s) "
                 f"for pipeline {pipeline_id}"
             )
+
+    口 = Step(step_num=6, name="Find each unreached draft-mode target's reason",
+             purpose="For every draft-mode target with no entry in this "
+                     "pipeline's draft runs, the reason step 4's walk and "
+                     "reason choice give a missing target",
+             critical="A draft-mode target never has a run row. A draft step "
+                      "that started has its entry (a running one is "
+                      "end_running_draft_steps's) and is left as it is")
+    unreached: list[tuple[tuple[str, str], dict[str, Any]]] = []
+    for target in expected.draft_targets:
+        if (target.node_id, target.sample) in entered:
+            continue
+        entered.add((target.node_id, target.sample))
+        _cause_run_id, draft_reason, draft_message = _cancel_cause(target)
+        unreached.append((expected.draft_owners[target.node_id], {
+            "node_id": target.node_id, "sample": target.sample,
+            "variant": target.variants[0], "module": target.step.module_name,
+            "method": target.step.method_name,
+            "version": expected.draft_versions.get(target.node_id),
+            "params": target.params, "cancel_reason": draft_reason,
+            "error_message": draft_message}))
+
+    if unreached:
+        # Best-effort, as ending the running draft steps is: a failure is
+        # printed and the rows above stand.
+        try:
+            口 = AutoStep(step_num=7, name="Write the unreached draft-mode steps' entries")
+            drafted_count = cancel_unreached_draft_steps(pipeline_id, unreached,
+                                                         root=project_root)
+        except Exception as exc:  # noqa: BLE001 - an ending must not fail on it
+            print(f"[cancelled-walk] recording pipeline {pipeline_id}'s unreached "
+                  f"draft steps raised: {exc}", file=sys.stderr)
+        else:
+            if drafted_count:
+                print(f"[cancelled-walk] wrote {drafted_count} cancelled draft "
+                      f"step(s) for pipeline {pipeline_id}")
 
     return len(new_rows)
 

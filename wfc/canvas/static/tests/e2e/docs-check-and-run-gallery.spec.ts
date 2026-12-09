@@ -164,10 +164,12 @@ const FILTER_LOG = [
 ];
 
 // Validate's refusal once summarize's input link is removed: the server's
-// `unwired_input_errors` message (wfc/graph/validation.py).
-const REFUSAL = `Node '${NODE_SUMMARIZE}': ${MODULE}.summarize declares input 'data', which nothing is `
+// `unwired_input_errors` message (wfc/graph/validation.py). The words after
+// the opening that names the node are what the canvas shows, after its label.
+const REFUSAL_WORDS = `${MODULE}.summarize declares input 'data', which nothing is `
   + "connected to (its inputs: 'data'). Connect a link to 'data', or declare it `required: false` "
   + "in the method's method.yaml.";
+const REFUSAL = `Node '${NODE_SUMMARIZE}': ${REFUSAL_WORDS}`;
 
 // ---------------------------------------------------------------------------
 // Routes
@@ -368,12 +370,14 @@ test('Validate refuses summarize once its input is disconnected', async ({ page 
   await expect(page.locator('.svelte-flow__edge')).toHaveCount(2);
 
   // 4. Validate: the server refuses summarize; its node and the Inspector say so.
-  server.validate = { valid: false, errors: [REFUSAL], draftRefusals: [] };
+  server.validate = { valid: false, errors: [REFUSAL], draftRefusals: [], refusals: [{
+    nodeId: NODE_SUMMARIZE, otherNodeId: null, message: REFUSAL,
+    messageParts: [{ text: REFUSAL_WORDS, nodeId: null }] }] };
   await page.getByRole('button', { name: 'Validate' }).click();
   const node = nodeOf(page, NODE_SUMMARIZE);
   const refused = node.locator('.node-footer').getByTestId('node-refused');
   await expect(refused).toHaveText('⚠ refused · 1 issue');
-  await expect(refused).toHaveAttribute('title', REFUSAL);
+  await expect(refused).toHaveAttribute('title', REFUSAL_WORDS);
   await expect(node).toHaveCSS('border-top-color', await page.evaluate(() => {
     const probe = document.createElement('div');
     probe.style.color = 'var(--status-failed)';
@@ -385,10 +389,13 @@ test('Validate refuses summarize once its input is disconnected', async ({ page 
   await page.locator(`.svelte-flow__node[data-id="${NODE_SUMMARIZE}"] .node-title`).click();
   const box = page.getByTestId('inspector-refusals');
   await expect(box.locator('.refusal-head')).toHaveText('✗ The server refused this step');
-  await expect(box.locator('li')).toHaveText([REFUSAL]);
+  await expect(box.locator('li')).toHaveText([REFUSAL_WORDS]);
   await expect(box.locator('.refusal-hint')).toHaveText(
     'Fix it in the pipeline, or in the method\'s files if the message says so, then Validate or Run again.');
-  await expect(page.getByTestId('pipeline-error-banner').locator('li')).toHaveText([REFUSAL]);
+  // The banner's line: the node's label as a button, then the same words.
+  const banner = page.getByTestId('pipeline-error-banner');
+  await expect(banner.locator('.pe-node')).toHaveText(['summarize']);
+  await expect(banner.locator('li')).toHaveText([`summarize ${REFUSAL_WORDS}`]);
   // The footer's hover text is the browser's own tooltip, which a screenshot
   // does not draw: the shot pairs the node with the Inspector's box, the same
   // lines, down to the Inspector's tabs. The pointer leaves the node so its

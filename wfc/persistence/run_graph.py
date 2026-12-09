@@ -151,6 +151,28 @@ def _method_label(module_name: str | None, method_name: str | None,
     return f"{module_name}.{method_name}{version}"
 
 
+def split_method_name(method: str) -> tuple[str, str]:
+    """A method named with its module, ``<module>.<method>``, as its two parts.
+
+    The one form a run list's method filter takes, for ``wfc runs`` and the
+    list routes alike.
+
+    Args:
+        method: The name, e.g. ``mod.plot``.
+
+    Returns:
+        ``(module, method)``.
+
+    Raises:
+        ValueError: *method* has no module part, or no method part.
+    """
+    module_name, dot, method_name = method.partition(".")
+    if not (dot and module_name and method_name):
+        raise ValueError(f"name the method with its module (module.method), "
+                         f"not {method!r}")
+    return module_name, method_name
+
+
 @task(purpose="List every run's id, pipeline, node, method, sample and status, "
               "optionally for one pipeline or one method only",
       inputs="An optional pipeline id and method name; the process engine's database",
@@ -183,10 +205,7 @@ def list_runs(pipeline_id: str | None = None,
     if pipeline_id is not None:
         query = query.where(Run.pipeline_id == pipeline_id)
     if method is not None:
-        module_name, dot, method_name = method.partition(".")
-        if not (dot and module_name and method_name):
-            raise ValueError(f"name the method with its module (module.method), "
-                             f"not {method!r}")
+        module_name, method_name = split_method_name(method)
         query = query.where(Method.name == method_name, Module.name == module_name)
     with get_session() as session:
         return [RunListing(run_id=int(run.id or 0), pipeline_id=run.pipeline_id,

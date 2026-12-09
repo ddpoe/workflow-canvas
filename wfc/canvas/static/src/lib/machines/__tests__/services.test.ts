@@ -178,9 +178,24 @@ describe('runStatusToNodeState', () => {
       originalRunId: 'run-original-7',
     });
   });
+
+  // An ended pipeline's two words: nothing recorded, and a cleared draft.
+  it.each([
+    [{ status: 'no_record' }, { type: 'NO_RECORD' }],
+    [{ status: 'no_record', run_ids: [] }, { type: 'NO_RECORD' }],
+    [{ status: 'cleared', cleared_reason: 'results deleted' }, { type: 'CLEARED', clearedReason: 'results deleted' }],
+    [{ status: 'cleared', cleared_reason: null }, { type: 'CLEARED' }],
+    [{ status: 'cleared' }, { type: 'CLEARED' }],
+  ] as const)('%o → %o', (state, event) => {
+    expect(runStatusToNodeState(row(state as Omit<BackendNodeState, PushField>))).toStrictEqual(event);
+  });
 });
 
 describe('stateValueToRunStatus', () => {
+  it('cleared → cleared (its own mark)', () => {
+    expect(stateValueToRunStatus('cleared')).toBe('cleared');
+  });
+
   it('idle → idle', () => {
     expect(stateValueToRunStatus('idle')).toBe('idle');
   });
@@ -462,14 +477,14 @@ function installFetchMock(frames: StatusReply[]): { restore: () => void } {
         return {
           ok: false,
           status: 404,
-          json: async () => ({ detail: 'Job not found' }),
+          json: async () => ({ kind: 'refused', message: 'Job not found', reasons: [], hint: null }),
         } as unknown as Response;
       }
       if (reply === 503) {
         return {
           ok: false,
           status: 503,
-          json: async () => ({ detail: 'Service Unavailable' }),
+          json: async () => ({ kind: 'refused', message: 'Service Unavailable', reasons: [], hint: null }),
         } as unknown as Response;
       }
       if (reply === 'unparseable') {
@@ -814,25 +829,27 @@ describe('submitPipeline — a refused Run lists its refusals for the banner', (
     const param = "Node 'n1' (demo.label draft): parameter 'label_column' is not declared by draft; remove it";
     const unwired = "Node 'n1': demo.label declares input 'mask', which nothing is connected to.";
     const draft = "Node 'n2' (demo.plot): its draft has no selected script";
-    // The validate route's shape: each draft refusal's message is also one
-    // of `errors`, so `errors` already lists it.
-    answer({ valid: false, errors: [param, unwired, draft], draftRefusals: [{ nodeId: 'n2', message: draft }] });
+    // The validate route's shape: `refusals` holds each error with its node,
+    // a draft refusal's included.
+    answer({ valid: false, errors: [param, unwired, draft],
+      refusals: [{ nodeId: 'n1', message: param }, { nodeId: 'n1', message: unwired }, { nodeId: 'n2', message: draft }],
+      draftRefusals: [{ nodeId: 'n2', message: draft }] });
     await expect(run()).rejects.toMatchObject({
       message: 'Cannot run — validation errors:',
-      items: [param, unwired, draft],
+      items: [{ nodeId: 'n1', message: param }, { nodeId: 'n1', message: unwired }, { nodeId: 'n2', message: draft }],
     });
   });
 
   it('a 409 draft_refused is a header with one item per refusal, keeping its kind, hint and status', async () => {
     const a = "Node 'n1' (demo.label draft): its draft run is still running";
     const b = "Node 'n2' (demo.plot draft): its env cannot be made runnable";
-    answer({ valid: true }, 409, { detail: {
-      kind: 'draft_refused', message: `${a}\n${b}`, hint: 'Fix each draft in the Registry, then click Run again.',
+    answer({ valid: true }, 409, {
+      kind: 'draft_refused', message: `${a}\n${b}`, reasons: [], hint: 'Fix each draft in the Registry, then click Run again.',
       refusals: [{ nodeId: 'n1', message: a }, { nodeId: 'n2', message: b }],
-    } });
+    });
     await expect(run()).rejects.toMatchObject({
       message: 'Cannot run — drafts refused:',
-      items: [a, b],
+      items: [{ nodeId: 'n1', message: a }, { nodeId: 'n2', message: b }],
       kind: 'draft_refused',
       hint: 'Fix each draft in the Registry, then click Run again.',
       status: 409,
@@ -840,9 +857,9 @@ describe('submitPipeline — a refused Run lists its refusals for the banner', (
   });
 
   it('a single-message refusal stays one message with no items', async () => {
-    answer({ valid: true }, 409, { detail: {
-      kind: 'not_runnable_docker', message: 'Docker is installed but the daemon is not running.', hint: 'Start Docker.',
-    } });
+    answer({ valid: true }, 409, {
+      kind: 'not_runnable_docker', message: 'Docker is installed but the daemon is not running.', reasons: [], hint: 'Start Docker.',
+    });
     const err = await run().catch(e => e);
     expect(err.message).toBe('Docker is installed but the daemon is not running.');
     expect(err.items).toBeUndefined();

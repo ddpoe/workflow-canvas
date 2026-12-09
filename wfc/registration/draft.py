@@ -1002,7 +1002,8 @@ def plan_draft_registration(module: str, method: str, root: Path | None = None):
 @workflow(purpose="Register a draft through the ordinary plan and apply, then "
                   "remove its draft folder; a refused registration keeps the draft")
 def register_draft(module: str, method: str, *, assume_yes: bool = False,
-                   planned: str | None = None, root: Path | None = None):
+                   planned: str | None = None, root: Path | None = None,
+                   script_name: str | None = None):
     """Register a draft's folder as its method's next version (or v1), then remove the draft.
 
     Args:
@@ -1013,6 +1014,8 @@ def register_draft(module: str, method: str, *, assume_yes: bool = False,
         planned: The token of the plan the user confirmed (the canvas's dry
             run); the registration applies only when the fresh plan has it.
         root: The project root; the resolved one when omitted.
+        script_name: The main script's file name, as ``wfc register-method
+            --script`` names it; None discovers it.
 
     Returns:
         The :class:`~wfc.registration.method.MethodRegistration`.
@@ -1030,6 +1033,7 @@ def register_draft(module: str, method: str, *, assume_yes: bool = False,
 
     口 = AutoStep(step_num=1, name="Register the folder")
     registration = register_method(pointer.folder, module, method,
+                                   script_name=script_name,
                                    allow_reserved=_allow_reserved(module),
                                    assume_yes=assume_yes, planned=planned)
 

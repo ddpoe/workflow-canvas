@@ -268,3 +268,38 @@ def test_a_draft_string_that_names_no_draft_step_now_is_refused_saying_why(
     remove_draft(a.module, a.method_name, tmp_project)
     gone = refusal(a_ref)
     assert "registered or removed" in gone and "wfc runs" in gone
+
+
+def test_a_draft_runs_lock_waits_for_a_live_holder_and_goes_once_it_is_gone(tmp_path):
+    """The draft-run store's lock is the project's one lock file.
+
+    A writer never takes the lock from a holder that lives, however long it
+    waits; once the holder is gone, the next try takes it.
+    """
+    import json
+    import subprocess
+    import sys
+    import threading
+
+    from wfc import layout
+    from wfc.execution.draft import clear_draft_run
+    from wfc.storage.lock_file import process_identity
+
+    path = layout.draft_run_path(tmp_path, "mod", "m")
+    path.parent.mkdir(parents=True)
+    holder = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    try:
+        lock = path.with_name(path.name + ".lock")
+        lock.write_text(json.dumps(process_identity(holder.pid).to_json()),
+                        encoding="utf-8")
+        done = threading.Event()
+        writer = threading.Thread(
+            target=lambda: (clear_draft_run("mod", "m", tmp_path), done.set()),
+            daemon=True)
+        writer.start()
+        assert not done.wait(timeout=1.0), "the writer took a live holder's lock"
+    finally:
+        holder.kill()
+        holder.wait(timeout=30)
+    assert done.wait(timeout=5.0), "the writer did not take a gone holder's lock"
+    assert not lock.exists()

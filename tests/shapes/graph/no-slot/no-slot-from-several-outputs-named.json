@@ -1,0 +1,105 @@
+{
+  "id": "no-slot-from-several-outputs-named",
+  "case": "no-slot-link",
+  "note": "split declares one input (data) and two outputs (left, right). The selector's link into split names no input and feeds data; split's link to f names its output (left) and no input, and feeds f's one input.",
+  "document": {
+    "name": "no-slot-from-several-outputs-named",
+    "nodes": [
+      {
+        "id": "s",
+        "type": "input_selector",
+        "method": "",
+        "module": "",
+        "params": {},
+        "samples": [
+          "s1"
+        ],
+        "source": "registered",
+        "fan_mode": "out"
+      },
+      {
+        "id": "p",
+        "type": "method",
+        "method": "split",
+        "module": "mod",
+        "params": {}
+      },
+      {
+        "id": "f",
+        "type": "method",
+        "method": "filter",
+        "module": "mod",
+        "params": {}
+      }
+    ],
+    "links": [
+      {
+        "source": "s",
+        "target": "p"
+      },
+      {
+        "source": "p",
+        "target": "f",
+        "source_slot": "left"
+      }
+    ],
+    "samples": [
+      "s1"
+    ]
+  },
+  "contract_map": {
+    "mod.split": {
+      "output_slots": {
+        "left": {
+          "type": "csv"
+        },
+        "right": {
+          "type": "csv"
+        }
+      },
+      "input_slots": {
+        "data": {
+          "required": true
+        }
+      },
+      "script_path": "methods/split/split.py",
+      "env": "container:base"
+    },
+    "mod.filter": {
+      "output_slots": {
+        "out": {
+          "type": "csv"
+        }
+      },
+      "input_slots": {
+        "data": {
+          "required": true
+        }
+      },
+      "script_path": "methods/filter/filter.py",
+      "env": "container:base"
+    }
+  },
+  "reference_outputs": {},
+  "expect": {
+    "links": [
+      {
+        "source": "s",
+        "target": "p",
+        "input": "data"
+      },
+      {
+        "source": "p",
+        "target": "f",
+        "input": "data"
+      }
+    ],
+    "errors": []
+  },
+  "package": {
+    "answers": true
+  },
+  "client": {
+    "answers": true
+  }
+}

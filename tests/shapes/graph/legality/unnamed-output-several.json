@@ -1,0 +1,93 @@
+{
+  "id": "unnamed-output-several",
+  "case": "legality-unnamed-output",
+  "note": "split declares two outputs (left, right); its link to f names neither, so nothing says which f reads: refused at the check and at the load, listing the outputs.",
+  "document": {
+    "name": "unnamed-output-several",
+    "nodes": [
+      {
+        "id": "s",
+        "type": "input_selector",
+        "method": "",
+        "module": "",
+        "params": {},
+        "samples": [
+          "s1"
+        ],
+        "source": "registered",
+        "fan_mode": "out"
+      },
+      {
+        "id": "p",
+        "type": "method",
+        "method": "split",
+        "module": "mod",
+        "params": {}
+      },
+      {
+        "id": "f",
+        "type": "method",
+        "method": "filter",
+        "module": "mod",
+        "params": {}
+      }
+    ],
+    "links": [
+      {
+        "source": "s",
+        "target": "p",
+        "target_slot": "data"
+      },
+      {
+        "source": "p",
+        "target": "f",
+        "target_slot": "data"
+      }
+    ],
+    "samples": [
+      "s1"
+    ]
+  },
+  "contract_map": {
+    "mod.split": {
+      "output_slots": {
+        "left": {
+          "type": "csv"
+        },
+        "right": {
+          "type": "csv"
+        }
+      },
+      "input_slots": {
+        "data": {
+          "required": true
+        }
+      },
+      "script_path": "methods/split/split.py",
+      "env": "container:base"
+    },
+    "mod.filter": {
+      "output_slots": {
+        "out": {
+          "type": "csv"
+        }
+      },
+      "input_slots": {
+        "data": {
+          "required": true
+        }
+      },
+      "script_path": "methods/filter/filter.py",
+      "env": "container:base"
+    }
+  },
+  "reference_outputs": {},
+  "package": {
+    "validation": "refuse",
+    "load": "refuse"
+  },
+  "client": {
+    "answers": false,
+    "reason": "the client previews only the duplicate-slot rule"
+  }
+}

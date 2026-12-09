@@ -15,7 +15,7 @@ from pathlib import Path
 
 from axiom_annotations import task
 
-from ..identity import collect_method_scripts
+from ..identity import TOOL_STATE_DIR_NAMES, collect_method_scripts
 from ..persistence import project_root as get_project_root
 
 # Reserved snapshot subdirectory for out-of-dir declared helpers (strict
@@ -26,12 +26,6 @@ from ..persistence import project_root as get_project_root
 HELPER_SNAPSHOT_DIR = "_wfc_helpers"
 
 
-#: Directory names the not-copied listing never descends into: tool and
-#: version-control state, not files an author placed beside the method.
-_UNLISTED_DIR_NAMES = frozenset({
-    "__pycache__", ".git", ".hg", ".svn", ".ipynb_checkpoints",
-    ".pytest_cache", ".mypy_cache", ".ruff_cache", ".venv", "node_modules",
-})
 #: File names the not-copied listing leaves out for the same reason.
 _UNLISTED_FILE_NAMES = frozenset({".DS_Store", "Thumbs.db"})
 
@@ -49,7 +43,8 @@ def _not_copied(method_dir: Path, copied: set[Path]) -> list[str]:
     """
     left_out: list[str] = []
     for current, dirnames, filenames in os.walk(method_dir):
-        dirnames[:] = [d for d in dirnames if d not in _UNLISTED_DIR_NAMES]
+        # Tool and version-control state: the folders script discovery skips.
+        dirnames[:] = [d for d in dirnames if d not in TOOL_STATE_DIR_NAMES]
         for name in filenames:
             if name in _UNLISTED_FILE_NAMES or name.endswith(".pyc"):
                 continue

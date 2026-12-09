@@ -49,7 +49,7 @@ def _hash_arg_lambda(snakefile: str, hashes: dict[str, str]):
 @workflow(purpose="A Sample row with no content hash is a malformed record: the "
                   "composer's table refuses it at pipeline start naming the "
                   "sample and the re-registration command, restore_sample "
-                  "refuses the same row and writes no readiness sentinel, and "
+                  "refuses the same row and writes no restore marker, and "
                   "the table the emitter does get carries only real hashes, so "
                   "every emitted rule's argv names one")
 def test_a_sample_row_with_no_content_hash_is_refused(tmp_project, capsys):
@@ -99,14 +99,15 @@ def test_a_sample_row_with_no_content_hash_is_refused(tmp_project, capsys):
         "--hash " + hashes["modern_s"]
     )
 
-    # 3. The restore refuses the same row and leaves no readiness sentinel:
-    #    the run stops rather than proceeding over a sample wfc cannot
-    #    materialize.
+    # 3. The pipeline's restore refuses the same row and leaves no restore
+    #    marker: the run stops rather than proceeding over a sample wfc
+    #    cannot materialize.
     with pytest.raises(SystemExit) as exit_info:
-        restore_sample("legacy_s", project_root=tmp_project)
+        restore_sample("legacy_s", project_root=tmp_project, pipeline_id="pipe-legacy")
     assert exit_info.value.code == 1
 
-    assert not layout.sample_ready_sentinel(tmp_project, "legacy_s").exists()
+    assert not layout.pipeline_sample_ready_marker(
+        tmp_project, "pipe-legacy", "legacy_s").exists()
     err = capsys.readouterr().err
     assert "ERROR" in err and "legacy_s" in err, err
     assert "malformed record" in err, err

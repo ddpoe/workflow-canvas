@@ -109,10 +109,13 @@ CELLS = [
     (7, "pipeline-close-out-lock",
      lambda: layout.pipeline_close_out_lock_path(ROOT, "pipe-1"),
      "/proj/.wfc/runs/pipelines/pipe-1/close-out.lock"),
-    # 8 — Sample data dir and ready sentinel
+    # 8 — Sample data dir, a pipeline's restore marker, a sample's lock
     (8, "sample-dir", lambda: layout.sample_dir(ROOT, "s1"), "/proj/.wfc/workspace/samples/s1"),
-    (8, "sample-ready-sentinel", lambda: layout.sample_ready_sentinel(ROOT, "s1"),
-     "/proj/.wfc/workspace/samples/s1/.sample_ready"),
+    (8, "pipeline-sample-ready-marker",
+     lambda: layout.pipeline_sample_ready_marker(ROOT, "pipe-1", "s1"),
+     "/proj/.wfc/runs/pipelines/pipe-1/samples/s1/.sample_ready"),
+    (8, "sample-lock", lambda: layout.sample_lock_path(ROOT, "s1"),
+     "/proj/.wfc/runs/locks/samples/s1.lock"),
     # 9 — The method registry: module-qualified snapshots
     (9, "method-dir", lambda: layout.method_dir(ROOT, "imaging", "tile_export"),
      "/proj/.wfc/registry/methods/imaging/tile_export"),
@@ -191,6 +194,29 @@ CELLS = [
     (21, "named-pipeline",
      lambda: layout.named_pipeline_path(ROOT, "try-n3"),
      "/proj/pipelines/try-n3.json"),
+    # 22 — The project's notebook folder, its root-relative form and the file
+    # that makes it ignore itself
+    (22, "notebooks-dir", lambda: layout.notebooks_dir(ROOT), "/proj/notebooks"),
+    (22, "notebooks-relpath", lambda: layout.notebooks_relpath(), "notebooks"),
+    (22, "notebooks-ignore", lambda: layout.notebooks_ignore_path(ROOT),
+     "/proj/notebooks/.gitignore"),
+    (22, "self-ignore-content", lambda: layout.SELF_IGNORE_CONTENT, "*\n"),
+    # 23 — A sample's read copy, keyed by its entry's content hash, under its
+    # registered name, and the stamp beside it (outside a directory copy)
+    (23, "sample-copies-dir", lambda: layout.sample_copies_dir(ROOT),
+     "/proj/.wfc/runs/sample-copies"),
+    (23, "sample-copy-dir",
+     lambda: layout.sample_copy_dir(ROOT, "0123456789abcdef0123456789abcdef.dir"),
+     "/proj/.wfc/runs/sample-copies/0123456789abcdef0123456789abcdef.dir"),
+    (23, "sample-copy",
+     lambda: layout.sample_copy_path(ROOT, "0123456789abcdef0123456789abcdef", "a.csv"),
+     "/proj/.wfc/runs/sample-copies/0123456789abcdef0123456789abcdef/a.csv"),
+    (23, "sample-copy-stamp",
+     lambda: layout.sample_copy_stamp(ROOT, "0123456789abcdef0123456789abcdef", "a.csv"),
+     "/proj/.wfc/runs/sample-copies/0123456789abcdef0123456789abcdef/.a.csv.verified"),
+    # 24 — A session's container mount points
+    (24, "method-mount", lambda: layout.METHOD_MOUNT, "/method"),
+    (24, "notebooks-mount", lambda: layout.NOTEBOOKS_MOUNT, "/notebooks"),
 ]
 
 

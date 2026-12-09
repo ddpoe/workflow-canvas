@@ -11,6 +11,7 @@
  * The caller keeps its own `try`/`catch` and its own flash messages.
  */
 import type { PipelineJSON } from '../shared/types.js';
+import { fetchJson } from '../shared/fetchJson.js';
 
 /**
  * Fetch a generated demo pipeline for the chosen topology.
@@ -25,24 +26,12 @@ import type { PipelineJSON } from '../shared/types.js';
  *     The parsed pipeline, ready for ``loadPipeline()``.
  *
  * Raises:
- *     Error: On any non-2xx response, carrying the server's detail so a
- *     refused or failed seed run is readable in the flash.
+ *     RouteError: On any non-2xx response, read the shared way
+ *     (`shared/fetchJson.ts`), so a refused or failed seed run is readable
+ *     in the flash.
  */
-export async function fetchDemoPipeline(topology: string): Promise<PipelineJSON> {
-  const resp = await fetch(
-    `/api/dev/demo-pipeline?topology=${encodeURIComponent(topology)}`
-  );
-  if (!resp.ok) {
-    let detail = '';
-    try {
-      const body = await resp.json();
-      detail = typeof body?.detail === 'string' ? body.detail : JSON.stringify(body?.detail ?? body);
-    } catch {
-      detail = await resp.text().catch(() => '');
-    }
-    throw new Error(`Failed to fetch demo pipeline (${resp.status}): ${detail}`);
-  }
-  return resp.json();
+export function fetchDemoPipeline(topology: string): Promise<PipelineJSON> {
+  return fetchJson<PipelineJSON>(`/api/dev/demo-pipeline?topology=${encodeURIComponent(topology)}`);
 }
 
 /**

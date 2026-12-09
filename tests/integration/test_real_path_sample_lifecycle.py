@@ -479,7 +479,11 @@ def test_pipeline_restores_a_sample_it_never_staged(
     )
     entry = cache_entry(project, row.content_hash)
     assert entry.exists(), f"registration cached nothing at {entry}"
-    sentinel = layout.sample_ready_sentinel(project, "sample_a")
+
+    def markers() -> list:
+        """Each run's own restore marker for the sample: one per run whose rule ran."""
+        return list(layout.pipelines_dir(project).glob(
+            f"*/{layout.SAMPLES_DIR_NAME}/sample_a/{layout.SAMPLE_READY_SENTINEL}"))
 
     口 = Step(step_num=2, name="Run a pipeline whose root step reads the sample",
              purpose="input_selector -> transform -> transform, through the "
@@ -512,33 +516,27 @@ def test_pipeline_restores_a_sample_it_never_staged(
     口 = Step(step_num=3, name="The sample file is there, and the run put it there",
              purpose="A file the fixture never wrote: the run's restore rule "
                      "read the DVC cache by content hash and copied the bytes "
-                     "to the recorded path, then wrote its readiness sentinel")
+                     "to the recorded path, then wrote the run's own marker")
     assert registered_path.exists(), (
         f"the pipeline completed but never materialized {registered_path}"
     )
     assert registered_path.read_bytes() == payload, (
         f"{registered_path} does not hold the registered source's bytes"
     )
-    assert sentinel.exists(), (
-        f"the restore rule left no readiness sentinel at {sentinel}"
-    )
+    assert len(markers()) == 1, "the run's restore rule left no marker of its own"
 
-    口 = Step(step_num=4, name="Clear the cache entry, the view and every sentinel",
+    口 = Step(step_num=4, name="Clear the cache entry and the view",
              purpose="The view goes with its last holder; the local cache "
                      "entry is the deletion that forces a remote round trip; "
                      "the archive still holds the object",
-             critical=".sample_ready is the restore rule's own output:, so a "
-                      "stale one makes Snakemake consider the rule satisfied "
-                      "and skip the restore entirely. Leave it behind and the "
-                      "re-run passes without running the thing under test")
-    import shutil
-
+             critical="The re-run is a new pipeline with its own marker, so "
+                      "nothing the first run left makes Snakemake skip the "
+                      "re-run's restore")
     assert end_pipeline_samples(project, "observer") == ["sample_a"]
-    assert not registered_path.exists() and not sentinel.exists(), (
-        "releasing the last holder left the restored view or its sentinel"
+    assert not registered_path.exists(), (
+        "releasing the last holder left the restored view"
     )
     force_unlink(entry)
-    shutil.rmtree(layout.artifact_store(project) / "sentinels", ignore_errors=True)
     assert not entry.exists()
 
     口 = Step(step_num=5, name="Re-run: the pipeline pulls the sample back",
@@ -560,12 +558,9 @@ def test_pipeline_restores_a_sample_it_never_staged(
     assert registered_path.read_bytes() == payload, (
         f"the re-run did not re-materialize {registered_path}"
     )
-    assert sentinel.exists(), (
-        f"the restore rule did not run on the re-run -- no sentinel at "
-        f"{sentinel}"
-    )
+    assert len(markers()) == 2, "the restore rule did not run on the re-run"
     assert end_pipeline_samples(project, "observer") == ["sample_a"]
-    assert not registered_path.exists() and not sentinel.exists()
+    assert not registered_path.exists()
 
 
 @pytest.mark.usefixtures("quiet_update_check")

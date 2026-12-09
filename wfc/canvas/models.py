@@ -93,11 +93,26 @@ class PipelineInput(BaseModel):
     # substitution form is also persisted as pipeline.editable.json so
     # History "Open in canvas" can rehydrate variables and bind chips.
     variables: dict[str, Any] | None = None
+    # The id the caller chose for the new pipeline, in the form the server
+    # mints; ``None`` lets the server mint one (the canvas UI always does).
+    # Sending the same id again returns that pipeline and starts nothing.
+    pipeline_id: str | None = None
 
 
 # =============================================================================
 # Run and validate refusals of a draft node
 # =============================================================================
+
+
+class RefusalPart(BaseModel):
+    """One piece of a refusal's words as the canvas shows them.
+
+    Either ``text``, or ``nodeId``: a node the words name, which the canvas
+    shows by its label (the CLI's words give its id).
+    """
+
+    text: str | None = None
+    nodeId: str | None = None
 
 
 class DraftRefusal(BaseModel):
@@ -122,41 +137,137 @@ class DraftRefusal(BaseModel):
     message: str
     #: Each failed Registration check line (``draft_invalid``); empty otherwise.
     reasons: list[str] = []
+    #: The message after its opening that names the node, in parts (the
+    #: canvas shows the node's label in place of that opening).
+    messageParts: list[RefusalPart] = []
     #: The pipeline whose draft run is still running (``draft_in_use``).
     pipelineId: str | None = None
     #: That pipeline's name, else None.
     pipelineName: str | None = None
 
 
+# =============================================================================
+# Cache-status prediction
+# =============================================================================
+
+
+class CacheStatusOutput(BaseModel):
+    """Where one output of the source run can be read from."""
+
+    slot: str
+    location: Literal["local", "remote", "missing"]
+
+
+class CacheStatusRowModel(BaseModel):
+    """One target's predicted status.
+
+    ``key`` is ``<node id>::<sample>::<variant>``, the key the canvas
+    projection gives the same row.
+    """
+
+    key: str
+    node_id: str
+    sample: str
+    variant: str
+    status: Literal[
+        "cached_local", "cached_remote", "outputs_missing",
+        "new_step_changed", "new_upstream_reruns", "blocked",
+    ]
+    reason: str | None = None
+    cache_key: str | None = None
+    source_run_id: int | None = None
+    source_nid: str | None = None
+    outputs: list[CacheStatusOutput] = []
+    #: True for a draft-mode step (a draft or a step downstream of one):
+    #: always new, never looked up in the cache.
+    draft_mode: bool = False
+
+
+class CacheStatusResponse(BaseModel):
+    """Every target's row, or the load's refusal that blocks them all."""
+
+    rows: list[CacheStatusRowModel]
+    blocked_reason: str | None = None
+
+
+class VerdictRefusal(BaseModel):
+    """One error of the verdict, with the node it is about."""
+
+    #: The error's words, the same as its line in ``errors``.
+    message: str
+    #: The document id of the node the error is about; None for the document.
+    nodeId: str | None = None
+    #: For a refusal of a link, the node at its other end (when it is a node).
+    otherNodeId: str | None = None
+    #: The words without their opening that names ``nodeId``, in parts: the
+    #: canvas shows the node's label, then these, each node they name by its
+    #: label. For a refusal about no node, the whole message.
+    messageParts: list[RefusalPart] = []
+
+
 class ValidateResponse(BaseModel):
-    """The validate route's verdict on a pipeline document."""
+    """The validate route's verdict on a pipeline document (``check_document``)."""
 
     model_config = ConfigDict(extra="allow")
 
     valid: bool
     errors: list[str] = []
+    #: One entry per line of ``errors``, in order, naming the node it is about.
+    refusals: list[VerdictRefusal] = []
     warnings: list[str] = []
     #: Each draft node's refusal; its message is also one of ``errors``.
     draftRefusals: list[DraftRefusal] = []
+    #: One line per node that runs a draft of a method with no registered version.
+    draftNotices: list[str] = []
+    #: The cache prediction, with ``predict_cache``, for a document that passes.
+    cachePrediction: CacheStatusResponse | None = None
 
 
-class RunRefusal(BaseModel):
-    """The run route's 409 detail when a draft node refuses the run.
+class RunLogsTail(BaseModel):
+    """The last lines of a run's stdout and stderr, read once (the logs route)."""
 
-    The same kind-tagged ``{kind, message, hint}`` shape as the not-ready
-    refusals, with one entry per refusing draft node.
+    #: The run's status, ``success`` for a completed run, as the stream names it.
+    status: str
+    stdout: list[str] = []
+    stderr: list[str] = []
+    #: True when either log has lines before the ones returned.
+    truncated: bool = False
+    error_message: str | None = None
+
+
+class Refusal(BaseModel):
+    """The body of every refused request (``wfc.canvas.refusals.refuse``).
+
+    A route may add a key of its own beside these (``RunRefusal``,
+    ``ColorRefusal``).
     """
 
-    kind: Literal["draft_refused"]
+    #: A stable token a caller can branch on, e.g. ``not_found``.
+    kind: str
+    #: The sentence a person reads.
     message: str
+    #: Each separate reason, in order; empty when the message is the only one.
+    reasons: list[str] = []
+    #: What to do next; None when there is nothing to add.
     hint: str | None = None
+    #: For a refusal about one node of a pipeline document, its document id.
+    nodeId: str | None = None
+    #: For a refusal of a link, the node at its other end.
+    otherNodeId: str | None = None
+    #: The words after the opening that names ``nodeId``, in parts (as
+    #: ``VerdictRefusal.messageParts``).
+    messageParts: list[RefusalPart] | None = None
+
+
+class RunRefusal(Refusal):
+    """The run route's 409: a not-ready Docker or git, or refused draft nodes.
+
+    ``kind`` is ``not_runnable_docker``, ``not_runnable_git`` or
+    ``draft_refused``; a ``draft_refused`` lists one entry per refusing
+    draft node.
+    """
+
     refusals: list[DraftRefusal] = []
-
-
-class RunRefusalBody(BaseModel):
-    """The run route's 409 body for a draft refusal."""
-
-    detail: RunRefusal
 
 
 # =============================================================================
@@ -229,10 +340,10 @@ class ColorCheckResult(BaseModel):
     suggestedName: str | None = None
 
 
-class ColorRefusalBody(BaseModel):
-    """The 400 body of a refused colour change: the check's result."""
+class ColorRefusal(Refusal):
+    """The 400 of a refused colour change: the refusal and the check's result."""
 
-    detail: ColorCheckResult
+    check: ColorCheckResult
 
 
 class ModuleColorPatch(BaseModel):
@@ -729,11 +840,15 @@ class ImageInfo(BaseModel):
     refused: str | None = None
 
 
-class ImageTooLarge(BaseModel):
-    """The image route's 422: an image whose conversion needs more than half of ``[previews] memory_mb``."""
+class ImageTooLarge(Refusal):
+    """The image route's 422 (``image_too_large``): converting the image needs too much memory.
 
-    #: What to do: raise ``[previews] memory_mb`` to ``memory_mb_needed``, or download the file.
-    detail: str
+    Its conversion needs more than half of ``[previews] memory_mb``.
+    ``message`` says how much it needs; ``hint`` says to raise
+    ``[previews] memory_mb`` to ``memory_mb_needed``, or export the run with
+    its outputs and open the file elsewhere.
+    """
+
     #: The file's width and height in pixels, read from its header.
     width: int
     height: int

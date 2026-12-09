@@ -104,6 +104,75 @@
         "title": "AboutResponse",
         "type": "object"
       },
+      "AgentSettings": {
+        "description": "The user's agent settings (``~/.wfc/settings.toml``) and the file's path.",
+        "properties": {
+          "always_allow": {
+            "title": "Always Allow",
+            "type": "boolean"
+          },
+          "load_without_asking": {
+            "title": "Load Without Asking",
+            "type": "boolean"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "tidy_after_draw": {
+            "title": "Tidy After Draw",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "load_without_asking",
+          "always_allow",
+          "tidy_after_draw",
+          "path"
+        ],
+        "title": "AgentSettings",
+        "type": "object"
+      },
+      "AgentSettingsChange": {
+        "description": "The agent settings to set; one left out is unchanged.",
+        "properties": {
+          "always_allow": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Always Allow"
+          },
+          "load_without_asking": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Load Without Asking"
+          },
+          "tidy_after_draw": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tidy After Draw"
+          }
+        },
+        "title": "AgentSettingsChange",
+        "type": "object"
+      },
       "ArtifactPreview": {
         "description": "``GET /api/wfc/run/{id}/preview/{path}``: the start of a table, JSON or text file.",
         "properties": {
@@ -537,17 +606,82 @@
         "title": "ColorCheckResult",
         "type": "object"
       },
-      "ColorRefusalBody": {
-        "description": "The 400 body of a refused colour change: the check's result.",
+      "ColorRefusal": {
+        "description": "The 400 of a refused colour change: the refusal and the check's result.",
         "properties": {
-          "detail": {
+          "check": {
             "$ref": "#/components/schemas/ColorCheckResult"
+          },
+          "hint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hint"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "messageParts": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/RefusalPart"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Messageparts"
+          },
+          "nodeId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nodeid"
+          },
+          "otherNodeId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Othernodeid"
+          },
+          "reasons": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Reasons",
+            "type": "array"
           }
         },
         "required": [
-          "detail"
+          "kind",
+          "message",
+          "check"
         ],
-        "title": "ColorRefusalBody",
+        "title": "ColorRefusal",
         "type": "object"
       },
       "ContractSpec": {
@@ -1082,6 +1216,14 @@
           "message": {
             "title": "Message",
             "type": "string"
+          },
+          "messageParts": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/RefusalPart"
+            },
+            "title": "Messageparts",
+            "type": "array"
           },
           "nodeId": {
             "title": "Nodeid",
@@ -1780,6 +1922,610 @@
         "title": "DraftsResponse",
         "type": "object"
       },
+      "DrawAnswer": {
+        "description": "A tab's answer to a draw.\n\nAttributes:\n    outcome: What the tab did with the draw.\n    changed: True when the user had changed the Builder since the\n        agent's read (the draw's stamp differed from the tab's live one).\n    document: The tab's Builder pipeline after its answer.\n    selection: The node ids selected after it.\n    stamp: The stamp of that pipeline.",
+        "properties": {
+          "changed": {
+            "default": false,
+            "title": "Changed",
+            "type": "boolean"
+          },
+          "document": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document"
+          },
+          "outcome": {
+            "enum": [
+              "loaded_without_asking",
+              "loaded_from_bar",
+              "overwrote_always_allow",
+              "dismissed"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "selection": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Selection",
+            "type": "array"
+          },
+          "stamp": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stamp"
+          }
+        },
+        "required": [
+          "outcome"
+        ],
+        "title": "DrawAnswer",
+        "type": "object"
+      },
+      "DrawRequest": {
+        "description": "What an agent draws: exactly one of a document, a run id or a pipeline id.\n\nAttributes:\n    document: A whole pipeline document, replacing the Builder's.\n    run_id: A run whose lineage (as History's Open lineage reads it) is drawn.\n    pipeline_id: A pipeline whose editable form (as History's Open in\n        Canvas reads it) is drawn.\n    stamp: The stamp the agent read from the Builder; required unless\n        the tab's Builder is empty.\n    tab: The tab to draw into; the active tab when left out.\n    wait_seconds: How long to wait for the tab's answer, capped at 25 s.",
+        "properties": {
+          "document": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document"
+          },
+          "pipeline_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pipeline Id"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "stamp": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stamp"
+          },
+          "tab": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tab"
+          },
+          "wait_seconds": {
+            "default": 25.0,
+            "minimum": 0.0,
+            "title": "Wait Seconds",
+            "type": "number"
+          }
+        },
+        "title": "DrawRequest",
+        "type": "object"
+      },
+      "EnvBuildList": {
+        "description": "The builds the project's job files record, newest first.",
+        "properties": {
+          "builds": {
+            "items": {
+              "$ref": "#/components/schemas/EnvBuildOut"
+            },
+            "title": "Builds",
+            "type": "array"
+          }
+        },
+        "required": [
+          "builds"
+        ],
+        "title": "EnvBuildList",
+        "type": "object"
+      },
+      "EnvBuildOut": {
+        "description": "An env build as the routes report it.",
+        "properties": {
+          "buildId": {
+            "title": "Buildid",
+            "type": "string"
+          },
+          "container": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Container"
+          },
+          "dependants": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Dependants",
+            "type": "array"
+          },
+          "ended": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended"
+          },
+          "existing": {
+            "default": false,
+            "title": "Existing",
+            "type": "boolean"
+          },
+          "log": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Log"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "noop": {
+            "default": false,
+            "title": "Noop",
+            "type": "boolean"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "started": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started"
+          },
+          "startedBy": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Startedby"
+          },
+          "state": {
+            "title": "State",
+            "type": "string"
+          },
+          "step": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Step"
+          },
+          "thisServer": {
+            "default": false,
+            "title": "Thisserver",
+            "type": "boolean"
+          },
+          "warnings": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "buildId",
+          "name",
+          "state"
+        ],
+        "title": "EnvBuildOut",
+        "type": "object"
+      },
+      "EnvBuildPlanOut": {
+        "description": "A build's plan: its checks, and the token the build carries.",
+        "properties": {
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/PlanCheckOut"
+            },
+            "title": "Checks",
+            "type": "array"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message"
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "refusal": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Refusal"
+          },
+          "running": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EnvBuildOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "token": {
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok",
+          "checks",
+          "token"
+        ],
+        "title": "EnvBuildPlanOut",
+        "type": "object"
+      },
+      "EnvBuildRequestBody": {
+        "additionalProperties": false,
+        "description": "What to register: ``wfc register-env``'s arguments, by their CLI names.\n\n``spec`` is a typed spec (``conda:<env>``, ``pixi:...``, ``uv:<folder>``);\n``from_path`` is ``--from``; ``no_push`` keeps the image on this machine\n(otherwise the push follows the project's registry base, as the CLI's).",
+        "properties": {
+          "backend": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Backend"
+          },
+          "base_image": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Image"
+          },
+          "extras": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Extras",
+            "type": "array"
+          },
+          "force": {
+            "default": false,
+            "title": "Force",
+            "type": "boolean"
+          },
+          "from_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "From Path"
+          },
+          "groups": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Groups",
+            "type": "array"
+          },
+          "image": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image"
+          },
+          "interpreter_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Interpreter Path"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "no_push": {
+            "default": false,
+            "title": "No Push",
+            "type": "boolean"
+          },
+          "python_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Python Path"
+          },
+          "spec": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spec"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "EnvBuildRequestBody",
+        "type": "object"
+      },
+      "EnvBuildStart": {
+        "additionalProperties": false,
+        "description": "A build: the request, the plan's token and an optional caller-chosen id.",
+        "properties": {
+          "backend": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Backend"
+          },
+          "base_image": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Image"
+          },
+          "build_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Build Id"
+          },
+          "extras": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Extras",
+            "type": "array"
+          },
+          "force": {
+            "default": false,
+            "title": "Force",
+            "type": "boolean"
+          },
+          "from_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "From Path"
+          },
+          "groups": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Groups",
+            "type": "array"
+          },
+          "image": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image"
+          },
+          "interpreter_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Interpreter Path"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "no_push": {
+            "default": false,
+            "title": "No Push",
+            "type": "boolean"
+          },
+          "python_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Python Path"
+          },
+          "spec": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spec"
+          },
+          "token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Token"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "EnvBuildStart",
+        "type": "object"
+      },
       "ExportArtifactsRequest": {
         "properties": {
           "file_types": {
@@ -1814,44 +2560,20 @@
         "title": "ExportArtifactsRequest",
         "type": "object"
       },
-      "ExportRefusal": {
-        "description": "Why the bundle cannot be written: the lead line and every reason.\n\nA draft string asked for as a run is refused with a reason naming the\ndraft step and saying to register the draft and run the pipeline again.\nA recorded run of a pipeline that ran a draft exports.",
-        "properties": {
-          "message": {
-            "title": "Message",
-            "type": "string"
-          },
-          "reasons": {
-            "default": [],
-            "items": {
-              "type": "string"
-            },
-            "title": "Reasons",
-            "type": "array"
-          }
-        },
-        "required": [
-          "message"
-        ],
-        "title": "ExportRefusal",
-        "type": "object"
-      },
-      "ExportRefusalBody": {
-        "description": "The 409 body of a refused or changed export.",
-        "properties": {
-          "detail": {
-            "$ref": "#/components/schemas/ExportRefusal"
-          }
-        },
-        "required": [
-          "detail"
-        ],
-        "title": "ExportRefusalBody",
-        "type": "object"
-      },
       "ExportRunsRequest": {
-        "description": "The runs to export and the bundle's options.\n\nAttributes:\n    run_ids: The runs asked for; every run above them is added.\n    with_outputs: Carry the outputs' bytes (``--with-outputs``).\n    with_image: Carry each step's image (``--with-image``).\n    plan_token: The dry run's token; the download applies only that plan.\n        Unused by the dry run itself.",
+        "description": "The runs to export and the bundle's options.\n\nAttributes:\n    run_ids: The runs asked for; every run above them is added.\n    with_outputs: Carry the outputs' bytes (``--with-outputs``).\n    with_image: Carry each step's image (``--with-image``).\n    plan_token: The dry run's token; the download applies only that plan.\n        Unused by the dry run itself.\n    out: Where the caller will write the zip, relative to the project or\n        absolute (wfc-mcp's ``export``). The route writes nothing there:\n        it applies Run bundle's destination rule to it, so a caller learns\n        on the dry run that a folder is no zip file. ``None`` for the\n        canvas's download.",
         "properties": {
+          "out": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Out"
+          },
           "plan_token": {
             "anyOf": [
               {
@@ -1885,19 +2607,6 @@
           "run_ids"
         ],
         "title": "ExportRunsRequest",
-        "type": "object"
-      },
-      "HTTPValidationError": {
-        "properties": {
-          "detail": {
-            "items": {
-              "$ref": "#/components/schemas/ValidationError"
-            },
-            "title": "Detail",
-            "type": "array"
-          }
-        },
-        "title": "HTTPValidationError",
         "type": "object"
       },
       "ImageInfo": {
@@ -1971,19 +2680,78 @@
         "type": "object"
       },
       "ImageTooLarge": {
-        "description": "The image route's 422: an image whose conversion needs more than half of ``[previews] memory_mb``.",
+        "description": "The image route's 422 (``image_too_large``): converting the image needs too much memory.\n\nIts conversion needs more than half of ``[previews] memory_mb``.\n``message`` says how much it needs; ``hint`` says to raise\n``[previews] memory_mb`` to ``memory_mb_needed``, or export the run with\nits outputs and open the file elsewhere.",
         "properties": {
-          "detail": {
-            "title": "Detail",
-            "type": "string"
-          },
           "height": {
             "title": "Height",
             "type": "integer"
           },
+          "hint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hint"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
           "memory_mb_needed": {
             "title": "Memory Mb Needed",
             "type": "integer"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "messageParts": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/RefusalPart"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Messageparts"
+          },
+          "nodeId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nodeid"
+          },
+          "otherNodeId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Othernodeid"
+          },
+          "reasons": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Reasons",
+            "type": "array"
           },
           "width": {
             "title": "Width",
@@ -1991,7 +2759,8 @@
           }
         },
         "required": [
-          "detail",
+          "kind",
+          "message",
           "width",
           "height",
           "memory_mb_needed"
@@ -2054,6 +2823,17 @@
               }
             ],
             "title": "Plan Token"
+          },
+          "script": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Script"
           }
         },
         "required": [
@@ -2172,6 +2952,17 @@
               }
             ],
             "title": "Cancelled Due To Run Id"
+          },
+          "cleared_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cleared Reason"
           },
           "error": {
             "anyOf": [
@@ -2703,6 +3494,17 @@
           "param_sets": {
             "title": "Param Sets"
           },
+          "pipeline_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pipeline Id"
+          },
           "samples": {
             "default": [],
             "items": {
@@ -2949,6 +3751,11 @@
               }
             ]
           },
+          "done": {
+            "default": 0,
+            "title": "Done",
+            "type": "integer"
+          },
           "draftMode": {
             "default": false,
             "title": "Draftmode",
@@ -3036,6 +3843,139 @@
           "status"
         ],
         "title": "PipelineSummary",
+        "type": "object"
+      },
+      "PlanCheckOut": {
+        "description": "One check of a plan.",
+        "properties": {
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "ok"
+        ],
+        "title": "PlanCheckOut",
+        "type": "object"
+      },
+      "Refusal": {
+        "description": "The body of every refused request (``wfc.canvas.refusals.refuse``).\n\nA route may add a key of its own beside these (``RunRefusal``,\n``ColorRefusal``).",
+        "properties": {
+          "hint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hint"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "messageParts": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/RefusalPart"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Messageparts"
+          },
+          "nodeId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nodeid"
+          },
+          "otherNodeId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Othernodeid"
+          },
+          "reasons": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Reasons",
+            "type": "array"
+          }
+        },
+        "required": [
+          "kind",
+          "message"
+        ],
+        "title": "Refusal",
+        "type": "object"
+      },
+      "RefusalPart": {
+        "description": "One piece of a refusal's words as the canvas shows them.\n\nEither ``text``, or ``nodeId``: a node the words name, which the canvas\nshows by its label (the CLI's words give its id).",
+        "properties": {
+          "nodeId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nodeid"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text"
+          }
+        },
+        "title": "RefusalPart",
         "type": "object"
       },
       "RegistryContract": {
@@ -3285,6 +4225,52 @@
         "title": "RunArtifactChild",
         "type": "object"
       },
+      "RunLogsTail": {
+        "description": "The last lines of a run's stdout and stderr, read once (the logs route).",
+        "properties": {
+          "error_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Message"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "stderr": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Stderr",
+            "type": "array"
+          },
+          "stdout": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Stdout",
+            "type": "array"
+          },
+          "truncated": {
+            "default": false,
+            "title": "Truncated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "RunLogsTail",
+        "type": "object"
+      },
       "RunPatchRequest": {
         "description": "Partial update for a Run's user-editable metadata.\n\nAll fields are optional; missing fields are left unchanged. `nid`\nwrites through to `Run.nid` (provenance table); the rest upsert a\n`RunAnnotation` row.\n\n`archived` is a bool at the API boundary and maps to the nullable\n`archived_at` timestamp column: ``true`` sets it to now, ``false``\nclears it.",
         "properties": {
@@ -3340,7 +4326,7 @@
         "type": "object"
       },
       "RunRefusal": {
-        "description": "The run route's 409 detail when a draft node refuses the run.\n\nThe same kind-tagged ``{kind, message, hint}`` shape as the not-ready\nrefusals, with one entry per refusing draft node.",
+        "description": "The run route's 409: a not-ready Docker or git, or refused draft nodes.\n\n``kind`` is ``not_runnable_docker``, ``not_runnable_git`` or\n``draft_refused``; a ``draft_refused`` lists one entry per refusing\ndraft node.",
         "properties": {
           "hint": {
             "anyOf": [
@@ -3354,13 +4340,56 @@
             "title": "Hint"
           },
           "kind": {
-            "const": "draft_refused",
             "title": "Kind",
             "type": "string"
           },
           "message": {
             "title": "Message",
             "type": "string"
+          },
+          "messageParts": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/RefusalPart"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Messageparts"
+          },
+          "nodeId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nodeid"
+          },
+          "otherNodeId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Othernodeid"
+          },
+          "reasons": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Reasons",
+            "type": "array"
           },
           "refusals": {
             "default": [],
@@ -3376,19 +4405,6 @@
           "message"
         ],
         "title": "RunRefusal",
-        "type": "object"
-      },
-      "RunRefusalBody": {
-        "description": "The run route's 409 body for a draft refusal.",
-        "properties": {
-          "detail": {
-            "$ref": "#/components/schemas/RunRefusal"
-          }
-        },
-        "required": [
-          "detail"
-        ],
-        "title": "RunRefusalBody",
         "type": "object"
       },
       "SampleRegisterRequest": {
@@ -3516,6 +4532,67 @@
         "title": "SnapshotCheckResponse",
         "type": "object"
       },
+      "TabPush": {
+        "description": "A tab's Builder as it pushes it.\n\nAttributes:\n    pipeline: The Builder's pipeline (``exportPipeline()``), or ``None``.\n    selection: The selected node ids.\n    stamp: The pipeline's fingerprint without positions.",
+        "properties": {
+          "pipeline": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pipeline"
+          },
+          "selection": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Selection",
+            "type": "array"
+          },
+          "stamp": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stamp"
+          }
+        },
+        "title": "TabPush",
+        "type": "object"
+      },
+      "TabPushResponse": {
+        "description": "The push's answer: the tab, whether it is now active, and how many tabs are open.",
+        "properties": {
+          "active": {
+            "title": "Active",
+            "type": "boolean"
+          },
+          "tabCount": {
+            "title": "Tabcount",
+            "type": "integer"
+          },
+          "tabId": {
+            "title": "Tabid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tabId",
+          "active",
+          "tabCount"
+        ],
+        "title": "TabPushResponse",
+        "type": "object"
+      },
       "TablePreview": {
         "description": "The rows a table preview shows, and how they were split.",
         "properties": {
@@ -3629,8 +4706,26 @@
       },
       "ValidateResponse": {
         "additionalProperties": true,
-        "description": "The validate route's verdict on a pipeline document.",
+        "description": "The validate route's verdict on a pipeline document (``check_document``).",
         "properties": {
+          "cachePrediction": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CacheStatusResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "draftNotices": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Draftnotices",
+            "type": "array"
+          },
           "draftRefusals": {
             "default": [],
             "items": {
@@ -3645,6 +4740,14 @@
               "type": "string"
             },
             "title": "Errors",
+            "type": "array"
+          },
+          "refusals": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/VerdictRefusal"
+            },
+            "title": "Refusals",
             "type": "array"
           },
           "valid": {
@@ -3666,44 +4769,48 @@
         "title": "ValidateResponse",
         "type": "object"
       },
-      "ValidationError": {
+      "VerdictRefusal": {
+        "description": "One error of the verdict, with the node it is about.",
         "properties": {
-          "ctx": {
-            "title": "Context",
-            "type": "object"
-          },
-          "input": {
-            "title": "Input"
-          },
-          "loc": {
-            "items": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "integer"
-                }
-              ]
-            },
-            "title": "Location",
-            "type": "array"
-          },
-          "msg": {
+          "message": {
             "title": "Message",
             "type": "string"
           },
-          "type": {
-            "title": "Error Type",
-            "type": "string"
+          "messageParts": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/RefusalPart"
+            },
+            "title": "Messageparts",
+            "type": "array"
+          },
+          "nodeId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nodeid"
+          },
+          "otherNodeId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Othernodeid"
           }
         },
         "required": [
-          "loc",
-          "msg",
-          "type"
+          "message"
         ],
-        "title": "ValidationError",
+        "title": "VerdictRefusal",
         "type": "object"
       },
       "WfcConfig": {
@@ -3717,6 +4824,66 @@
           "project_root"
         ],
         "title": "WfcConfig",
+        "type": "object"
+      },
+      "WfcStatus": {
+        "description": "Whether a project is loaded, and the project this canvas serves.",
+        "properties": {
+          "loaded": {
+            "title": "Loaded",
+            "type": "boolean"
+          },
+          "modules": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Modules"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Path"
+          },
+          "projectRoot": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Projectroot"
+          },
+          "runs": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Runs"
+          }
+        },
+        "required": [
+          "loaded",
+          "path",
+          "projectRoot"
+        ],
+        "title": "WfcStatus",
         "type": "object"
       },
       "WorkflowStatusResponse": {
@@ -3784,6 +4951,26 @@
               }
             },
             "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Root"
@@ -3822,15 +5009,25 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "4XX": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Refusal"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Get About"
@@ -3850,14 +5047,510 @@
               }
             },
             "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Get Bug Report"
       }
     },
+    "/api/canvas/builder": {
+      "get": {
+        "description": "The active tab's Builder (or the named tab's), with the other open tabs.\n\nReturns ``{tabId, name, lastActive, pipeline, selection, stamp,\ntabCount, otherTabs: [{tabId, name, lastActive}], lastDraw}``;\n``lastDraw`` is ``{drawId, outcome}`` for the newest draw sent to the\ntab (``outcome`` ``None`` while the tab has not answered), or ``None``.\n409 ``no_canvas_page`` with no page open; 404 ``unknown_tab`` for a\nnamed tab that has none.",
+        "operationId": "read_builder_api_canvas_builder_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "tab",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Tab"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          }
+        },
+        "summary": "Read Builder"
+      }
+    },
+    "/api/canvas/draw": {
+      "post": {
+        "description": "Draw a pipeline into the active (or named) canvas tab, then wait for the tab's answer.\n\nAnswers ``{status: \"answered\", drawId, tabId, name, outcome, changed,\ndocument, stamp, tabCount, message}`` when the tab answers within\n``wait_seconds`` (at most 25), else ``{status: \"showing\", drawId, tabId,\nname, tabCount, message, hint}``: the bar is showing and the user has\nnot answered; ``GET /api/canvas/builder`` tells later. Both carry\n``running``: a pipeline-id draw of a pipeline still running, which the\ntab opens to watch.\n\nRefusals: 400 ``invalid_input`` for not exactly one source; 409\n``no_canvas_page`` with no page open; 404 ``unknown_tab``; 409\n``stamp_required`` for no stamp over a non-empty Builder; the lineage\nand editable-form routes' own 404 and 422; 422 ``invalid_request`` for a\ndocument that is not a pipeline document, as the validate route answers\nit; 400 ``document_refused`` for a document the check refuses, its\n``reasons`` and ``refusals`` the check's. The route runs in a worker\nthread, so its wait never holds the event loop.",
+        "operationId": "draw_pipeline_api_canvas_draw_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DrawRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          }
+        },
+        "summary": "Draw Pipeline"
+      }
+    },
+    "/api/canvas/draws/{draw_id}/answer": {
+      "post": {
+        "description": "A tab's answer to a draw it was sent; its Builder is recorded as a push.\n\nReturns ``{drawId, outcome, late}``; ``late`` is True when the draw had\nstopped waiting (the agent was told the bar is showing). 404\n``not_found`` for a draw this server does not hold; 409\n``already_answered`` for one answered before.",
+        "operationId": "answer_draw_api_canvas_draws__draw_id__answer_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "draw_id",
+            "required": true,
+            "schema": {
+              "title": "Draw Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DrawAnswer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          }
+        },
+        "summary": "Answer Draw"
+      }
+    },
+    "/api/canvas/events": {
+      "get": {
+        "description": "The event stream a canvas tab listens on; the tab is open while it is.\n\nSends ``{\"type\": \"connected\", \"tabId\"}`` first, then one\n``{\"type\": \"draw\", ...}`` event per pipeline drawn for the tab (each draw\nthe tab has not answered is sent again when it reconnects), and a\ncomment line every 15 s while idle. Nothing here reads the disk or the\ndatabase: the stream waits on its own queue, so it never holds the\nevent loop.",
+        "operationId": "canvas_events_api_canvas_events_get",
+        "parameters": [
+          {
+            "description": "The listening tab's id",
+            "in": "query",
+            "name": "tab",
+            "required": true,
+            "schema": {
+              "description": "The listening tab's id",
+              "title": "Tab",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          }
+        },
+        "summary": "Canvas Events"
+      }
+    },
+    "/api/canvas/settings": {
+      "get": {
+        "description": "The user's agent settings, each at its default unless the file sets it.",
+        "operationId": "get_agent_settings_api_canvas_settings_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentSettings"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          }
+        },
+        "summary": "Get Agent Settings"
+      },
+      "patch": {
+        "description": "Set the agent settings the body names; the Builder's checkboxes call this.",
+        "operationId": "set_agent_settings_api_canvas_settings_patch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentSettingsChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentSettings"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          }
+        },
+        "summary": "Set Agent Settings"
+      }
+    },
+    "/api/canvas/tabs/{tab_id}": {
+      "put": {
+        "description": "Record a tab's Builder: its pipeline, selection and stamp.\n\nThe pushing tab becomes the active tab once its page is open on the\nevent stream.",
+        "operationId": "push_tab_api_canvas_tabs__tab_id__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tab_id",
+            "required": true,
+            "schema": {
+              "title": "Tab Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TabPush"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TabPushResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          }
+        },
+        "summary": "Push Tab"
+      }
+    },
     "/api/contracts/{method_full}/output_options": {
       "post": {
-        "description": "Resolve the options an upstream method's output slot offers.\n\nThe Inspector's options picker calls this for a parameter declared with\n``options_from: <input>``, once per upstream wired to that input. Each\nparam set is filled with the version's declared defaults and the slot's\n``options`` block is expanded over them with\n``wfc.contracts.resolve_options``. A Run Reference upstream resolves\nthrough its run: the run's method and version, and one param set, the\nparams it ran with. *method_full* is then not read (the canvas sends a\nplaceholder).\n\nArgs:\n    method_full: ``module.method`` (e.g. ``features.regionprops``).\n    request: The slot, and either the version and param sets or a run id.\n\nReturns:\n    ``{fixed, built: [{params, names}], patterns, all}`` in declaration\n    order, each name once; ``patterns`` are returned literally (matching\n    one needs the data, which is not read here). A Run Reference's\n    answer also names the run's ``module`` and ``method``.\n\nRaises:\n    HTTPException: 400 for a method name with no dot or a run id that is\n        not an integer; 404 for an unknown run, or, without a run id, an\n        unknown module, method or version.",
+        "description": "Resolve the options an upstream method's output slot offers.\n\nThe Inspector's options picker calls this for a parameter declared with\n``options_from: <input>``, once per upstream wired to that input. Each\nparam set is filled with the version's declared defaults and the slot's\n``options`` block is expanded over them with\n``wfc.contracts.resolve_options``. A Run Reference upstream resolves\nthrough its run: the run's method and version, and one param set, the\nparams it ran with. *method_full* is then not read (the canvas sends a\nplaceholder).\n\nArgs:\n    method_full: ``module.method`` (e.g. ``features.regionprops``).\n    request: The slot, and either the version and param sets or a run id.\n\nReturns:\n    ``{fixed, built: [{params, names}], patterns, all}`` in declaration\n    order, each name once; ``patterns`` are returned literally (matching\n    one needs the data, which is not read here). A Run Reference's\n    answer also names the run's ``module`` and ``method``.\n\nRaises:\n    Refused: 400 for a method name with no dot or a run id that is\n        not an integer; 404 for an unknown run, or, without a run id, an\n        unknown module, method or version.",
         "operationId": "resolve_output_options_api_contracts__method_full__output_options_post",
         "parameters": [
           {
@@ -3889,15 +5582,25 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "4XX": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Refusal"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Resolve Output Options"
@@ -3928,15 +5631,25 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "4XX": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Refusal"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Fs Browse"
@@ -3960,6 +5673,26 @@
               }
             },
             "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Get Modules"
@@ -3977,6 +5710,26 @@
               }
             },
             "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Get Demo Pipeline"
@@ -4006,15 +5759,25 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "4XX": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Refusal"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Get Pipeline Document"
@@ -4044,15 +5807,25 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "4XX": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Refusal"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Download Pipeline Document"
@@ -4072,6 +5845,26 @@
               }
             },
             "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Get Registry Drafts"
@@ -4112,15 +5905,25 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "4XX": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Refusal"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Add Registry Draft"
@@ -4151,15 +5954,25 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "4XX": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Refusal"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Check Draft Snapshots"
@@ -4226,15 +6039,25 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "4XX": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Refusal"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Remove Registry Draft"
@@ -4275,15 +6098,25 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "4XX": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Refusal"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Check Registry Draft"
@@ -4324,15 +6157,25 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "4XX": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Refusal"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Get Registry Draft Detail"
@@ -4399,15 +6242,25 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "4XX": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Refusal"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Delete Registry Draft Run"
@@ -4446,15 +6299,25 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "4XX": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Refusal"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Get Registry Draft Run"
@@ -4525,15 +6388,25 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "4XX": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Refusal"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Download Registry Draft Run"
@@ -4574,15 +6447,25 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "4XX": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Refusal"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Update Registry Draft"
@@ -4600,9 +6483,483 @@
               }
             },
             "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Get Registry Envs"
+      }
+    },
+    "/api/registry/envs/build": {
+      "post": {
+        "description": "Start an env build with the plan's token; it runs on a thread of the server.\n\nAnswers once the build is claimed (its job file written, ``state``\n``running``). A caller may choose the build id (``build_id``,\n``envbuild-<uuid4>``; the canvas UI sends none): repeating an id whose\nbuild exists returns it with ``existing: true`` and starts nothing,\nacross a canvas restart. Refusals:\n\n- 400 ``invalid_build_id``: the id is in another form.\n- 400 ``token_missing``: no token; 409 ``token_stale``: the request or\n  the env's record changed since the plan.\n- 409 ``build_running``: a build of the name runs (from any surface);\n  ``running`` names it.\n- 400 ``build_refused``: the arguments, or a name no registry accepts.\n\nA refusal after the claim (an existing env, Docker down, the build\nfailing) ends the build ``failed``, read through the build's state.",
+        "operationId": "start_env_build_api_registry_envs_build_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnvBuildStart"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvBuildOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          }
+        },
+        "summary": "Start Env Build"
+      }
+    },
+    "/api/registry/envs/builds": {
+      "get": {
+        "description": "Every env build the project's job files record, newest first.\n\nA build whose process is gone while its job file says running reads\n``interrupted``: nothing was recorded.",
+        "operationId": "list_env_builds_api_registry_envs_builds_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvBuildList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          }
+        },
+        "summary": "List Env Builds"
+      }
+    },
+    "/api/registry/envs/builds/{build_id}": {
+      "get": {
+        "description": "One env build: its state, read from its job file, and its current step.\n\nA build a canvas restart (or a killed ``wfc register-env``) cut off\nreads ``interrupted``, with nothing recorded.",
+        "operationId": "get_env_build_api_registry_envs_builds__build_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "build_id",
+            "required": true,
+            "schema": {
+              "title": "Build Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvBuildOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          }
+        },
+        "summary": "Get Env Build"
+      }
+    },
+    "/api/registry/envs/builds/{build_id}/cancel": {
+      "post": {
+        "description": "Cancel an env build this server runs; nothing is recorded.\n\nSets the build's stop event: a running ``docker build`` is ended as\nCtrl-C ends it (the interrupt to the client's own process group, then\nits tree), and the answer comes once the build ended (up to 25 s; past\nthat ``state`` is still ``running`` and ``message`` says the stop was\nasked and how to follow it). A build that already ended\nanswers ``noop: true``. A build another process runs is a 409\n``build_not_here``; an unknown id a 404.",
+        "operationId": "cancel_env_build_api_registry_envs_builds__build_id__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "build_id",
+            "required": true,
+            "schema": {
+              "title": "Build Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvBuildOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          }
+        },
+        "summary": "Cancel Env Build"
+      }
+    },
+    "/api/registry/envs/builds/{build_id}/logs": {
+      "get": {
+        "description": "A build's state and the last ``tail`` lines of its log, read once.\n\nThe run logs route's shape: the registration's log (its phase lines,\nthe commands wfc ran and the build's output, each stamped) is\n``stdout``; ``stderr`` is empty. ``status`` is the build's state and\n``error_message`` its refusal or failure.",
+        "operationId": "env_build_logs_tail_api_registry_envs_builds__build_id__logs_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "build_id",
+            "required": true,
+            "schema": {
+              "title": "Build Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "tail",
+            "required": false,
+            "schema": {
+              "default": 200,
+              "minimum": 0,
+              "title": "Tail",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunLogsTail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          }
+        },
+        "summary": "Env Build Logs Tail"
+      }
+    },
+    "/api/registry/envs/builds/{build_id}/stream-logs": {
+      "get": {
+        "description": "Stream a build's log as SSE ``stdout`` events, ending with a ``terminal`` event.\n\nThe run log stream's protocol over the registration's log: an ended\nbuild sends its log (``?full=1`` all of it, else the last ``tail``\nlines) and its ``terminal`` event (``status`` the build's state,\n``error_message`` its refusal or failure). A running build sends a\ntail snapshot, then each line as it is logged, until the build ends.\nEach live line's ``id`` names the log's byte offset read through it; a\nreconnect sending it as ``Last-Event-ID`` resumes there with no line\nrepeated. Every file and job-file read runs in a worker thread.",
+        "operationId": "stream_env_build_logs_api_registry_envs_builds__build_id__stream_logs_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "build_id",
+            "required": true,
+            "schema": {
+              "title": "Build Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "full",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Full",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "tail",
+            "required": false,
+            "schema": {
+              "default": 500,
+              "minimum": 0,
+              "title": "Tail",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "last-event-id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Last-Event-Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          }
+        },
+        "summary": "Stream Env Build Logs"
+      }
+    },
+    "/api/registry/envs/plan": {
+      "post": {
+        "description": "Plan an env build: the checks and a token; nothing is written.\n\nThe checks are Environments' (``wfc.environments.plan_register_env``):\nthe name, the arguments, an existing env (replacing one needs\n``force``), a running build of the name, and Docker. A failing check\nis answered here too (``ok: false``, ``refusal`` the kind the build\nroute would answer with, ``running`` the build of the name that runs),\nnot refused. The token covers the request and the env's current\nrecord: a build carrying it is refused once either changes.",
+        "operationId": "plan_env_build_api_registry_envs_plan_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnvBuildRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvBuildPlanOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          }
+        },
+        "summary": "Plan Env Build"
       }
     },
     "/api/registry/envs/{spec}/packages": {
@@ -4629,15 +6986,25 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "4XX": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Refusal"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Get Registry Env Packages"
@@ -4655,12 +7022,32 @@
               }
             },
             "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Get Registry Methods"
       },
       "post": {
-        "description": "Wrap ``wfc.registration.register_method`` with optional dry-run preflight.\n\nThe dry run also plans the registration (``plan_method_registration``,\nnothing written) and returns the plan's message, the same text ``wfc\nregister-method`` prints: registers v1, adds a version naming what\nchanged, or matches the newest version. Beside it the plan carries its\n``label`` (the version it adds, or the newest it matches), the\n``newestLabel`` before registering, its ``changes`` and ``holds`` as\nRegistration states them (the data the message is rendered from), and\nits ``token``: the identity of what it would write (code fingerprint,\nenv fingerprint, newest label). A refusal the plan makes (a folder that\ndoes not clearly hold one method among them) is a failed pre-check\nwhose detail says what wfc expects.\nThe Register click is the confirmation of that plan: the real request\nsends the token back as ``plan_token`` and registration applies only\nwhen a fresh plan has the same token, the rule ``wfc register-method``\napplies between its question and its write. A different token (the\nsource, the env or the version list changed since the dry run) is a 409\nhaving changed nothing; a request with no token is a 400.",
+        "description": "Wrap ``wfc.registration.register_method`` with optional dry-run preflight.\n\nThe dry run also plans the registration (``plan_method_registration``,\nnothing written) and returns the plan's message, the same text ``wfc\nregister-method`` prints: registers v1, adds a version naming what\nchanged, or matches the newest version. Beside it the plan carries its\n``label`` (the version it adds, or the newest it matches), the\n``newestLabel`` before registering, its ``changes`` and ``holds`` as\nRegistration states them (the data the message is rendered from), and\nits ``token``: the identity of what it would write (code fingerprint,\nenv fingerprint, newest label). A refusal the plan makes (a folder that\ndoes not clearly hold one method among them) is a failed pre-check\nwhose detail says what wfc expects. ``script`` names the folder's main\nscript as ``wfc register-method --script`` does; both the plan and the\nregistration take it.\nThe Register click is the confirmation of that plan: the real request\nsends the token back as ``plan_token`` and registration applies only\nwhen a fresh plan has the same token, the rule ``wfc register-method``\napplies between its question and its write. A different token (the\nsource, the env or the version list changed since the dry run) is a 409\nhaving changed nothing; a request with no token is a 400.",
         "operationId": "register_method_endpoint_api_registry_methods_post",
         "parameters": [
           {
@@ -4693,15 +7080,25 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "4XX": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Refusal"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Register Method Endpoint"
@@ -4756,15 +7153,25 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "4XX": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Refusal"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Get Registry Method Detail"
@@ -4819,15 +7226,25 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "4XX": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Refusal"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Export Registry Method"
@@ -4847,6 +7264,26 @@
               }
             },
             "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Get Registry Modules"
@@ -4885,15 +7322,25 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "4XX": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Refusal"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Register Module Endpoint"
@@ -4924,15 +7371,25 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "4XX": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Refusal"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Check Module Color"
@@ -4940,7 +7397,7 @@
     },
     "/api/registry/modules/{name}": {
       "patch": {
-        "description": "Set a module's colour (its own commit); null resets it to the default.\n\nA colour the colour check refuses is a 400 whose detail is the check's\nresult, and nothing is written.",
+        "description": "Set a module's colour (its own commit); null resets it to the default.\n\nA colour the colour check refuses is a 400 of kind ``color_refused``\nwhose ``check`` is the check's result, and nothing is written.",
         "operationId": "patch_registry_module_api_registry_modules__name__patch",
         "parameters": [
           {
@@ -4978,21 +7435,31 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ColorRefusalBody"
+                  "$ref": "#/components/schemas/ColorRefusal"
                 }
               }
             },
             "description": "Bad Request"
           },
-          "422": {
+          "4XX": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Refusal"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Patch Registry Module"
@@ -5010,6 +7477,26 @@
               }
             },
             "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Get Registry Samples"
@@ -5036,15 +7523,25 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "4XX": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Refusal"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Register Sample Endpoint"
@@ -5074,15 +7571,25 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "4XX": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Refusal"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Get Run Lineage Pipeline"
@@ -5100,6 +7607,26 @@
               }
             },
             "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Get Archive Status"
@@ -5130,15 +7657,25 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "4XX": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Refusal"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Post Cache Status"
@@ -5156,6 +7693,26 @@
               }
             },
             "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Start Cache Archive"
@@ -5173,6 +7730,26 @@
               }
             },
             "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Get Wfc Completed Runs"
@@ -5204,15 +7781,25 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "4XX": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Refusal"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Get Wfc Draft Step"
@@ -5251,15 +7838,25 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "4XX": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Refusal"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Get Wfc Draft Step Artifact"
@@ -5298,15 +7895,25 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "4XX": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Refusal"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Get Wfc Draft Steps"
@@ -5335,15 +7942,25 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "4XX": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Refusal"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Export Wfc Artifacts"
@@ -5351,7 +7968,7 @@
     },
     "/api/wfc/export-runs": {
       "post": {
-        "description": "Plan, or download, the run bundle of the requested runs.\n\nThe dry run plans the export (:func:`wfc.run_bundle.plan_export`: the\nselection, Storage's archive pass over unarchived outputs, every\nrefusal, the local-only images) and returns ``{\"plan\": ...}``, the\nplan's ``to_dict`` with its ``token``. It writes no bundle and answers\n200 even when the plan is refused (``ok`` false).\n\nThe download is the confirmation of that plan: it sends the token back\nas ``plan_token``, plans again, and writes the bundle only when the\nfresh plan has the same token, the rule ``wfc export-run`` applies\nbetween its question and its write. A request with no token is a 400; a\nrefused plan is a 409 listing every reason; a different token (the runs,\nthe options or what they hold changed since the dry run) is a 409. The\nzip is written to a temporary file, streamed, and removed afterwards.",
+        "description": "Plan, or download, the run bundle of the requested runs.\n\nThe dry run plans the export (:func:`wfc.run_bundle.plan_export`: the\nselection, Storage's archive pass over unarchived outputs, every\nrefusal, the local-only images) and returns ``{\"plan\": ..., \"refusal\":\n...}``: the plan's ``to_dict`` with its ``token``, and the 409 body the\ndownload would answer (every reason: the plan's, then Run bundle's\ndestination rule over ``out``), or ``None``. It writes no bundle and\nanswers 200 even when the export is refused.\n\nThe download is the confirmation of that plan: it sends the token back\nas ``plan_token``, plans again, and writes the bundle only when the\nfresh plan has the same token, the rule ``wfc export-run`` applies\nbetween its question and its write. A request with no token is a 400; a\nrefused export is a 409 listing every reason; a different token (the\nruns, the options or what they hold changed since the dry run) is a 409.\nThe zip is written to a temporary file, streamed, and removed afterwards.",
         "operationId": "export_runs_api_wfc_export_runs_post",
         "parameters": [
           {
@@ -5384,25 +8001,25 @@
             },
             "description": "Successful Response"
           },
-          "409": {
+          "4XX": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ExportRefusalBody"
+                  "$ref": "#/components/schemas/Refusal"
                 }
               }
             },
-            "description": "Conflict"
+            "description": "A refusal"
           },
-          "422": {
+          "5XX": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Refusal"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "A refusal"
           }
         },
         "summary": "Export Runs"
@@ -5431,15 +8048,25 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "4XX": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Refusal"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Load Wfc Data"
@@ -5456,6 +8083,26 @@
               }
             },
             "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Get Wfc Methods"
@@ -5472,6 +8119,26 @@
               }
             },
             "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Get Wfc Modules"
@@ -5479,8 +8146,90 @@
     },
     "/api/wfc/pipelines": {
       "get": {
-        "description": "Return each pipeline's status and the number of runs it expects.\n\nEach pipeline also names whether it ran in draft mode, its drafts, its\ndraft-step count, the draft steps that still exist and, once they are\ncleared, the one line that says why.",
+        "description": "Return each pipeline's status, the runs it expects and the steps it completed.\n\nEach pipeline also names whether it ran in draft mode, its drafts, its\ndraft-step count, the draft steps that still exist and, once they are\ncleared, the one line that says why.\n\nArgs:\n    status: Only pipelines with this status.\n    pipeline: Only this pipeline, by its id.\n    method: Only pipelines that ran this method (``module.method``).\n    sample: Only pipelines that ran on this sample.\n    limit: Only the newest this many, by start. No default.",
         "operationId": "get_wfc_pipelines_api_wfc_pipelines_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "in": "query",
+            "name": "pipeline",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Pipeline"
+            }
+          },
+          {
+            "in": "query",
+            "name": "method",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Method"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sample",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sample"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Limit"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -5495,6 +8244,26 @@
               }
             },
             "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Get Wfc Pipelines"
@@ -5523,15 +8292,25 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "4XX": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Refusal"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Preview Wfc Artifacts"
@@ -5549,6 +8328,26 @@
               }
             },
             "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Refresh Wfc Data"
@@ -5577,15 +8376,25 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "4XX": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Refusal"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Get Wfc Run"
@@ -5623,15 +8432,25 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "4XX": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Refusal"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Patch Wfc Run"
@@ -5670,15 +8489,25 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "4XX": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Refusal"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Get Wfc Artifact"
@@ -5713,15 +8542,25 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "4XX": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Refusal"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "List Wfc Artifacts"
@@ -5751,15 +8590,25 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "4XX": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Refusal"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Get Wfc Cancelled Descendants"
@@ -5815,15 +8664,25 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "4XX": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Refusal"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Get Wfc Image Info"
@@ -5887,15 +8746,96 @@
                 }
               }
             },
-            "description": "Converting the image would need more than half of [previews] memory_mb; the body names the memory_mb that admits it (an invalid size is FastAPI's validation error)."
+            "description": "image_too_large: converting the image would need more than half of [previews] memory_mb; the refusal names the memory_mb that admits it (an invalid size is invalid_request)."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Get Wfc Image"
       }
     },
+    "/api/wfc/run/{run_id}/logs": {
+      "get": {
+        "description": "A run's status and the last ``tail`` lines of its stdout and stderr, read once.\n\n``truncated`` is True when either log holds lines before those returned.\nThe status is the stream's: ``success`` for a completed run.",
+        "operationId": "run_logs_tail_api_wfc_run__run_id__logs_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "tail",
+            "required": false,
+            "schema": {
+              "default": 200,
+              "minimum": 0,
+              "title": "Tail",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunLogsTail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          }
+        },
+        "summary": "Run Logs Tail"
+      }
+    },
     "/api/wfc/run/{run_id}/preview/{artifact_path}": {
       "get": {
-        "description": "Preview the start of a table, JSON or text artifact, saying what was cut.\n\nA table shows at most 100 rows read from at most 2 MB, its delimiter and\nheader row guessed unless ``delimiter`` or ``header`` is given; text shows\nat most 1 MB; JSON is parsed up to 5 MB, and a larger or invalid file\ncomes back as text with its reason. Any other kind is a 415. An invalid\nproject config is a 409 with ``read_config``'s message.",
+        "description": "Preview the start of a table, JSON or text artifact, saying what was cut.\n\nA table shows at most 100 rows read from at most 2 MB, its delimiter and\nheader row guessed unless ``delimiter`` or ``header`` is given; text shows\nat most 1 MB; JSON is parsed up to 5 MB, and a larger or invalid file\ncomes back as text with its reason. ``maxBytes`` lowers those byte caps\n(the MCP ``view`` tool asks for 64 KB). Any other kind is a 415. An\ninvalid project config is a 409 with ``read_config``'s message.",
         "operationId": "get_wfc_preview_api_wfc_run__run_id__preview__artifact_path__get",
         "parameters": [
           {
@@ -5954,6 +8894,23 @@
               ],
               "title": "Header"
             }
+          },
+          {
+            "in": "query",
+            "name": "maxBytes",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Maxbytes"
+            }
           }
         ],
         "responses": {
@@ -5967,15 +8924,25 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "4XX": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Refusal"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Get Wfc Preview"
@@ -5983,7 +8950,7 @@
     },
     "/api/wfc/run/{run_id}/stream-logs": {
       "get": {
-        "description": "Stream a run's stdout/stderr as SSE events, ending with a `terminal` event.\n\n- Terminal runs (status in {completed, success, failed, cancelled})\n  reached with no resume id: read the on-disk log files, emit each line\n  as a `stdout`/`stderr` event, then emit the `terminal` event and\n  close. ``?full=1`` returns the whole file; default tails the last\n  ``tail`` lines (default 500).\n- Running runs: emit a tail snapshot, then poll the log files every\n  ~200 ms, emit new lines as they appear, stop when the DB status\n  transitions off ``running`` and emit a final `terminal` event. Each\n  live line's event carries an SSE ``id`` naming the stdout and stderr\n  byte offsets read through it (the snapshot's end is marked by an\n  id-only frame). A reconnect sending that id as ``Last-Event-ID`` (the\n  browser's auto-reconnect does) opens with an id-only frame naming\n  the same offsets, then resumes from them with no snapshot, so no line\n  repeats and none is missed across a server restart. A run that ended\n  while the connection was down gets only the bytes after the offsets,\n  then its `terminal` event. An absent or malformed id gets the\n  snapshot, as a first connection does.",
+        "description": "Stream a run's stdout/stderr as SSE events, ending with a `terminal` event.\n\n- Terminal runs (status in {completed, success, failed, cancelled})\n  reached with no resume id: read the on-disk log files, emit each line\n  as a `stdout`/`stderr` event, then emit the `terminal` event and\n  close. ``?full=1`` returns the whole file; default tails the last\n  ``tail`` lines (default 500).\n- Running runs: emit a tail snapshot, then poll the log files every\n  ~200 ms, emit new lines as they appear, stop when the DB status\n  transitions off ``running`` and emit a final `terminal` event. Each\n  live line's event carries an SSE ``id`` naming the stdout and stderr\n  byte offsets read through it (the snapshot's end is marked by an\n  id-only frame). A reconnect sending that id as ``Last-Event-ID`` (the\n  browser's auto-reconnect does) opens with an id-only frame naming\n  the same offsets, then resumes from them with no snapshot, so no line\n  repeats and none is missed across a server restart. A run that ended\n  while the connection was down gets only the bytes after the offsets,\n  then its `terminal` event. An absent or malformed id gets the\n  snapshot, as a first connection does.\n\nEvery database and file read runs in a worker thread, so a stream never\nholds the event loop while it waits on the disk or the database.",
         "operationId": "stream_run_logs_api_wfc_run__run_id__stream_logs_get",
         "parameters": [
           {
@@ -6041,15 +9008,25 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "4XX": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Refusal"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Stream Run Logs"
@@ -6057,7 +9034,90 @@
     },
     "/api/wfc/runs": {
       "get": {
+        "description": "Return the runs, those the filters keep; with none, every run.\n\nArgs:\n    status: Only runs with this status, as listed (``success``,\n        ``failed``, ``running``, ``cancelled``).\n    pipeline: Only this pipeline's runs, by its id.\n    method: Only this method's runs, as ``module.method``.\n    sample: Only runs on this sample.\n    limit: Only the newest this many runs. No default.",
         "operationId": "get_wfc_runs_api_wfc_runs_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "in": "query",
+            "name": "pipeline",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Pipeline"
+            }
+          },
+          {
+            "in": "query",
+            "name": "method",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Method"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sample",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sample"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Limit"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -6066,6 +9126,26 @@
               }
             },
             "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Get Wfc Runs"
@@ -6083,6 +9163,26 @@
               }
             },
             "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Get Wfc Samples"
@@ -6090,15 +9190,38 @@
     },
     "/api/wfc/status": {
       "get": {
+        "description": "Whether a project is loaded, and the project this canvas serves.\n\n``projectRoot`` is the server's project (None when none resolves), so a\ncaller that found the canvas by its address can tell whose it is.",
         "operationId": "get_wfc_status_api_wfc_status_get",
         "responses": {
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/WfcStatus"
+                }
               }
             },
             "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Get Wfc Status"
@@ -6106,7 +9229,7 @@
     },
     "/api/workflow/cancel/{job_id}": {
       "post": {
-        "description": "Cancel a running pipeline, in this server's job table or reached by its record.\n\nGoes through Execution's one cancel operation: it sets the record's\ncancel flag, kills the engine's process tree when its identity matches,\nand flips the ``running`` rows to ``cancelled`` for the user; when the\npipeline's owner is gone it also gives every unstarted target a ``user``\nrow, releases what the pipeline held and removes the record. For a job\nin this server's table the in-memory flag is set first, so its run\nthread's failure branch leaves the rows to the cancel and its own end\nsteps walk with ``user``; a job whose process is not recorded (refused\nbefore its record was written) has that process's tree killed here.\n\nIdempotent: a pipeline whose engine has already exited answers 200 with\n``noop: true``. An id with neither a job nor a record nor a running row,\nor one that is not a pipeline id, answers 404.",
+        "description": "Cancel a running pipeline, in this server's job table or reached by its record.\n\nGoes through Execution's one cancel operation: it sets the record's\ncancel flag, kills the engine's process tree when its identity matches,\nand flips the ``running`` rows to ``cancelled`` for the user; when the\npipeline's owner is gone it also gives every unstarted target a ``user``\nrow, releases what the pipeline held and removes the record. For a job\nin this server's table the in-memory flag is set first, so its run\nthread's failure branch leaves the rows to the cancel and its own end\nsteps walk with ``user``; a job whose process is not recorded (refused\nbefore its record was written) has that process's tree killed here.\n\nIdempotent: a pipeline whose engine has already exited answers 200 with\n``noop: true``. An id with neither a job nor a record nor a running row\n(an ended pipeline among them, frozen document or not), or one that is\nnot a pipeline id, answers 404 and changes nothing. An engine whose kill is\nrefused (access denied, say) answers 409 of kind ``engine_not_stopped``:\nnothing was cancelled, and the record keeps the cancel request.",
         "operationId": "cancel_workflow_api_workflow_cancel__job_id__post",
         "parameters": [
           {
@@ -6128,15 +9251,45 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "404": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Refusal"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Cancel Workflow"
@@ -6144,7 +9297,7 @@
     },
     "/api/workflow/run": {
       "post": {
-        "description": "Submit a pipeline for execution via Snakemake.\n\nEnriches the PipelineJSON with script paths and slot_outputs from the DB,\nwrites it to a temp file, and spawns a background thread running\n``run_pipeline()``. Returns the pipeline_id as the job_id immediately.\n\nBefore spawning the run thread it pre-flights Docker and git: a not-ready\nenvironment is rejected with HTTP 409 carrying a kind-tagged\n``{kind, message, hint}`` payload (the same shape the frontend renders for\npre-run errors), so no orphan run is started.  Multiple pipelines may run\nconcurrently \u2014 each gets its own pipeline_id-scoped workspace.\n\nHTTP 400, with the refusal's text as its detail, answers a document the\npreparation refuses: an empty pipeline, an undeclared variable, an\nunregistered method, or the validator's refusals. The validator reads\neach draft's ``method.yaml`` now, so a draft node that cannot run (no\ndraft, another folder, its folder gone, an unreadable ``method.yaml``)\nand a param or ``param_sets`` value its contract does not accept are\n400s too.\n\nA draft node that passes the validator but cannot run is a 409 whose\ndetail is a ``draft_refused`` payload listing each refusal of\nExecution's draft preflight (which reads each draft again, so no Update\nis needed): its Registration check fails, its draft run is still\nrunning, it has no selected script, its env cannot be made runnable, or\na link names a slot its contract no longer declares or a required input\nit declares is unwired, each naming its node.",
+        "description": "Submit a pipeline for execution via Snakemake.\n\nA caller may choose the new pipeline's id (``pipeline_id``, in the form\nthe server mints; the canvas UI sends none). Repeating an id whose\npipeline was already launched in the project returns that pipeline with\n``existing: true`` and starts nothing, across a canvas restart; an id in\nanother form is a 400 of kind ``invalid_pipeline_id``.\n\nEnriches the PipelineJSON with script paths and slot_outputs from the DB,\nwrites it to a temp file, and spawns a background thread running\n``run_pipeline()``. Returns the pipeline_id as the job_id immediately.\n\nBefore spawning the run thread it pre-flights Docker and git: a not-ready\nenvironment is refused with HTTP 409 of kind ``not_runnable_docker`` or\n``not_runnable_git`` (the refusal shape, ``refusals.refuse``), so no\norphan run is started.  Multiple pipelines may run\nconcurrently \u2014 each gets its own pipeline_id-scoped workspace.\n\nHTTP 400, kind ``document_refused`` with the refusal's text as its\nmessage, answers a document the\npreparation refuses: an empty pipeline, an undeclared variable, an\nunregistered method, or the validator's refusals. The validator reads\neach draft's ``method.yaml`` now, so a draft node that cannot run (no\ndraft, another folder, its folder gone, an unreadable ``method.yaml``)\nand a param or ``param_sets`` value its contract does not accept are\n400s too.\n\nA draft node that passes the validator but cannot run is a 409 of kind\n``draft_refused`` whose ``refusals`` list each refusal of\nExecution's draft preflight (which reads each draft again, so no Update\nis needed): its Registration check fails, its draft run is still\nrunning, it has no selected script, its env cannot be made runnable, or\na link names a slot its contract no longer declares or a required input\nit declares is unwired, each naming its node.",
         "operationId": "run_workflow_api_workflow_run_post",
         "requestBody": {
           "content": {
@@ -6165,25 +9318,45 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "409": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RunRefusalBody"
+                  "$ref": "#/components/schemas/RunRefusal"
                 }
               }
             },
             "description": "Conflict"
           },
-          "422": {
+          "4XX": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Refusal"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Run Workflow"
@@ -6191,7 +9364,7 @@
     },
     "/api/workflow/status/{job_id}": {
       "get": {
-        "description": "Return per-node and overall status for a running or completed pipeline.\n\nQueries the ``runs`` table by ``pipeline_id`` and derives overall status.\nA job in this server's table reports its run thread's liveness, its\nstep map, its recorded error and its log. Any other pipeline is reached\nthrough its record (one another process runs, a CLI pipeline among\nthem, or one this server ran before a restart): its step map comes from\nits frozen document, its log from its run directory, and the record's\npresence stands for the thread's liveness. Once reached, it is answered\nfrom its rows after its record is gone too.\n\nArgs:\n    job_id: The pipeline_id returned by the run endpoint.\n\nReturns:\n    JSON with ``job_id``, ``overall_status``, ``node_states``, ``thread_alive``,\n    ``log``, and ``error`` fields. 404 for an id with neither a job nor\n    a record that this server has not reached, and for one that is not\n    a pipeline id.",
+        "description": "Return per-node and overall status for a running or completed pipeline.\n\nQueries the ``runs`` table by ``pipeline_id`` and derives overall status.\nA job in this server's table reports its run thread's liveness, its\nstep map, its recorded error and its log. Any other pipeline is reached\nthrough ``reach_pipeline``: by its record (one another process runs, a\nCLI pipeline among them, or one this server ran before a restart), or,\nonce it has ended, by its frozen document alone (one this server never\nreached). Its step map comes from its frozen document, its log from its\nrun directory, and the record's presence stands for the thread's\nliveness. ``thread_alive`` false means the pipeline has ended and the\nanswer is its recorded last run.\n\nArgs:\n    job_id: The pipeline_id returned by the run endpoint.\n\nReturns:\n    JSON with ``job_id``, ``overall_status``, ``node_states``, ``thread_alive``,\n    ``log``, and ``error`` fields. 404 for an id with no job, no record,\n    no reached entry and no readable frozen document, and for one that\n    is not a pipeline id.",
         "operationId": "get_workflow_status_api_workflow_status__job_id__get",
         "parameters": [
           {
@@ -6215,15 +9388,25 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "4XX": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Refusal"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Get Workflow Status"
@@ -6231,8 +9414,20 @@
     },
     "/api/workflow/validate": {
       "post": {
-        "description": "Validate a pipeline graph against registered methods in the DB.\n\nThe thin wrapper over Execution's ``document_verdict``, the verdict\n``wfc check-pipeline`` gives the same document: Graph's structural\ncheck over the substituted document, the validator's refusals and\n``draftRefusals``, each draft node that cannot run (no draft or its\nfolder gone, a failing Registration check, a draft run in progress).",
+        "description": "Check a pipeline document as a run would take it, without running it.\n\nThe thin wrapper over Execution's ``check_document`` on the document the\nrun route prepares (``submitted_document``): the verdict\n``wfc check-pipeline`` gives the same document. ``refusals`` names the\nnode of each error. With ``predict_cache``, a document that passes also\ngets each target's predicted cache status (``cachePrediction``). An\nunreachable database is the app's 503 refusal with ``kind``\n``database_unreachable`` (``refusals.install_refusal_handlers``).",
         "operationId": "validate_workflow_api_workflow_validate_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "predict_cache",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Predict Cache",
+              "type": "boolean"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -6254,15 +9449,25 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "4XX": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Refusal"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Validate Workflow"
@@ -6292,15 +9497,25 @@
             },
             "description": "Successful Response"
           },
-          "422": {
+          "4XX": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/Refusal"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "A refusal"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Refusal"
+                }
+              }
+            },
+            "description": "A refusal"
           }
         },
         "summary": "Get Pipeline Editable"

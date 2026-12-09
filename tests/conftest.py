@@ -36,6 +36,7 @@ from tests.fixtures.fakes import (  # noqa: F401
     make_marker_project,
     seed_sample_row,
     stub_bind_probe,
+    stub_docker_bridge_gateway,
     write_wfc_marker as _make_wfc_marker,
 )
 from tests.fixtures import routes
@@ -446,6 +447,44 @@ def _bind_probe_sees_the_project(request, monkeypatch):
     """
     if request.node.get_closest_marker("integration") is None:
         stub_bind_probe(monkeypatch, "visible")
+
+
+@pytest.fixture(autouse=True)
+def _bridge_gateway_is_loopback(request, monkeypatch):
+    """Answer Docker's bridge-gateway question with ``127.0.0.1`` in every unit test.
+
+    A dev-loop session on a Linux host asks Docker where its read service
+    listens (``docker network inspect bridge``); Docker Desktop hosts never
+    ask. Left real, a session test on Linux CI would reach Docker, and with
+    no Docker start without the service. The registered fake
+    ``stub_docker_bridge_gateway`` answers loopback here, so a session test
+    sees the same service on every platform. A test that wants another
+    answer calls the entry itself; a test marked ``integration`` asks Docker.
+    """
+    if request.node.get_closest_marker("integration") is None:
+        stub_docker_bridge_gateway(monkeypatch, "127.0.0.1")
+
+
+@pytest.fixture(autouse=True)
+def _no_browser_opens(monkeypatch):
+    """Record every browser open instead of opening one, in every test.
+
+    ``wfc jupyter``, ``wfc canvas`` and ``wfc demo`` open the user's browser
+    on their link once the server answers. Left real, a test that runs one
+    of them would open a browser window on the machine running the suite.
+    The registered spy ``stub_browser_open`` stands at ``webbrowser.open`` in
+    every test, integration included, answering that a browser was opened.
+    A test that reads the links, or wants no browser to open, calls the
+    entry itself; the later patch wins.
+
+    Returns:
+        The links asked for, in order.
+    """
+    from tests.fixtures.fakes import stub_browser_open
+
+    opened: list[str] = []
+    stub_browser_open(monkeypatch, opened=opened)
+    return opened
 
 
 @pytest.fixture(autouse=True)

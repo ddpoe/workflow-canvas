@@ -1,4 +1,4 @@
-<!-- generated from pm_mvp::docs/consumer/how-to/browse-the-registry @ 9da02bd66e25; do not edit -->
+<!-- generated from pm_mvp::docs/consumer/how-to/browse-the-registry @ 2327323b977d; do not edit -->
 
 # Browse and Register in the Registry
 
@@ -16,12 +16,12 @@ The Registry tab lists everything registered in the project, on four sub-tabs. *
 
 ![The Registry Methods list with the preprocess method open: its contract, with both parameters opened to show their type, default, description and whether they are required, beside its main script](../_images/registry-methods.png)
 
-On the Modules, Methods and Samples sub-tabs, **+ Register** opens a form to register a new one from the browser; see [Registering from the Canvas](#registering-from-the-canvas). Environments are registered from the command line; see [Register an Environment](../tutorials/registering-an-environment.md).
+On every sub-tab, **+ Register** opens a form to register a new one from the browser; see [Registering from the Canvas](#registering-from-the-canvas).
 
 
 ## Registering from the Canvas
 
-You can also register modules, methods and samples in the canvas. Open the **Registry** tab, choose the **Modules**, **Methods** or **Samples** list, and click **+ Register**. The dialog has a switch for module, method or sample.
+You can also register modules, methods, samples and environments in the canvas. Open the **Registry** tab, choose a list, and click **+ Register**. For a module, method or sample the dialog has a switch between the three; an environment has its own dialog, described in [An environment](#an-environment).
 
 - **Module:** enter a name and an optional description. The module is registered with no contract; to add one, write a `module.yaml` and run `wfc register-module` again.
 - **Sample:** enter a name and the absolute path to the source file.
@@ -42,3 +42,20 @@ Click **Register method** (or **Register version**) to check the folder. The che
 - If the folder holds the same content as the newest version, the dialog says **nothing to register**.
 
 **← Back** returns to the form, and **Cancel** closes the dialog.
+
+### An environment
+
+On the **Envs** list, **+ Register env** (or **Register an env…** on an empty list) opens **Register an env**. It builds the image and records the env as `wfc register-env` does; the line at the foot of the dialog shows that command.
+
+- **NAME:** the name methods use for the env.
+- **SOURCE:** **Capture a conda or pixi env** that exists on this machine; **uv project**, a uv project folder with optional groups and extras; **From a lock file or list**, a `pixi.lock`, a conda explicit list or a `uv.lock`; or **Your own image**, as `docker://registry/image:tag`.
+- **Advanced** sets the base image and the interpreter.
+- **Replace the env of this name** rebuilds a registered env, like `--force`; the methods to register again are listed when the build finishes. **Keep on this machine** does not push the image to the project's registry, like `--no-push`.
+
+![The Register an env dialog after Check: every check passed](../_images/registry-env-plan.png)
+
+Click **Check** to run the checks without building: each is listed as passed or failed, and nothing is written. Click **Build** to start. The dialog shows the build's state and Docker's output as it arrives. Closing the dialog leaves the build running. **Cancel build** stops it, and a cancelled build records nothing. When a build fails, the dialog says why, and **Change and build again** returns to the form as you filled it. When it finishes, the dialog shows the image and lists the methods whose newest version ran the env before this build: register them again to run the rebuilt env.
+
+![A build in progress, with Docker's output](../_images/registry-env-progress.png)
+
+Only one build of an env name runs at a time, whether it was started here, in another canvas or with `wfc register-env`. **Show the running build** follows a build started elsewhere; cancel it where it was started.

@@ -11,6 +11,7 @@ own.
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -20,6 +21,12 @@ WORK_MOUNT = "/work"
 DVC_CACHE_MOUNT = "/dvc-cache"
 #: The container's working directory: the mounted project root.
 CONTAINER_WORKDIR = WORK_MOUNT
+#: A wired session's method folder inside the container, bound read-write
+#: wherever the folder lies on the host.
+METHOD_MOUNT = "/method"
+#: A session's notebook folder inside the container, when the folder lies
+#: outside the project (one inside it is reached beneath ``/work``).
+NOTEBOOKS_MOUNT = "/notebooks"
 
 
 @dataclass(frozen=True)
@@ -47,42 +54,59 @@ READ_ONLY_BIND_OPTION = "ro"
 
 
 def mount_table(project_root: str | Path, dvc_cache_dir: str | Path,
-                code_copy: str | Path | None = None) -> tuple[Mount, ...]:
-    """Return the complete mount table for a run.
+                code_copy: str | Path | None = None,
+                extra: Sequence[Mount] = ()) -> tuple[Mount, ...]:
+    """Return the complete mount table for a run or a session.
 
-    With a code copy the table gains one last row: the copy, bound
-    read-only at the container path translation already gives it beneath
-    ``/work``. It is a nested bind over part of the project row, so the
-    script path the container sees keeps its form and translation stays the
-    one function over the table; only what the run may write there changes.
+    With a code copy the table gains a row: the copy, bound read-only at
+    the container path translation already gives it beneath ``/work``. It
+    is a nested bind over part of the project row, so the script path the
+    container sees keeps its form and translation stays the one function
+    over the table; only what the run may write there changes.
+
+    A session adds its own folders as extra rows (a method folder at
+    :data:`METHOD_MOUNT`, a notebook folder at :data:`NOTEBOOKS_MOUNT`).
+    They come last, so every path the base rows cover translates as it does
+    without them; a step's table has none.
 
     Args:
         project_root: Host path of the project tree, bound at ``/work``.
         dvc_cache_dir: Host path of the DVC cache, bound at ``/dvc-cache``.
         code_copy: Host path of the run's extracted code copy, which lies
             under the project root; ``None`` for a table without one.
+        extra: Further rows, in bind order, each at a container path of its
+            own; empty for a step.
 
     Returns:
-        The rows in bind order: the project root, the cache, then the code
-        copy when one is given.
+        The rows in bind order: the project root, the cache, the code copy
+        when one is given, then the extra rows.
 
     Raises:
         ValueError: The code copy is not under the project root, so it has
-            no container path beneath ``/work``.
+            no container path beneath ``/work``; or an extra row's container
+            path is one another row already binds.
     """
     base = (
         Mount(Path(project_root), WORK_MOUNT),
         Mount(Path(dvc_cache_dir), DVC_CACHE_MOUNT),
     )
-    if code_copy is None:
-        return base
-    container = translate_host_path(str(code_copy), base[:1])
-    if container == str(code_copy):
-        raise ValueError(
-            f"The code copy {code_copy} is not under the project root "
-            f"{project_root}, so it has no container path beneath {WORK_MOUNT}."
-        )
-    return base + (Mount(Path(code_copy), container, read_only=True),)
+    rows: tuple[Mount, ...] = base
+    if code_copy is not None:
+        container = translate_host_path(str(code_copy), base[:1])
+        if container == str(code_copy):
+            raise ValueError(
+                f"The code copy {code_copy} is not under the project root "
+                f"{project_root}, so it has no container path beneath {WORK_MOUNT}."
+            )
+        rows = base + (Mount(Path(code_copy), container, read_only=True),)
+    for row in extra:
+        if any(row.container == bound.container for bound in rows):
+            raise ValueError(
+                f"The bind of {row.host} at {row.container} repeats a container "
+                f"path the mount table already binds."
+            )
+        rows = rows + (row,)
+    return rows
 
 
 def bind_spec(mount: Mount) -> str:

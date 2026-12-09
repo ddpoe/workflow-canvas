@@ -90,7 +90,7 @@ const SUMMARIES = [
 /** The draft-step panel, or the server's 404 for a step that has not run. */
 function stepDetail(draftString: string): { status: number; body: Record<string, unknown> } {
   const step = STEPS.find(s => s.draftString === draftString);
-  if (!step) return { status: 404, body: { detail: `${draftString} names no draft step.` } };
+  if (!step) return { status: 404, body: { kind: 'not_found', message: `${draftString} names no draft step.`, reasons: [], hint: null } };
   return { status: 200, body: { step, versionText: step.isDraft ? 'DRAFT' : 'v1', folder: FOLDER,
            keptUntil: RUN.keptUntil, params: {}, metrics: {}, inputs: [], outputs: [], artifacts: [], log: null } };
 }
@@ -124,13 +124,22 @@ function deletePlan(outputsOnly: boolean) {
            deletes, keeps, hint, message };
 }
 
+/**
+ * The tab's own Builder session: its push of the open pipeline
+ * (`PUT /api/canvas/tabs/<tab id>`) and its event stream. The page sends these
+ * by itself, so they are not writes the user made.
+ */
+function isTabSession(path: string): boolean {
+  return path.startsWith('/api/canvas/tabs/') || path === '/api/canvas/events';
+}
+
 async function mockRoutes(page: Page, writes: Array<{ method: string; url: string }>): Promise<void> {
   const json = (body: unknown, status = 200) => ({ status, contentType: 'application/json', body: JSON.stringify(body) });
   await page.route('**/api/**', async (route) => {
     const req = route.request();
     const full = new URL(req.url());
     const url = full.pathname;
-    if (req.method() !== 'GET') writes.push({ method: req.method(), url: url + full.search });
+    if (req.method() !== 'GET' && !isTabSession(url)) writes.push({ method: req.method(), url: url + full.search });
     if (req.method() === 'DELETE' && full.searchParams.get('dryRun') === 'true') {
       const plan = deletePlan(url.endsWith('/draft-run'));
       return route.fulfill(json({ ok: true, message: plan.message, plan }));
@@ -150,7 +159,7 @@ async function mockRoutes(page: Page, writes: Array<{ method: string; url: strin
       return route.fulfill(json({ draft: LABEL, changed: true, message: 'The contract changed: 1 param added.' }));
     }
     if (url.endsWith('/__demo__label/draft-run')) return route.fulfill(json(RUN));
-    if (url.endsWith('/qc_report/draft-run')) return route.fulfill(json({ detail: 'qc_report has no draft run yet.' }, 404));
+    if (url.endsWith('/qc_report/draft-run')) return route.fulfill(json({ kind: 'not_found', message: 'qc_report has no draft run yet.', reasons: [], hint: null }, 404));
     if (url.startsWith('/api/registry/drafts/') && url.endsWith('/detail')) {
       return route.fulfill(json({ draft: LABEL, files: [{ name: 'label.py', language: 'python', content: 'print(1)' }],
                                   contract: LABEL.contract }));

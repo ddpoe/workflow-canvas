@@ -1,6 +1,6 @@
 /**
  * Component-mounting Vitest tests for the Registry's Modules view, its
- * Colour picker and the Envs tab's pointer to the command line.
+ * Colour picker and where the Envs tab opens its env dialog.
  *
  * The real RegistryTab over a stubbed `fetch`. The picker never decides
  * whether a colour may be used: it asks `POST /api/registry/modules/color-check`
@@ -200,7 +200,7 @@ describe('Module Colour picker', () => {
   });
 
   it('a refused save says why; Reset to default sends no colour; Cancel closes', async () => {
-    patchAnswer = () => response({ detail: REFUSED }, 400);
+    patchAnswer = () => response({ kind: 'invalid_input', message: REFUSED.message, reasons: [], hint: null, check: REFUSED }, 400);
     const view = await modulesView();
     let picker = await openPicker(view);
     await fireEvent.click(picker.getAllByTestId('palette-swatch').find(s => s.title === 'moss')!);
@@ -221,7 +221,7 @@ describe('Module Colour picker', () => {
   });
 
   it('a value that is not a colour shows the server\'s reason', async () => {
-    checkAnswer = () => response({ detail: 'not a hex colour: red' }, 400);
+    checkAnswer = () => response({ kind: 'refused', message: 'not a hex colour: red', reasons: [], hint: null }, 400);
     const view = await modulesView();
     const picker = await openPicker(view);
     const custom = picker.getByTestId('custom-colour');
@@ -233,18 +233,18 @@ describe('Module Colour picker', () => {
 });
 
 describe('Envs Register', () => {
-  it('opens the pointer to the command line, whose Copy copies the command', async () => {
+  it('opens the env dialog from Register and from the empty Envs tab', async () => {
     const view = await modulesView();
     await fireEvent.click(view.getByRole('button', { name: /^Envs/ }));
     await fireEvent.click(view.getByRole('button', { name: '+ Register env' }));
     const dialog = within(view.getByRole('dialog'));
-    expect(dialog.getByRole('heading')).toHaveTextContent('Envs are registered from the command line');
-    expect(dialog.getByTestId('env-cli-command')).toHaveTextContent('wfc register-env --help');
-    await fireEvent.click(dialog.getByRole('button', { name: 'Copy' }));
-    expect(navigator.clipboard.writeText).toHaveBeenCalledWith('wfc register-env --help');
-    expect(dialog.getByRole('link', { name: /Registering an Environment/ })).toHaveAttribute(
-      'href', 'https://workflow-canvas.readthedocs.io/en/stable/tutorials/registering-an-environment.html');
+    expect(dialog.getByRole('heading')).toHaveTextContent('Register an env');
+    expect(dialog.getAllByRole('radio').map(r => r.textContent)).toEqual([
+      'Capture a conda or pixi env', 'uv project', 'From a lock file or list', 'Your own image']);
     await fireEvent.click(dialog.getByRole('button', { name: 'Close' }));
     expect(view.queryByRole('dialog')).toBeNull();
+
+    await fireEvent.click(await view.findByTestId('envs-empty-register'));
+    expect(within(view.getByRole('dialog')).getByRole('heading')).toHaveTextContent('Register an env');
   });
 });

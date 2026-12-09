@@ -198,19 +198,25 @@ describe('the folder check before Run, Validate and a drop', () => {
 });
 
 describe('a server refusal shows on the node it names', () => {
-  it('each refusal lands on its node, by its node id or its leading Node \'<id>\'; the next Validate or Run clears them', () => {
+  it('each refusal lands on the node it carries; the next Validate or Run clears them', () => {
     const mod = palette();
     nodes.set([methodNode('n1', at, mod.drafts![0], { version: 'draft' }), methodNode('n2', at, mod.methods[1])]);
     const param = "Node 'n1' (demo.label draft): parameter 'label_column' is not declared by draft; remove it";
     const unwired = "Node 'n1': label declares input 'mask', which nothing is connected to (its inputs: data, mask).";
-    const byNode = refusalsByNode(
-      [param, unwired, 'Pipeline has no samples', param],
-      [{ nodeId: 'n2', message: "Node 'n2' (demo.plot): its draft run is still running" }],
-    );
-    expect(byNode).toEqual({ n1: [param, unwired], n2: ["Node 'n2' (demo.plot): its draft run is still running"] });
+    const running = "Node 'n2' (demo.plot): its draft run is still running";
+    // The validate route's `refusals`: one per error, a document-wide one
+    // with no node.
+    const byNode = refusalsByNode([
+      { nodeId: 'n1', message: param }, { nodeId: 'n1', message: unwired },
+      { nodeId: null, message: 'Pipeline has no samples' }, { nodeId: 'n1', message: param },
+      { nodeId: 'n2', message: running },
+    ]);
+    const words = (lines?: { message: string }[]) => lines?.map(l => l.message);
+    expect({ n1: words(byNode.n1), n2: words(byNode.n2) }).toEqual({ n1: [param, unwired], n2: [running] });
+    expect(Object.keys(byNode)).toEqual(['n1', 'n2']);
     showRefusals(byNode);
-    expect(get(nodes).map(n => n.data.refusals)).toEqual([[param, unwired], byNode.n2]);
-    showRefusals(refusalsByNode([param]));
+    expect(get(nodes).map(n => words(n.data.refusals))).toEqual([[param, unwired], [running]]);
+    showRefusals(refusalsByNode([{ nodeId: 'n1', message: param }]));
     expect(get(nodes)[1].data.refusals).toBeUndefined();
     clearRefusals();
     expect(get(nodes).map(n => n.data.refusals)).toEqual([undefined, undefined]);
@@ -222,10 +228,10 @@ describe('a server refusal shows on the node it names', () => {
     const refusal = "Node 'n1' (demo.label draft): its draft run is still running";
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {
       if (url.includes('/api/workflow/validate')) return new Response(JSON.stringify({ valid: true }));
-      return new Response(JSON.stringify({ detail: {
-        kind: 'draft_refused', message: refusal, hint: 'Fix each draft in the Registry, then click Run again.',
+      return new Response(JSON.stringify({
+        kind: 'draft_refused', message: refusal, reasons: [], hint: 'Fix each draft in the Registry, then click Run again.',
         refusals: [{ nodeId: 'n1', message: refusal }],
-      } }), { status: 409 });
+      }), { status: 409 });
     }));
     const { createActor, toPromise } = await import('xstate');
     const { submitPipeline } = await import('../../machines/services');
@@ -233,9 +239,9 @@ describe('a server refusal shows on the node it names', () => {
     const actor = createActor(submitPipeline, { input: { pipeline: doc } });
     actor.start();
     await expect(toPromise(actor)).rejects.toMatchObject({
-      kind: 'draft_refused', status: 409, message: 'Cannot run — drafts refused:', items: [refusal],
+      kind: 'draft_refused', status: 409, message: 'Cannot run — drafts refused:', items: [{ nodeId: 'n1', message: refusal }],
     });
-    expect(get(nodes).map(n => n.data.refusals)).toEqual([[refusal], undefined]);
+    expect(get(nodes).map(n => n.data.refusals?.map(l => l.message))).toEqual([[refusal], undefined]);
   });
 });
 

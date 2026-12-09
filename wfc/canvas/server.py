@@ -20,7 +20,9 @@ from fastapi.staticfiles import StaticFiles
 from .. import layout
 from ..execution.pipeline_outcome import backfill_pipeline_runs
 from . import state
+from .models import Refusal
 from .recovery import PipelineRecovery, start_recovery
+from .refusals import install_refusal_handlers
 from .routes import (
     about,
     archive,
@@ -28,6 +30,7 @@ from .routes import (
     builder,
     bundles,
     cache_status,
+    canvas,
     envs,
     history,
     logs,
@@ -105,7 +108,13 @@ async def lifespan(app: FastAPI):
             recovery.stop()
 
 
-app = FastAPI(title="Workflow Canvas", lifespan=lifespan)
+app = FastAPI(
+    title="Workflow Canvas", lifespan=lifespan,
+    # Every refused request answers the one refusal shape (refusals.py).
+    responses={"4XX": {"model": Refusal, "description": "A refusal"},
+               "5XX": {"model": Refusal, "description": "A refusal"}},
+)
+install_refusal_handlers(app)
 
 
 # =============================================================================
@@ -128,6 +137,7 @@ app.include_router(archive.router)
 app.include_router(bundles.router)
 app.include_router(logs.router)
 app.include_router(about.router)
+app.include_router(canvas.router)
 
 
 # =============================================================================

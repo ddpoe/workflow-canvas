@@ -1,7 +1,9 @@
 /**
  * Capture userdocs screenshots from a live canvas serving the wfc demo
- * project.  Drives the real app (no route mocking) and writes PNGs into
- * userdocs/guide/_images/ for the Canvas how-to page.
+ * project.  Drives the real app and writes PNGs into
+ * userdocs/guide/_images/ for the Canvas how-to page.  The one exception is
+ * the Envs dialog: its build routes are the e2e spec's stand-in
+ * (`tests/e2e/fixtures/envBuilds.ts`), so no env is built for the shots.
  *
  * Two modes:
  *
@@ -13,7 +15,8 @@
  *   npx tsx scripts/docs-screenshots.ts --cache-sequence [dir] [port]
  *     Scaffold a FRESH demo project (default: a new directory under the
  *     OS temp dir, on port 8501; the dir must be outside this repo), run
- *     the demo pipeline twice, and capture
+ *     the demo pipeline twice, and capture the still-running notice a load
+ *     over the first run shows, and
  *     the Lineages view after each run: first run (everything executes,
  *     no CACHED pills) and second run (its upstream steps cache-hit; the
  *     plot step executes again).  Then open and crop the run detail's
@@ -35,6 +38,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { box, clearLabels, drawCallouts, sideLabels, textBox, type Box, type CalloutBox } from './docs-labels.js';
+import { FakeEnvBuilds } from '../tests/e2e/fixtures/envBuilds.js';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(scriptDir, '../../../..');
@@ -85,6 +89,132 @@ async function summaryCount(page: Page, bucket: string): Promise<number> {
   return m ? parseInt(m[1], 10) : 0;
 }
 
+/**
+ * Shoot the agent bar, then its overwrite warning, from two real draws.
+ *
+ * The draws go through the canvas's own draw route into this page's tab,
+ * as an agent's would: the Builder's demo pipeline under another name, sent
+ * with the stamp read first. The second draw follows a rename in the
+ * Builder, so the bar warns. Both are dismissed and the name put back. The
+ * bar shows only while the user's settings ask, so the two asking settings
+ * are turned off for the shots and put back after. A draw the check refuses
+ * never reaches the canvas, so there is no canvas shot of one.
+ */
+async function shotAgentBar(page: Page, base: string): Promise<void> {
+  const headers = { 'Content-Type': 'application/json' };
+  const api = (route: string, init?: RequestInit) => fetch(new URL(route, base), init);
+  const setSettings = (change: Record<string, boolean>) =>
+    api('/api/canvas/settings', { method: 'PATCH', headers, body: JSON.stringify(change) });
+  const tab = await page.evaluate(() => sessionStorage.getItem('wfc.canvas.tabId'));
+  if (!tab) throw new Error('The canvas page has no tab id');
+  const before = await (await api('/api/canvas/settings')).json();
+  await setSettings({ load_without_asking: false, always_allow: false });
+  try {
+    // Let the page send its Builder, then read it as an agent's `builder` does.
+    await settle(page, 800);
+    const read = await (await api(`/api/canvas/builder?tab=${tab}`)).json();
+    const document = { ...read.pipeline, name: `${read.pipeline.name} (drawn by an agent)` };
+    const draw = () => api('/api/canvas/draw', {
+      method: 'POST', headers, body: JSON.stringify({ document, stamp: read.stamp, tab, wait_seconds: 0 }),
+    });
+    const bar = page.getByTestId('agent-draw-bar');
+
+    await draw();
+    await bar.waitFor({ timeout: 10_000 });
+    await settle(page, 300);
+    await shot(bar, 'builder-agent-bar.png');
+    await bar.getByRole('button', { name: 'Dismiss' }).click();
+
+    const name = page.locator('input.pipeline-name');
+    await name.fill(`${read.pipeline.name} (my edits)`);
+    await name.press('Tab');
+    await draw();
+    await page.getByTestId('agent-draw-overwrite').waitFor({ timeout: 10_000 });
+    await settle(page, 300);
+    await shot(bar, 'builder-agent-overwrite.png');
+    await bar.getByRole('button', { name: 'Dismiss' }).click();
+    await name.fill(read.pipeline.name);
+    await name.press('Tab');
+  } finally {
+    await setSettings({ load_without_asking: before.load_without_asking, always_allow: before.always_allow });
+  }
+}
+
+/**
+ * Shoot the Envs dialog (crops): each source, the plan, a build's progress
+ * with its streamed log, a failed build with its log, and a cancelled build.
+ *
+ * The env-build routes are the e2e spec's stand-in (`FakeEnvBuilds`), so no
+ * env is built and nothing is written to the project or `~/.wfc`; the
+ * Registry and its Envs list are the live canvas's. The page's log-stream
+ * EventSource is installed before the first load (`captureMain`).
+ */
+async function shotEnvDialog(page: Page): Promise<void> {
+  const fake = new FakeEnvBuilds();
+  await fake.route(page);
+  try {
+    await page.locator('.sub-tab', { hasText: 'Envs' }).click();
+    const open = async () => {
+      await page.getByRole('button', { name: '+ Register env' }).click();
+      const d = page.getByTestId('env-dialog');
+      await d.waitFor({ timeout: 10_000 });
+      return d;
+    };
+    let dialog = await open();
+    await dialog.getByTestId('env-name').fill('analysis');
+    await dialog.getByTestId('env-capture-env').fill('analysis');
+    await shot(dialog, 'registry-env-source-capture.png');
+    await dialog.getByTestId('env-source-uv').click();
+    await dialog.getByTestId('env-uv-folder').fill('tools/aligner');
+    await dialog.getByTestId('env-uv-groups').fill('plots, gpu');
+    await shot(dialog, 'registry-env-source-uv.png');
+    await dialog.getByTestId('env-source-from').click();
+    await dialog.getByTestId('env-from-path').fill('envs/pixi.lock');
+    await shot(dialog, 'registry-env-source-from.png');
+    await dialog.getByTestId('env-source-byo').click();
+    await dialog.getByTestId('env-byo-image').fill('docker://ghcr.io/lab/aligner:1.0');
+    await shot(dialog, 'registry-env-source-byo.png');
+
+    // The plan, then the build it allows, then the build failing.
+    await dialog.getByTestId('env-source-capture').click();
+    await dialog.getByTestId('env-check').click();
+    await dialog.getByTestId('env-plan').waitFor({ timeout: 10_000 });
+    await shot(dialog, 'registry-env-plan.png');
+    await dialog.getByTestId('env-build').click();
+    fake.log('analysis', '#5 [2/3] RUN micromamba install -y -n base -f /tmp/env.yaml', 'Transaction: 112 packages');
+    fake.step('analysis', 'step 2/3: RUN micromamba install -y -n base -f /tmp/env.yaml');
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="env-state"]')?.textContent?.includes('step 2/3'),
+      undefined, { timeout: 10_000 });
+    await settle(page, 300);
+    await shot(dialog, 'registry-env-progress.png');
+    fake.log('analysis', 'error    libmamba Could not solve for environment specs',
+             '    └─ python 9.9** does not exist (perhaps a typo or a missing channel).');
+    fake.end('analysis', 'failed', {
+      message: 'ERROR: docker build failed (exit 1). Log: .wfc/logs/register-env/analysis.log' });
+    await dialog.getByTestId('env-failed').waitFor({ timeout: 10_000 });
+    await settle(page, 300);
+    await shot(dialog, 'registry-env-failed.png');
+
+    // Change and build again, then cancel it.
+    await dialog.getByTestId('env-edit').click();
+    await dialog.getByTestId('env-check').click();
+    await dialog.getByTestId('env-plan').waitFor({ timeout: 10_000 });
+    await dialog.getByTestId('env-build').click();
+    await dialog.getByTestId('env-cancel').click();
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="env-state"]')?.textContent?.includes('Cancelled'),
+      undefined, { timeout: 10_000 });
+    await settle(page, 300);
+    await shot(dialog, 'registry-env-cancelled.png');
+    await dialog.getByRole('button', { name: 'Close' }).click();
+    dialog = page.getByTestId('env-dialog');
+    await dialog.waitFor({ state: 'detached', timeout: 10_000 });
+  } finally {
+    await fake.unroute();
+  }
+}
+
 // ---------------------------------------------------------------------
 // Main shot set (running server, history already populated)
 // ---------------------------------------------------------------------
@@ -102,6 +232,9 @@ async function captureMain(base: string): Promise<void> {
     localStorage.setItem('wfc.history.descendantsZoom', '100');
     localStorage.setItem('wfc.registry.contractWidth', '50');
   });
+  // The Envs dialog's shots answer its build routes with the e2e stand-in;
+  // its log-stream EventSource has to be in the page from the first load.
+  await FakeEnvBuilds.streamScript(page);
 
   // ---- Builder with the demo pipeline loaded --------------------
   console.log('Builder…');
@@ -122,6 +255,14 @@ async function captureMain(base: string): Promise<void> {
     await settle(page);
   }
   await shot(page, 'builder-demo-pipeline.png');
+
+  // ---- The Toolbar's actions, Tidy among them (crop) ------------
+  // Tidy lays every node out in pipeline order; Ctrl+Z undoes it.
+  await shot(page.locator('.toolbar .actions'), 'builder-tidy-button.png');
+
+  // ---- The agent bar and its overwrite warning (crops) ----------
+  console.log('Agent bar…');
+  await shotAgentBar(page, base);
 
   // ---- Inspector with a method node selected (panel crop) -------
   const labelNode = page.locator('.svelte-flow__node', { hasText: 'label' }).first();
@@ -226,6 +367,10 @@ async function captureMain(base: string): Promise<void> {
   }
   await settle(page);
   await shot(page, 'registry-methods.png');
+
+  // ---- Registry: the Envs dialog (crops, build routes mocked) ---
+  console.log('Envs dialog…');
+  await shotEnvDialog(page);
 
   // ---- History: Descendants and Pipelines -----------------------
   // history-descendants.png is also the first History picture on "A Tour of
@@ -368,6 +513,7 @@ async function runPipelineAndWait(
   base: string,
   expect: { success: number; cached: number },
   prepare?: (page: Page) => Promise<void>,
+  whileRunning?: (page: Page) => Promise<void>,
 ): Promise<void> {
   await page.goto(`${base}/?pipeline=demo`);
   await page.waitForFunction(
@@ -414,6 +560,7 @@ async function runPipelineAndWait(
     }
     console.warn('  ! run did not start — retrying submit');
   }
+  if (whileRunning) await whileRunning(page);
 
   // Poll the History status summary until the expected counts land.
   const deadline = Date.now() + 15 * 60_000;
@@ -482,6 +629,28 @@ async function shotKeyInputs(
   await page.setViewportSize(VIEWPORT);
 }
 
+/**
+ * While the demo runs, Import the demo document over it and capture the
+ * still-running notice the load shows; then the notice's Watch in Canvas
+ * puts the running pipeline back on the canvas.
+ */
+async function shotStillRunning(page: Page): Promise<void> {
+  console.log('Still-running notice…');
+  const document = await (await fetch(new URL('/api/pipelines/demo', page.url()))).text();
+  const chooser = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: 'Import' }).click();
+  await (await chooser).setFiles({ name: 'demo.json', mimeType: 'application/json', buffer: Buffer.from(document) });
+  await page.getByRole('button', { name: 'Discard and load' }).click();
+  const notice = page.getByTestId('still-running-notice');
+  await notice.waitFor({ timeout: 15_000 });
+  await settle(page, 400);
+  await shot(page, 'builder-still-running.png');
+  await notice.getByRole('button', { name: 'Watch in Canvas' }).click();
+  await page.getByRole('button', { name: 'Discard and load' }).click();
+  await page.locator('.btn-stop').waitFor({ timeout: 20_000 })
+    .catch(() => console.warn('  ! Watch in Canvas did not put the run back on the canvas'));
+}
+
 async function captureCacheSequence(dir: string, port: number): Promise<void> {
   const base = `http://localhost:${port}`;
   fs.mkdirSync(dir, { recursive: true });
@@ -517,7 +686,7 @@ async function captureCacheSequence(dir: string, port: number): Promise<void> {
     const page = await browser.newPage({ viewport: VIEWPORT, deviceScaleFactor: 2 });
 
     console.log('First run (everything executes)…');
-    await runPipelineAndWait(page, base, { success: 15, cached: 0 });
+    await runPipelineAndWait(page, base, { success: 15, cached: 0 }, undefined, shotStillRunning);
     await openHistoryLineages(page);
     await shot(page, 'history-lineages-first-run.png');
 

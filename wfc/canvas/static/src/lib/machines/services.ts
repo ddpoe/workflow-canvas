@@ -25,9 +25,11 @@
 import { fromCallback, fromPromise } from 'xstate';
 import { get } from 'svelte/store';
 import { nodes } from '../builder/stores';
-import type { PipelineJSON, RunTally, PipelineError, RunStatus } from '../shared/types';
-import { refusalsByNode, showRefusals, type NodeRefusal } from '../builder/nodeRefusals';
+import type { PipelineJSON, RunTally, PipelineError, PipelineErrorItem, RunStatus } from '../shared/types';
+import { refusalLine, refusalsByNode, showRefusals, type NodeRefusal } from '../builder/nodeRefusals';
 import type { components } from '../types/api';
+import { isRefusal } from '../shared/refusal';
+import type { NodeRestore, RestoredOutcome } from './nodeRun.machine';
 
 // ── Types ──────────────────────────────────────────────────────────────
 
@@ -44,7 +46,7 @@ export interface SubmitError {
    * header: the pipeline-error banner lists them as bullets. Absent for a
    * single-message error.
    */
-  items?: string[];
+  items?: PipelineErrorItem[];
   validationErrors?: string[];
   status?: number;
   // Run-readiness rejections carry a kind-tagged payload so the
@@ -66,12 +68,25 @@ export type BackendNodeState = Omit<ApiNodeRunState, 'tally'> & {
 
 // ── validate / cancel ──────────────────────────────────────────────────
 
-/** The verdict `/api/workflow/validate` answers with. */
-export interface ValidateResult {
-  valid: boolean;
-  errors?: string[];
-  /** Each draft node that cannot run, naming its node. */
-  draftRefusals?: NodeRefusal[];
+/**
+ * The verdict `/api/workflow/validate` answers with (the route's
+ * `ValidateResponse`): `errors` holds each refusal's words, and `refusals`
+ * the same refusals one by one, each with the node it names.
+ */
+export type ValidateResult = Partial<components['schemas']['ValidateResponse']> & { valid: boolean };
+
+/**
+ * The banner lines for a refused verdict: one per refusal, carrying the node
+ * it names.
+ *
+ * Args:
+ *     result: The validate route's verdict.
+ *
+ * Returns:
+ *     One banner item per refusal, in the server's order.
+ */
+export function verdictItems(result: ValidateResult): PipelineErrorItem[] {
+  return (result.refusals ?? []).map(refusalLine);
 }
 
 /**
@@ -125,12 +140,11 @@ export const submitPipeline = fromPromise<SubmitOutput, SubmitInput>(
       const vResult = await validatePipeline(pipeline);
       if (!vResult.valid) {
         // A refusal naming a node shows on it and in the Inspector.
-        showRefusals(refusalsByNode(vResult.errors ?? [], vResult.draftRefusals ?? []));
+        showRefusals(refusalsByNode(vResult.refusals ?? []));
         // The banner lists each refusal under the header, as Validate does.
-        // `errors` already holds each draft refusal's message.
         const err: SubmitError = {
           message: 'Cannot run — validation errors:',
-          items: vResult.errors ?? [],
+          items: verdictItems(vResult),
           validationErrors: vResult.errors ?? [],
         };
         throw err;
@@ -169,35 +183,27 @@ export const submitPipeline = fromPromise<SubmitOutput, SubmitInput>(
     });
     const result = await resp.json();
     if (!resp.ok) {
-      // Run-readiness rejections send detail = {kind, message, hint};
-      // other failures send a plain string detail. Preserve the kind/hint so
-      // the pipeline-error card renders the Docker/git readiness affordance.
-      const detail = result?.detail;
+      // Every refusal is the one shape {kind, message, reasons, hint}.
+      // Keep the kind and hint so the pipeline-error card renders the
+      // Docker/git readiness affordance.
       // A draft refusal lists each refusing node: each shows on its node,
       // and the banner lists each under a header.
-      let refusalLines: string[] = [];
-      if (detail && typeof detail === 'object' && detail.kind === 'draft_refused') {
-        const refusals: NodeRefusal[] = detail.refusals ?? [];
-        showRefusals(refusalsByNode([], refusals));
-        refusalLines = refusals.map(r => r.message);
+      let refusalLines: PipelineErrorItem[] = [];
+      if (isRefusal(result) && result.kind === 'draft_refused') {
+        const refusals: NodeRefusal[] = (result as { refusals?: NodeRefusal[] }).refusals ?? [];
+        showRefusals(refusalsByNode(refusals));
+        refusalLines = refusals.map(refusalLine);
       }
-      const err: SubmitError =
-        detail && typeof detail === 'object'
-          ? {
-              ...(refusalLines.length > 0
-                ? { message: 'Cannot run — drafts refused:', items: refusalLines }
-                : { message: detail.message ?? `Run request failed (HTTP ${resp.status})` }),
-              kind: detail.kind,
-              hint: detail.hint,
-              status: resp.status,
-            }
-          : {
-              message:
-                typeof detail === 'string'
-                  ? detail
-                  : `Run request failed (HTTP ${resp.status})`,
-              status: resp.status,
-            };
+      const err: SubmitError = isRefusal(result)
+        ? {
+            ...(refusalLines.length > 0
+              ? { message: 'Cannot run — drafts refused:', items: refusalLines }
+              : { message: result.message }),
+            kind: result.kind,
+            hint: result.hint ?? undefined,
+            status: resp.status,
+          }
+        : { message: `Run request failed (HTTP ${resp.status})`, status: resp.status };
       throw err;
     }
     return { jobId: result.job_id };
@@ -225,6 +231,8 @@ export type RunStatusEvent =
   | { type: 'STALE'; dependencyChange?: string }
   | { type: 'HEARTBEAT'; runId: string; tally?: RunTally }
   | { type: 'TALLY'; tally: RunTally }
+  | { type: 'NO_RECORD' }
+  | { type: 'CLEARED'; clearedReason?: string }
   | null;
 
 /**
@@ -305,9 +313,74 @@ export function runStatusToNodeState(
             ? { type: 'CANCELLED', cancelReason: state.cancel_reason }
             : { type: 'CANCELLED' };
       }
+    case 'no_record':
+      // The pipeline ended and its record holds nothing for the node:
+      // it shows no mark.
+      return { type: 'NO_RECORD' };
+    case 'cleared':
+      // A draft-mode step whose draft's results were cleared after the
+      // pipeline ran; the reason is the one the record gives.
+      return state.cleared_reason
+        ? { type: 'CLEARED', clearedReason: state.cleared_reason }
+        : { type: 'CLEARED' };
     default:
       return null;
   }
+}
+
+/**
+ * Each node's recorded end state, for restoring an ended pipeline.
+ *
+ * The outcome is `runStatusToNodeState`'s event for the node. The run a
+ * node keeps follows the poller's rule: a node the poller would send a
+ * heartbeat (not a cache hit; running, completed, failed or mixed; at
+ * least one run id) keeps the newest started run, else its first run id,
+ * with the heartbeat's tally; a cancelled node keeps its newest started
+ * run only; a cache hit keeps no run of its own. A node with no outcome
+ * (no record, still pending, or running) is left out and stays `idle`.
+ *
+ * Args:
+ *     nodeStates: The status route's node states, keyed by node id.
+ *
+ * Returns:
+ *     One restore per node that has a recorded end state, keyed by node id.
+ */
+export function restoreNodeStates(
+  nodeStates: Record<string, BackendNodeState>,
+): Record<string, NodeRestore> {
+  const out: Record<string, NodeRestore> = {};
+  for (const [nodeId, s] of Object.entries(nodeStates)) {
+    const evt = runStatusToNodeState(s);
+    if (!evt) continue;
+    let outcome: RestoredOutcome;
+    switch (evt.type) {
+      case 'NO_RECORD':
+      case 'TALLY':
+      case 'HEARTBEAT':
+      case 'ORPHAN_DETECTED':
+      case 'STALE':
+        continue;
+      default:
+        outcome = evt;
+    }
+    const runIds = s.run_ids ?? [];
+    const heartbeat =
+      !s.cache_hit &&
+      (s.status === 'running' ||
+        s.status === 'completed' ||
+        s.status === 'failed' ||
+        s.status === 'mixed') &&
+      runIds.length > 0;
+    const restore: NodeRestore = { outcome };
+    if (heartbeat) {
+      restore.runId = s.newest_started_run_id ?? runIds[0];
+      if (s.tally) restore.tally = s.tally;
+    } else if (s.status === 'cancelled' && s.newest_started_run_id) {
+      restore.runId = s.newest_started_run_id;
+    }
+    out[nodeId] = restore;
+  }
+  return out;
 }
 
 // ── nodeRunActor state → coarse RunStatus mapping ─────────────────────
@@ -354,6 +427,8 @@ export function stateValueToRunStatus(value: NodeRunValue): RunStatus {
         // No coarse equivalent — render as idle so it doesn't masquerade
         // as a successful run.
         return 'idle';
+      case 'cleared':
+        return 'cleared';
       default:
         return 'idle';
     }
@@ -539,6 +614,10 @@ export const pollNodeStatus = fromCallback<{ type: string }, PollInput>(
                         ? { type: 'NODE_ENGINE_FAILED', nodeId }
                       : evt.type === 'CANCELLED'
                         ? { type: 'NODE_CANCELLED', nodeId, cancelReason: evt.cancelReason }
+                      // The pipeline ended with no record of the node: it
+                      // leaves `queued`. CLEARED is not forwarded here.
+                      : evt.type === 'NO_RECORD'
+                        ? { type: 'NODE_NO_RECORD', nodeId }
                       : evt.type === 'TALLY'
                         ? { type: 'NODE_TALLY', nodeId, tally: evt.tally }
                         : evt.type === 'HEARTBEAT'

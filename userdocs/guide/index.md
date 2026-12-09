@@ -124,6 +124,7 @@ tutorials/convert-an-analysis
 how-to/build-your-own-pipeline
 how-to/run-and-inspect
 how-to/sharing-a-project
+how-to/connect-an-agent-app
 ```
 
 ```{toctree}

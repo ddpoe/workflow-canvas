@@ -3,8 +3,8 @@
  * Behavior-first per project test policy.
  *
  *   - confirmReplaceIfDirty: empty canvas → resolves without prompting.
- *   - checkRunningBlock: pipelineId with running/pending → blocked; only
- *     done/failed → unblocked; mismatch → unblocked.
+ *   - loadIntoCanvas: a load over a running or pending pipeline loads and
+ *     names it in the still-running notice; the load is one undo step.
  *   - graftRunReference: appends a run_reference node to `nodes` with the
  *     run-reference shape, leaves existing nodes intact, does NOT
  *     replace the canvas (no clearRunState side-effect).
@@ -13,15 +13,17 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { get } from 'svelte/store';
 import { nodes, pipelineName } from '../stores';
 import { runs } from '../../history/historyStore';
-import { confirmDialogState, centerOnNodeRequest, graftToastState } from '../../shared/uiState';
+import { confirmDialogState, centerOnNodeRequest, graftToastState, stillRunningNotice } from '../../shared/uiState';
 import {
   confirmReplaceIfDirty,
-  checkRunningBlock,
   graftRunReference,
   canvasPipelineId,
   loadPipeline,
+  loadIntoCanvas,
+  runningOnCanvas,
 } from '../pipeline';
-import { layoutByDepth } from '../layout';
+import { COLUMN_GAP } from '../layout';
+import { canUndo, undo } from '../undo';
 import type { PipelineJSON } from '../../shared/types';
 import type { WfcRun } from '../../history/historyApi';
 import type { Node } from '@xyflow/svelte';
@@ -123,45 +125,77 @@ describe('confirmReplaceIfDirty', () => {
   });
 });
 
-describe('checkRunningBlock', () => {
-  it('resolves false (not blocked) when fresh canvas has no in-flight pipelineId', async () => {
-    // Semantic: a fresh canvas with no submitted-pipeline identity has
-    // nothing to block on, even if some unrelated pipeline is running.
-    // Callers (Toolbar, CanvasActions) pass `canvasPipelineId`, which is
-    // null only when the canvas has no identity.
-    runs.set([mkRun({ id: 'r1', pipelineId: 'p1', status: 'running' })]);
-    expect(await checkRunningBlock(null)).toBe(false);
-  });
+// A load over a pipeline that is still running is never refused: it loads,
+// and the still-running notice names the pipeline that keeps running.
+describe('a load over a running pipeline (loadIntoCanvas)', () => {
+  const DOC = {
+    name: 'next', samples: [], links: [],
+    nodes: [{ id: 'node_9', type: 'method', method: 'm', module: 'mod', params: {} }],
+  } as unknown as PipelineJSON;
 
-  it('resolves true (BLOCKED) when matching pipeline has a running run', async () => {
+  beforeEach(() => stillRunningNotice.set(null));
+
+  it('loads, asks nothing, and names the running pipeline in the notice', async () => {
     runs.set([mkRun({ id: 'r1', pipelineId: 'p1', status: 'running' })]);
+    canvasPipelineId.set('p1');
+    pipelineName.set('first');
+    nodes.set([mkNode('node_1')]);
     confirmDialogState.set(null);
-    const promise = checkRunningBlock('p1');
-    const req = get(confirmDialogState);
-    expect(req).not.toBeNull();
-    expect(req!.variant).toBe('running-block');
-    req!.resolve(false); // user clicks OK
-    expect(await promise).toBe(true);
+
+    await loadIntoCanvas(DOC);
+
+    expect(get(nodes).map(n => n.id)).toEqual(['node_9']);
+    expect(get(confirmDialogState)).toBeNull();
+    expect(get(stillRunningNotice)).toEqual({ pipelineId: 'p1', label: 'first' });
   });
 
-  it('resolves true (BLOCKED) when matching pipeline has a pending run', async () => {
+  it('counts a pending run as running', async () => {
     runs.set([mkRun({ id: 'r1', pipelineId: 'p1', status: 'pending' })]);
-    const promise = checkRunningBlock('p1');
-    get(confirmDialogState)!.resolve(false);
-    expect(await promise).toBe(true);
+    canvasPipelineId.set('p1');
+    await loadIntoCanvas(DOC);
+    expect(get(stillRunningNotice)?.pipelineId).toBe('p1');
   });
 
-  it('resolves false (unblocked) when matching pipeline only has done/failed runs', async () => {
+  it('shows no notice when the canvas pipeline has ended, is another one, or there is none', async () => {
     runs.set([
       mkRun({ id: 'r1', pipelineId: 'p1', status: 'success' }),
       mkRun({ id: 'r2', pipelineId: 'p1', status: 'failed' }),
+      mkRun({ id: 'r3', pipelineId: 'p_other', status: 'running' }),
     ]);
-    expect(await checkRunningBlock('p1')).toBe(false);
+    for (const pid of ['p1', 'p_target', null]) {
+      canvasPipelineId.set(pid);
+      await loadIntoCanvas(DOC);
+      expect(get(stillRunningNotice)).toBeNull();
+    }
   });
 
-  it('resolves false (unblocked) when no run matches the given pipelineId', async () => {
-    runs.set([mkRun({ id: 'r1', pipelineId: 'p_other', status: 'running' })]);
-    expect(await checkRunningBlock('p_target')).toBe(false);
+  it('is one undo step that gives back the canvas it replaced', async () => {
+    while (canUndo()) undo();
+    pipelineName.set('first');
+    nodes.set([mkNode('node_1')]);
+    await loadIntoCanvas(DOC);
+    expect(get(pipelineName)).toBe('next');
+    undo();
+    expect(get(nodes).map(n => n.id)).toEqual(['node_1']);
+    expect(get(pipelineName)).toBe('first');
+    expect(canUndo()).toBe(false);
+  });
+
+  it('Ctrl+Z gives back the canvas\'s pipeline id, so a later load still names the pipeline that runs', async () => {
+    while (canUndo()) undo();
+    runs.set([mkRun({ id: 'r1', pipelineId: 'p1', status: 'running' })]);
+    canvasPipelineId.set('p1');
+    pipelineName.set('first');
+    nodes.set([mkNode('node_1')]);
+    // Open in Canvas over it: the canvas takes on the opened pipeline's id.
+    await loadIntoCanvas(DOC);
+    canvasPipelineId.set('p_done');
+
+    undo();
+    expect(get(canvasPipelineId)).toBe('p1');
+    stillRunningNotice.set(null);
+    await loadIntoCanvas(DOC);
+    expect(get(stillRunningNotice)).toEqual({ pipelineId: 'p1', label: 'first' });
   });
 });
 
@@ -196,48 +230,26 @@ describe('graftRunReference', () => {
 
 describe('canvasPipelineId store', () => {
   // The store is the single source of truth for "what pipeline did the
-  // user just submit/load into THIS canvas?". Four call sites read it
-  // (PipelineRow, CanvasActions ×2 handlers, Toolbar) and the running-
-  // block gate is scoped to its value. Behavior-first tests:
+  // user just submit/load into THIS canvas?". `runningOnCanvas`, which
+  // decides the still-running notice, is scoped to its value:
 
   it('starts null on a fresh canvas', () => {
     expect(get(canvasPipelineId)).toBeNull();
   });
 
-  it('checkRunningBlock(canvasPipelineId) blocks when set to a running pipeline', async () => {
-    // With the store set to a matching running pid, the gate must BLOCK.
+  it('runningOnCanvas reads the canvas pipeline id: running only when that pipeline runs', () => {
     runs.set([mkRun({ id: 'r1', pipelineId: 'p_running', status: 'running' })]);
     canvasPipelineId.set('p_running');
-    confirmDialogState.set(null);
-    const promise = checkRunningBlock(get(canvasPipelineId));
-    const req = get(confirmDialogState);
-    expect(req).not.toBeNull();
-    expect(req!.variant).toBe('running-block');
-    req!.resolve(false);
-    expect(await promise).toBe(true);
-  });
-
-  it('checkRunningBlock(canvasPipelineId) does NOT block when canvas pid mismatches the running pid', async () => {
-    // The gate only fires when the *user's canvas*
-    // shares identity with the running pipeline — not for any unrelated
-    // running pipeline.
-    runs.set([mkRun({ id: 'r1', pipelineId: 'p_other', status: 'running' })]);
+    expect(runningOnCanvas()?.pipelineId).toBe('p_running');
     canvasPipelineId.set('p_canvas');
-    expect(await checkRunningBlock(get(canvasPipelineId))).toBe(false);
-  });
-
-  it('checkRunningBlock(canvasPipelineId) does NOT block when canvas has no identity (null)', async () => {
-    // Fresh canvas → null → not blocked, even if unrelated runs are
-    // in flight. This is the same semantic as the null-pipelineId test
-    // above, expressed in terms of the store.
-    runs.set([mkRun({ id: 'r1', pipelineId: 'p_running', status: 'running' })]);
+    expect(runningOnCanvas()).toBeNull();
     canvasPipelineId.set(null);
-    expect(await checkRunningBlock(get(canvasPipelineId))).toBe(false);
+    expect(runningOnCanvas()).toBeNull();
   });
 });
 
 describe('loadPipeline positions', () => {
-  it('keeps a placed node where the document put it and lays out an unplaced one by depth', () => {
+  it('keeps a placed node where the document put it and puts an unplaced one beside its feeder', () => {
     const doc = {
       name: 'lineage_1',
       nodes: [
@@ -252,7 +264,7 @@ describe('loadPipeline positions', () => {
 
     const byId = Object.fromEntries(get(nodes).map(n => [n.id, n.position]));
     expect(byId.node_sel).toEqual({ x: 5, y: 7 });
-    expect(byId.node_seg).toEqual(layoutByDepth(doc.nodes, doc.links).node_seg);
+    expect(byId.node_seg).toEqual({ x: 5 + COLUMN_GAP, y: 7 });
   });
 });
 

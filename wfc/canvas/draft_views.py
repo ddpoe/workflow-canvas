@@ -34,10 +34,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from sqlmodel import col, select
-
 from .. import layout
-from ..persistence import PipelineRun, get_session, stored_time_utc
+from ..execution.pipeline_list import pipeline_rows
+from ..persistence import PipelineRun, stored_time_iso
 from .previews import viewer_kind
 
 #: ``draft-run.json``'s step statuses in the run rows' words.
@@ -48,27 +47,6 @@ _RUNNING = "running"
 
 
 # --- small readers ----------------------------------------------------------------
-
-
-def pipeline_rows(pipeline_ids: set[str] | None = None) -> dict[str, PipelineRun]:
-    """The ``pipeline_runs`` rows by pipeline id (all of them, or those named).
-
-    Args:
-        pipeline_ids: Only these pipelines; ``None`` reads every row.
-
-    Returns:
-        ``{pipeline_id: row}``; a pipeline without a row is absent.
-    """
-    with get_session() as session:
-        query = select(PipelineRun)
-        if pipeline_ids is not None:
-            if not pipeline_ids:
-                return {}
-            query = query.where(col(PipelineRun.pipeline_id).in_(sorted(pipeline_ids)))
-        rows = session.exec(query).all()
-        for row in rows:
-            session.expunge(row)
-    return {row.pipeline_id: row for row in rows}
 
 
 def _running(pipeline_id: str | None, rows: dict[str, PipelineRun]) -> bool:
@@ -83,17 +61,6 @@ def _epoch_ms(stamp: str | None) -> int | None:
         return int(datetime.fromisoformat(str(stamp)).timestamp() * 1000)
     except ValueError:
         return None
-
-
-def _iso(value: datetime | None) -> str | None:
-    """A stored time as ISO 8601 that names its zone.
-
-    The database gives a time back without its zone, and a browser reads a
-    zoneless time as its own local time; Persistence says how to read it.
-    """
-    if value is None:
-        return None
-    return stored_time_utc(value).isoformat()
 
 
 def _frozen_document(root: Path, pipeline_id: str | None) -> dict | None:
@@ -612,12 +579,22 @@ _CLEARED_REASONS = (("replaced", "replaced"), ("outputs deleted", "outputs_delet
                     ("registered", "registered"), ("removed", "removed"))
 
 
-def _cleared_parts(reason: str, drafts: list[str]) -> list[tuple[str, str]]:
+def cleared_parts(reason: str, drafts: list[str]) -> list[tuple[str, str]]:
     """``(draft, reason)`` per cleared draft, from a stored cleared reason.
 
     One draft's pipeline stores the bare reason; a pipeline with more than
     one draft stores ``<module>.<method>: <reason>`` per cleared draft,
-    joined by ``; `` (Execution's spelling).
+    joined by ``; `` (Execution's spelling). History's cleared line and the
+    status route's ``cleared`` nodes both read the reason through it.
+
+    Args:
+        reason: The pipeline's stored ``cleared_reason``.
+        drafts: The pipeline's drafts as ``<module>.<method>``, in its draft
+            order; the bare reason belongs to the first.
+
+    Returns:
+        ``(<module>.<method>, reason)`` per cleared draft; empty when the
+        reason names none and *drafts* is empty.
     """
     parts: list[tuple[str, str]] = []
     for part in reason.split("; "):
@@ -671,8 +648,8 @@ def pipeline_cleared(row: PipelineRun, remaining: int = 0,
         return None
     count = max(int(row.draft_step_count or 0) - remaining, 0)
     noun = "draft step" if count == 1 else "draft steps"
-    at = _iso(row.cleared_at) or ""
-    drafts = [entry for draft, why in _cleared_parts(reason, list(row.drafts or []))
+    at = stored_time_iso(row.cleared_at) or ""
+    drafts = [entry for draft, why in cleared_parts(reason, list(row.drafts or []))
               if (entry := _cleared_draft(draft, why, at, row, root)) is not None]
     return {"count": count, "text": f"{count} {noun} cleared: {reason}.", "drafts": drafts}
 
@@ -680,6 +657,9 @@ def pipeline_cleared(row: PipelineRun, remaining: int = 0,
 def pipeline_draft_fields(row: PipelineRun, steps: list[dict[str, Any]],
                           root: Path | None = None) -> dict[str, Any]:
     """A pipeline summary's draft fields: mode, drafts, step count, steps, cleared line.
+
+    The rest of the summary (name, start, status, counts) is Execution's
+    ``list_pipelines``; these are added on top of it.
 
     The stored row says whether the pipeline ran in draft mode and how many
     draft-mode steps it ran; the steps that still exist come from the draft
@@ -696,7 +676,6 @@ def pipeline_draft_fields(row: PipelineRun, steps: list[dict[str, Any]],
         if step["draft"] not in drafts:
             drafts.append(step["draft"])
     return {
-        "name": row.name, "startedAt": _iso(row.started_at),
         "draftMode": bool(row.draft_mode or steps), "drafts": drafts,
         "draftStepCount": max(int(row.draft_step_count or 0), len(steps)),
         "draftSteps": steps,

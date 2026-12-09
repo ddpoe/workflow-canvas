@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import re
 import shlex
 import sys
 import threading
@@ -83,6 +84,118 @@ def format_elapsed(seconds: float) -> str:
     return f"{hours}h {minutes:02d}m {secs:02d}s"
 
 
+#: A BuildKit plain-progress step header: ``#7 [3/5] RUN pip install ...``,
+#: optionally with a stage (``#7 [stage-1 3/5] COPY ...``).
+_STEP_HEADER = re.compile(r"^#(\d+)\s+\[(?:[\w][\w.-]*\s+)?(\d+)/(\d+)\]\s*(.*)$")
+#: Any BuildKit plain-progress line: ``#<n> ...``.
+_STEP_LINE = re.compile(r"^#(\d+)\s+(.*)$")
+#: The export's lines: the image is being written.
+_EXPORT_LINE = re.compile(r"^(exporting|writing image|naming to|exporting to image)")
+#: How much of a step's instruction a still-running line shows.
+_STEP_TEXT_MAX: Final = 60
+
+#: The kinds of line an :class:`OutputStream` carries.
+LINE_PHASE: Final = "phase"
+LINE_LOG: Final = "log"
+LINE_COMMAND: Final = "command"
+LINE_OUTPUT: Final = "output"
+
+
+@dataclass(frozen=True)
+class StreamLine:
+    """One line of a registration's stream: what the log keeps, without its stamp.
+
+    Attributes:
+        kind: ``phase`` (shown and logged), ``log`` (logged only),
+            ``command`` (a command wfc ran) or ``output`` (the build's output).
+        text: The line.
+    """
+
+    kind: str
+    text: str
+
+
+class OutputStream:
+    """One registration's lines as they are logged, handed to every reader at once.
+
+    The log file keeps the lines (the log routes read it); this keeps none,
+    only the build's current step for the still-running lines, and hands each
+    line as it arrives to its subscribers (``--verbose``'s printer).
+    """
+
+    def __init__(self) -> None:
+        """Start an empty, open stream."""
+        self._changed = threading.Lock()
+        self._subscribers: list[Callable[[StreamLine], None]] = []
+        self._steps: dict[str, str] = {}
+        self._current_step: str | None = None
+        self.closed = False
+
+    def publish(self, kind: str, text: str) -> None:
+        """Add a line, update the current build step, and hand it to subscribers.
+
+        Args:
+            kind: The line's kind.
+            text: The line.
+        """
+        line = StreamLine(kind, text)
+        with self._changed:
+            if kind == LINE_OUTPUT:
+                self._track_step(text)
+            subscribers = list(self._subscribers)
+        for subscriber in subscribers:
+            with contextlib.suppress(Exception):
+                subscriber(line)
+
+    def _track_step(self, text: str) -> None:
+        """Read the build step a BuildKit output line belongs to (lock held)."""
+        header = _STEP_HEADER.match(text)
+        if header is not None:
+            number, step, total, instruction = header.groups()
+            if len(instruction) > _STEP_TEXT_MAX:
+                instruction = instruction[:_STEP_TEXT_MAX - 3] + "..."
+            self._steps[number] = f"step {step}/{total}: {instruction}".rstrip(": ")
+            self._current_step = self._steps[number]
+            return
+        line = _STEP_LINE.match(text)
+        if line is None:
+            return
+        number, rest = line.groups()
+        if _EXPORT_LINE.match(rest):
+            self._steps[number] = "writing the image"
+        if number in self._steps:
+            self._current_step = self._steps[number]
+
+    @property
+    def current_step(self) -> str | None:
+        """The build step the latest output line belongs to, or ``None``."""
+        with self._changed:
+            return self._current_step
+
+    def subscribe(self, subscriber: Callable[[StreamLine], None]) -> Callable[[], None]:
+        """Hand every line published from now on to *subscriber*.
+
+        Args:
+            subscriber: Called with each line, on the publishing thread; an
+                exception it raises is dropped.
+
+        Returns:
+            A call that unsubscribes it.
+        """
+        with self._changed:
+            self._subscribers.append(subscriber)
+
+        def unsubscribe() -> None:
+            with self._changed, contextlib.suppress(ValueError):
+                self._subscribers.remove(subscriber)
+        return unsubscribe
+
+    def close(self) -> None:
+        """Mark the stream ended."""
+        with self._changed:
+            self.closed = True
+
+
 @dataclass
 class _Phase:
     """A running phase: its name, its depth and when it started."""
@@ -102,7 +215,10 @@ class Reporter:
 
     def __init__(self, log_path: Path | None, log_file: IO[str] | None, *,
                  stream: IO[str], heartbeat_s: float | None,
-                 clock: Callable[[], float] = time.monotonic) -> None:
+                 clock: Callable[[], float] = time.monotonic,
+                 stop: threading.Event | None = None,
+                 spinner: bool = True,
+                 verbose: bool = False) -> None:
         """Start a reporter.
 
         Args:
@@ -112,9 +228,21 @@ class Reporter:
             heartbeat_s: Seconds of silence before a heartbeat line, or
                 ``None`` for no heartbeat (on a terminal).
             clock: The monotonic clock the times are read from.
+            stop: The event that stops the registration's build, or ``None``
+                (Ctrl-C stops it).
+            spinner: Whether the build may show its spinner on a terminal.
+            verbose: Print the build's output on *stream* as it arrives.
         """
         self.log_path = log_path
+        self.stop = stop
+        self.spinner = spinner
+        #: Every line logged, for the readers that follow the registration.
+        self.output_stream = OutputStream()
+        #: The warnings printed, in order.
+        self.warnings: list[str] = []
         self._log_file = log_file
+        if verbose:
+            self.output_stream.subscribe(self._print_output)
         self._stream = stream
         self._heartbeat_s = heartbeat_s
         self._clock = clock
@@ -130,8 +258,36 @@ class Reporter:
 
     # --- writing ----------------------------------------------------------
 
-    def _log(self, text: str) -> None:
+    def _print_output(self, line: StreamLine) -> None:
+        """``--verbose``: print one line of the build's output as it arrives."""
+        if line.kind != LINE_OUTPUT:
+            return
+        try:
+            print(line.text, file=self._stream, flush=True)
+        except (OSError, ValueError):
+            pass
+
+    def warn(self, text: str) -> None:
+        """Print a warning line as it is, log it and keep it for the result.
+
+        Args:
+            text: The whole line (``WARNING: ...``).
+        """
+        with self._lock:
+            self.warnings.append(text)
+            try:
+                print(text, file=self._stream)
+            except (OSError, ValueError):
+                pass
+            self._log(text)
+
+    def _log(self, text: str, kind: str = LINE_LOG) -> None:
         """Append one line to the log, stamped with the UTC time (lock held)."""
+        self.output_stream.publish(kind, text)
+        self._write_log(text)
+
+    def _write_log(self, text: str) -> None:
+        """Write one stamped line to the log file only (lock held)."""
         if self._log_file is None:
             return
         stamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
@@ -148,7 +304,7 @@ class Reporter:
         except (OSError, ValueError):
             pass
         self._last_line = self._clock()
-        self._log(text)
+        self._log(text, LINE_PHASE)
 
     def note(self, text: str) -> None:
         """Print a line on stderr and log it.
@@ -174,15 +330,20 @@ class Reporter:
         Args:
             argv: The command and its arguments.
         """
-        self.log("$ " + shlex.join(str(a) for a in argv))
+        with self._lock:
+            self._log("$ " + shlex.join(str(a) for a in argv), LINE_COMMAND)
 
     def output(self, line: str) -> None:
         """Log one line of a command's output: the build's sink.
 
+        The log keeps it as ``| <line>``; the stream carries the line itself.
+
         Args:
             line: The output line, without its newline.
         """
-        self.log("| " + line)
+        with self._lock:
+            self.output_stream.publish(LINE_OUTPUT, line)
+            self._write_log("| " + line)
 
     # --- phases -----------------------------------------------------------
 
@@ -230,11 +391,16 @@ class Reporter:
                     continue
                 running = self._phases[-1]
                 took = format_elapsed(now - running.started)
+                # The build's current step, read from the output the log
+                # keeps; a phase with no step line shows none.
+                step = self.output_stream.current_step
+                at = f", at {step}" if step else ""
                 self._show(f"{'  ' * running.depth}{running.name} still "
-                           f"running ({took})")
+                           f"running ({took}){at}")
 
     def close(self) -> None:
         """Stop the heartbeat and close the log; nothing is printed after."""
+        self.output_stream.close()
         self._stop.set()
         if self._beat is not None:
             self._beat.join(timeout=5)
@@ -276,7 +442,10 @@ def _open_log(project_dir: Path, name: str, started: datetime
 
 @contextlib.contextmanager
 def registration_log(project_dir: Path, name: str, *,
-                     stream: IO[str] | None = None) -> Iterator[Reporter]:
+                     stream: IO[str] | None = None,
+                     stop: threading.Event | None = None,
+                     spinner: bool = True,
+                     verbose: bool = False) -> Iterator[Reporter]:
     """Open one registration's reporter and log, the reporter the phases find.
 
     The heartbeat runs only off a terminal, every
@@ -288,6 +457,11 @@ def registration_log(project_dir: Path, name: str, *,
         project_dir: The project root.
         name: The env being registered.
         stream: Where the lines are printed; ``sys.stderr`` when ``None``.
+        stop: The event that stops the build (the canvas's cancel), read by
+            :func:`stop_event`; ``None`` leaves Ctrl-C as the only stop.
+        spinner: Whether a build may show its spinner on a terminal; the
+            server passes ``False``. ``verbose`` turns it off too.
+        verbose: Print the build's whole output as it arrives.
 
     Yields:
         The open :class:`Reporter`; it is closed (heartbeat stopped, log
@@ -303,7 +477,9 @@ def registration_log(project_dir: Path, name: str, *,
     except (AttributeError, ValueError):
         on_terminal = False
     reporter = Reporter(path, handle, stream=out,
-                        heartbeat_s=None if on_terminal else HEARTBEAT_INTERVAL_S)
+                        heartbeat_s=None if on_terminal else HEARTBEAT_INTERVAL_S,
+                        stop=stop, spinner=spinner and not verbose,
+                        verbose=verbose)
     token = _ACTIVE.set(reporter)
     try:
         if path is None:
@@ -382,3 +558,37 @@ def build_sink() -> Callable[[str], None] | None:
     """
     reporter = _ACTIVE.get()
     return None if reporter is None else reporter.output
+
+
+def build_controls() -> dict:
+    """Return the stop event and spinner choice a build is handed, as keywords.
+
+    Only what the open reporter sets is returned: a registration with no stop
+    event and the spinner allowed (the plain CLI) hands the build neither.
+
+    Returns:
+        ``{"stop": event}`` and/or ``{"spinner": False}``; empty when none is
+        open or neither is set.
+    """
+    reporter = _ACTIVE.get()
+    controls: dict = {}
+    if reporter is None:
+        return controls
+    if reporter.stop is not None:
+        controls["stop"] = reporter.stop
+    if not reporter.spinner:
+        controls["spinner"] = False
+    return controls
+
+
+def warn(text: str) -> None:
+    """Print a warning line on the open reporter's stream, or stderr when none is open.
+
+    Args:
+        text: The whole line (``WARNING: ...``).
+    """
+    reporter = _ACTIVE.get()
+    if reporter is None:
+        print(text, file=sys.stderr)
+        return
+    reporter.warn(text)

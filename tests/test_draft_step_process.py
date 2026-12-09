@@ -31,7 +31,7 @@ from wfc.execution.draft import (
     read_draft_run,
     record_draft_step,
 )
-from wfc.execution.pipeline_record import ProcessIdentity, process_identity
+from wfc.storage.lock_file import ProcessIdentity, process_identity
 
 #: The tried method: it copies its draft run's record, as it stands while
 #: the step runs, into its one output.

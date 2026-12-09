@@ -1,4 +1,4 @@
-<!-- generated from pm_mvp::docs/consumer/reference/cli-project @ c4e620b6c28f; do not edit -->
+<!-- generated from pm_mvp::docs/consumer/reference/cli-project @ 9cebb9bf7ef3; do not edit -->
 
 # Project Commands
 
@@ -81,7 +81,20 @@ For a walkthrough see [A Tour of the Demo](../tutorials/wfc-demo.md).
 
 ### wfc canvas
 
-Start the Canvas web UI for the current project and print its address.
+Start the Canvas web UI for the current project. It prints one starting line, opens the browser once the canvas answers for the project (`--no-open` leaves it shut), prints one banner and shows no server log lines unless `--verbose`. The banner, as wfc words it:
+
+```
+Starting the wfc canvas for <project> ...
+
+The wfc canvas is ready:
+
+  <link>
+
+It is open in your browser. 127.0.0.1 means this computer: the link works only here.
+Keep this window open while you use the canvas. Press Ctrl+C here to stop it.
+```
+
+With `--no-open` the line after the link starts "Open the link in your browser."; with a `--host` other computers can reach, the 127.0.0.1 sentence reads "Other computers that can reach this one can open it too (--host <host>)." On exit it prints "The wfc canvas stopped."
 
 ```{eval-rst}
 .. argparse::
@@ -98,4 +111,4 @@ For a first-project walkthrough, see [Your First Pipeline](../tutorials/getting-
 
 On Windows `wfc init` and `wfc doctor` also report where the project lives, in a `disk` row. A project on a network drive (a mapped drive or a `\\server\share` path) is a warning, not a failure: steps run in containers, and a container sees a project on a network drive as an empty folder. The fix hint says to move the project to a local disk and, to keep run outputs on the share, to make the share the archive with `wfc init --archive <share path>`. `wfc init` still creates the project and exits 0.
 
-After the run-readiness table, `wfc doctor` prints an `Env images:` table. Its `binds` row starts one short container from an env's image and checks that the project and the cache show up inside it; an empty bind fails the row and `wfc doctor` exits 1, naming the bind. Its `leftovers` row warns when an earlier run or crash left containers or env builds running and names `wfc prune-envs`. `wfc init` adds `.wfc/logs/` to `.gitignore`, where `wfc register-env` keeps its logs.
+After the run-readiness table, `wfc doctor` prints an `Env images:` table. Its `binds` row starts one short container from an env's image and checks that the project and the cache show up inside it; an empty bind fails the row and `wfc doctor` exits 1, naming the bind. Its `leftovers` row warns when an earlier run or crash left containers or env builds running and names `wfc prune-envs`. Its `sessions` row warns when a session is disconnected: it gives the number and names `wfc sessions` and `wfc close-sessions --disconnected`; it is `ok` when none is disconnected or the sessions cannot be listed, and a connected session never warns. `wfc init` adds `.wfc/logs/` to `.gitignore`, where `wfc register-env` keeps its logs.

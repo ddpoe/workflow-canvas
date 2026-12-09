@@ -1,4 +1,4 @@
-<!-- generated from pm_mvp::docs/consumer/how-to/browse-history @ afca16fc7104; do not edit -->
+<!-- generated from pm_mvp::docs/consumer/how-to/browse-history @ 37f56ef7e491; do not edit -->
 
 # Browse Past Runs in History
 
@@ -95,7 +95,7 @@ Each row shows:
 - **Runs**: a small bar and the runs counted in words, for example `4 ran · 3 cached · 1 failed · 2 pending`: *ran* runs succeeded by running, *cached* reused an earlier result, and *pending* are runs the pipeline will still make.
 - **Samples**: how many samples it ran on.
 - **Started**: how long ago it started; hover for the date and time.
-- **Actions**: **Open in Canvas ↗** loads the pipeline onto the canvas; the **⋯** menu also downloads its pipeline JSON and copies its ID. While a pipeline is running, its row offers **Watch in Canvas ↗**, which shows it running on the canvas, and **Stop**.
+- **Actions**: **Open in Canvas ↗** loads the pipeline onto the canvas with its last run's statuses; the **⋯** menu also downloads its pipeline JSON and copies its ID. While a pipeline is running, its row offers **Watch in Canvas ↗**, which shows it running on the canvas, and **Stop**.
 
 Click a row to list its runs, step by step and then by sample. Each run shows its status, the step, the method version it used (a green dot marks the method's newest version), the sample, the run's name, how long it took, and its run ID. Hover over a CANCELLED run to see why. Click a run to open it.
 
@@ -104,7 +104,7 @@ Click a row to list its runs, step by step and then by sample. Each run shows it
 
 Three actions load History into the Builder:
 
-- **Open in Canvas ↗** on a row of the Pipelines view loads the pipeline as it was submitted, including its pipeline variables and bindings.
+- **Open in Canvas ↗** on a row of the Pipelines view loads the pipeline as it was submitted, including its pipeline variables and bindings, and shows how each step's last run ended, live if it is still running.
 - **Open lineage in Canvas** in the detail panel rebuilds the run and every run upstream of it as a pipeline, each connection using the output and input slot the run actually used. Each node is pinned to the version that run used. Run it as-is to reuse its results, or change a parameter and run it as a new pipeline.
 - **Reference in Canvas** in the detail panel adds a Run Reference node for the run to the current canvas and keeps everything already there, so a new pipeline can use its outputs as input. A message with **Jump to node** shows where it landed.
 

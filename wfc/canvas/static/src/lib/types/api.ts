@@ -79,6 +79,169 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/canvas/builder": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Builder
+         * @description The active tab's Builder (or the named tab's), with the other open tabs.
+         *
+         *     Returns ``{tabId, name, lastActive, pipeline, selection, stamp,
+         *     tabCount, otherTabs: [{tabId, name, lastActive}], lastDraw}``;
+         *     ``lastDraw`` is ``{drawId, outcome}`` for the newest draw sent to the
+         *     tab (``outcome`` ``None`` while the tab has not answered), or ``None``.
+         *     409 ``no_canvas_page`` with no page open; 404 ``unknown_tab`` for a
+         *     named tab that has none.
+         */
+        get: operations["read_builder_api_canvas_builder_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/canvas/draw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Draw Pipeline
+         * @description Draw a pipeline into the active (or named) canvas tab, then wait for the tab's answer.
+         *
+         *     Answers ``{status: "answered", drawId, tabId, name, outcome, changed,
+         *     document, stamp, tabCount, message}`` when the tab answers within
+         *     ``wait_seconds`` (at most 25), else ``{status: "showing", drawId, tabId,
+         *     name, tabCount, message, hint}``: the bar is showing and the user has
+         *     not answered; ``GET /api/canvas/builder`` tells later. Both carry
+         *     ``running``: a pipeline-id draw of a pipeline still running, which the
+         *     tab opens to watch.
+         *
+         *     Refusals: 400 ``invalid_input`` for not exactly one source; 409
+         *     ``no_canvas_page`` with no page open; 404 ``unknown_tab``; 409
+         *     ``stamp_required`` for no stamp over a non-empty Builder; the lineage
+         *     and editable-form routes' own 404 and 422; 422 ``invalid_request`` for a
+         *     document that is not a pipeline document, as the validate route answers
+         *     it; 400 ``document_refused`` for a document the check refuses, its
+         *     ``reasons`` and ``refusals`` the check's. The route runs in a worker
+         *     thread, so its wait never holds the event loop.
+         */
+        post: operations["draw_pipeline_api_canvas_draw_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/canvas/draws/{draw_id}/answer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Answer Draw
+         * @description A tab's answer to a draw it was sent; its Builder is recorded as a push.
+         *
+         *     Returns ``{drawId, outcome, late}``; ``late`` is True when the draw had
+         *     stopped waiting (the agent was told the bar is showing). 404
+         *     ``not_found`` for a draw this server does not hold; 409
+         *     ``already_answered`` for one answered before.
+         */
+        post: operations["answer_draw_api_canvas_draws__draw_id__answer_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/canvas/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Canvas Events
+         * @description The event stream a canvas tab listens on; the tab is open while it is.
+         *
+         *     Sends ``{"type": "connected", "tabId"}`` first, then one
+         *     ``{"type": "draw", ...}`` event per pipeline drawn for the tab (each draw
+         *     the tab has not answered is sent again when it reconnects), and a
+         *     comment line every 15 s while idle. Nothing here reads the disk or the
+         *     database: the stream waits on its own queue, so it never holds the
+         *     event loop.
+         */
+        get: operations["canvas_events_api_canvas_events_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/canvas/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Agent Settings
+         * @description The user's agent settings, each at its default unless the file sets it.
+         */
+        get: operations["get_agent_settings_api_canvas_settings_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Set Agent Settings
+         * @description Set the agent settings the body names; the Builder's checkboxes call this.
+         */
+        patch: operations["set_agent_settings_api_canvas_settings_patch"];
+        trace?: never;
+    };
+    "/api/canvas/tabs/{tab_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Push Tab
+         * @description Record a tab's Builder: its pipeline, selection and stamp.
+         *
+         *     The pushing tab becomes the active tab once its page is open on the
+         *     event stream.
+         */
+        put: operations["push_tab_api_canvas_tabs__tab_id__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/contracts/{method_full}/output_options": {
         parameters: {
             query?: never;
@@ -112,7 +275,7 @@ export interface paths {
          *         answer also names the run's ``module`` and ``method``.
          *
          *     Raises:
-         *         HTTPException: 400 for a method name with no dot or a run id that is
+         *         Refused: 400 for a method name with no dot or a run id that is
          *             not an integer; 404 for an unknown run, or, without a run id, an
          *             unknown module, method or version.
          */
@@ -493,6 +656,198 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/registry/envs/build": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start Env Build
+         * @description Start an env build with the plan's token; it runs on a thread of the server.
+         *
+         *     Answers once the build is claimed (its job file written, ``state``
+         *     ``running``). A caller may choose the build id (``build_id``,
+         *     ``envbuild-<uuid4>``; the canvas UI sends none): repeating an id whose
+         *     build exists returns it with ``existing: true`` and starts nothing,
+         *     across a canvas restart. Refusals:
+         *
+         *     - 400 ``invalid_build_id``: the id is in another form.
+         *     - 400 ``token_missing``: no token; 409 ``token_stale``: the request or
+         *       the env's record changed since the plan.
+         *     - 409 ``build_running``: a build of the name runs (from any surface);
+         *       ``running`` names it.
+         *     - 400 ``build_refused``: the arguments, or a name no registry accepts.
+         *
+         *     A refusal after the claim (an existing env, Docker down, the build
+         *     failing) ends the build ``failed``, read through the build's state.
+         */
+        post: operations["start_env_build_api_registry_envs_build_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/registry/envs/builds": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Env Builds
+         * @description Every env build the project's job files record, newest first.
+         *
+         *     A build whose process is gone while its job file says running reads
+         *     ``interrupted``: nothing was recorded.
+         */
+        get: operations["list_env_builds_api_registry_envs_builds_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/registry/envs/builds/{build_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Env Build
+         * @description One env build: its state, read from its job file, and its current step.
+         *
+         *     A build a canvas restart (or a killed ``wfc register-env``) cut off
+         *     reads ``interrupted``, with nothing recorded.
+         */
+        get: operations["get_env_build_api_registry_envs_builds__build_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/registry/envs/builds/{build_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel Env Build
+         * @description Cancel an env build this server runs; nothing is recorded.
+         *
+         *     Sets the build's stop event: a running ``docker build`` is ended as
+         *     Ctrl-C ends it (the interrupt to the client's own process group, then
+         *     its tree), and the answer comes once the build ended (up to 25 s; past
+         *     that ``state`` is still ``running`` and ``message`` says the stop was
+         *     asked and how to follow it). A build that already ended
+         *     answers ``noop: true``. A build another process runs is a 409
+         *     ``build_not_here``; an unknown id a 404.
+         */
+        post: operations["cancel_env_build_api_registry_envs_builds__build_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/registry/envs/builds/{build_id}/logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Env Build Logs Tail
+         * @description A build's state and the last ``tail`` lines of its log, read once.
+         *
+         *     The run logs route's shape: the registration's log (its phase lines,
+         *     the commands wfc ran and the build's output, each stamped) is
+         *     ``stdout``; ``stderr`` is empty. ``status`` is the build's state and
+         *     ``error_message`` its refusal or failure.
+         */
+        get: operations["env_build_logs_tail_api_registry_envs_builds__build_id__logs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/registry/envs/builds/{build_id}/stream-logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Stream Env Build Logs
+         * @description Stream a build's log as SSE ``stdout`` events, ending with a ``terminal`` event.
+         *
+         *     The run log stream's protocol over the registration's log: an ended
+         *     build sends its log (``?full=1`` all of it, else the last ``tail``
+         *     lines) and its ``terminal`` event (``status`` the build's state,
+         *     ``error_message`` its refusal or failure). A running build sends a
+         *     tail snapshot, then each line as it is logged, until the build ends.
+         *     Each live line's ``id`` names the log's byte offset read through it; a
+         *     reconnect sending it as ``Last-Event-ID`` resumes there with no line
+         *     repeated. Every file and job-file read runs in a worker thread.
+         */
+        get: operations["stream_env_build_logs_api_registry_envs_builds__build_id__stream_logs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/registry/envs/plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Plan Env Build
+         * @description Plan an env build: the checks and a token; nothing is written.
+         *
+         *     The checks are Environments' (``wfc.environments.plan_register_env``):
+         *     the name, the arguments, an existing env (replacing one needs
+         *     ``force``), a running build of the name, and Docker. A failing check
+         *     is answered here too (``ok: false``, ``refusal`` the kind the build
+         *     route would answer with, ``running`` the build of the name that runs),
+         *     not refused. The token covers the request and the env's current
+         *     record: a build carrying it is refused once either changes.
+         */
+        post: operations["plan_env_build_api_registry_envs_plan_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/registry/envs/{spec}/packages": {
         parameters: {
             query?: never;
@@ -575,7 +930,9 @@ export interface paths {
          *     its ``token``: the identity of what it would write (code fingerprint,
          *     env fingerprint, newest label). A refusal the plan makes (a folder that
          *     does not clearly hold one method among them) is a failed pre-check
-         *     whose detail says what wfc expects.
+         *     whose detail says what wfc expects. ``script`` names the folder's main
+         *     script as ``wfc register-method --script`` does; both the plan and the
+         *     registration take it.
          *     The Register click is the confirmation of that plan: the real request
          *     sends the token back as ``plan_token`` and registration applies only
          *     when a fresh plan has the same token, the rule ``wfc register-method``
@@ -722,8 +1079,8 @@ export interface paths {
          * Patch Registry Module
          * @description Set a module's colour (its own commit); null resets it to the default.
          *
-         *     A colour the colour check refuses is a 400 whose detail is the check's
-         *     result, and nothing is written.
+         *     A colour the colour check refuses is a 400 of kind ``color_refused``
+         *     whose ``check`` is the check's result, and nothing is written.
          */
         patch: operations["patch_registry_module_api_registry_modules__name__patch"];
         trace?: never;
@@ -994,17 +1351,19 @@ export interface paths {
          *
          *     The dry run plans the export (:func:`wfc.run_bundle.plan_export`: the
          *     selection, Storage's archive pass over unarchived outputs, every
-         *     refusal, the local-only images) and returns ``{"plan": ...}``, the
-         *     plan's ``to_dict`` with its ``token``. It writes no bundle and answers
-         *     200 even when the plan is refused (``ok`` false).
+         *     refusal, the local-only images) and returns ``{"plan": ..., "refusal":
+         *     ...}``: the plan's ``to_dict`` with its ``token``, and the 409 body the
+         *     download would answer (every reason: the plan's, then Run bundle's
+         *     destination rule over ``out``), or ``None``. It writes no bundle and
+         *     answers 200 even when the export is refused.
          *
          *     The download is the confirmation of that plan: it sends the token back
          *     as ``plan_token``, plans again, and writes the bundle only when the
          *     fresh plan has the same token, the rule ``wfc export-run`` applies
          *     between its question and its write. A request with no token is a 400; a
-         *     refused plan is a 409 listing every reason; a different token (the runs,
-         *     the options or what they hold changed since the dry run) is a 409. The
-         *     zip is written to a temporary file, streamed, and removed afterwards.
+         *     refused export is a 409 listing every reason; a different token (the
+         *     runs, the options or what they hold changed since the dry run) is a 409.
+         *     The zip is written to a temporary file, streamed, and removed afterwards.
          */
         post: operations["export_runs_api_wfc_export_runs_post"];
         delete?: never;
@@ -1081,11 +1440,18 @@ export interface paths {
         };
         /**
          * Get Wfc Pipelines
-         * @description Return each pipeline's status and the number of runs it expects.
+         * @description Return each pipeline's status, the runs it expects and the steps it completed.
          *
          *     Each pipeline also names whether it ran in draft mode, its drafts, its
          *     draft-step count, the draft steps that still exist and, once they are
          *     cleared, the one line that says why.
+         *
+         *     Args:
+         *         status: Only pipelines with this status.
+         *         pipeline: Only this pipeline, by its id.
+         *         method: Only pipelines that ran this method (``module.method``).
+         *         sample: Only pipelines that ran on this sample.
+         *         limit: Only the newest this many, by start. No default.
          */
         get: operations["get_wfc_pipelines_api_wfc_pipelines_get"];
         put?: never;
@@ -1285,6 +1651,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/wfc/run/{run_id}/logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Run Logs Tail
+         * @description A run's status and the last ``tail`` lines of its stdout and stderr, read once.
+         *
+         *     ``truncated`` is True when either log holds lines before those returned.
+         *     The status is the stream's: ``success`` for a completed run.
+         */
+        get: operations["run_logs_tail_api_wfc_run__run_id__logs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/wfc/run/{run_id}/preview/{artifact_path}": {
         parameters: {
             query?: never;
@@ -1299,8 +1688,9 @@ export interface paths {
          *     A table shows at most 100 rows read from at most 2 MB, its delimiter and
          *     header row guessed unless ``delimiter`` or ``header`` is given; text shows
          *     at most 1 MB; JSON is parsed up to 5 MB, and a larger or invalid file
-         *     comes back as text with its reason. Any other kind is a 415. An invalid
-         *     project config is a 409 with ``read_config``'s message.
+         *     comes back as text with its reason. ``maxBytes`` lowers those byte caps
+         *     (the MCP ``view`` tool asks for 64 KB). Any other kind is a 415. An
+         *     invalid project config is a 409 with ``read_config``'s message.
          */
         get: operations["get_wfc_preview_api_wfc_run__run_id__preview__artifact_path__get"];
         put?: never;
@@ -1339,6 +1729,9 @@ export interface paths {
          *       while the connection was down gets only the bytes after the offsets,
          *       then its `terminal` event. An absent or malformed id gets the
          *       snapshot, as a first connection does.
+         *
+         *     Every database and file read runs in a worker thread, so a stream never
+         *     holds the event loop while it waits on the disk or the database.
          */
         get: operations["stream_run_logs_api_wfc_run__run_id__stream_logs_get"];
         put?: never;
@@ -1356,7 +1749,18 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get Wfc Runs */
+        /**
+         * Get Wfc Runs
+         * @description Return the runs, those the filters keep; with none, every run.
+         *
+         *     Args:
+         *         status: Only runs with this status, as listed (``success``,
+         *             ``failed``, ``running``, ``cancelled``).
+         *         pipeline: Only this pipeline's runs, by its id.
+         *         method: Only this method's runs, as ``module.method``.
+         *         sample: Only runs on this sample.
+         *         limit: Only the newest this many runs. No default.
+         */
         get: operations["get_wfc_runs_api_wfc_runs_get"];
         put?: never;
         post?: never;
@@ -1393,7 +1797,13 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get Wfc Status */
+        /**
+         * Get Wfc Status
+         * @description Whether a project is loaded, and the project this canvas serves.
+         *
+         *     ``projectRoot`` is the server's project (None when none resolves), so a
+         *     caller that found the canvas by its address can tell whose it is.
+         */
         get: operations["get_wfc_status_api_wfc_status_get"];
         put?: never;
         post?: never;
@@ -1427,8 +1837,11 @@ export interface paths {
          *     before its record was written) has that process's tree killed here.
          *
          *     Idempotent: a pipeline whose engine has already exited answers 200 with
-         *     ``noop: true``. An id with neither a job nor a record nor a running row,
-         *     or one that is not a pipeline id, answers 404.
+         *     ``noop: true``. An id with neither a job nor a record nor a running row
+         *     (an ended pipeline among them, frozen document or not), or one that is
+         *     not a pipeline id, answers 404 and changes nothing. An engine whose kill is
+         *     refused (access denied, say) answers 409 of kind ``engine_not_stopped``:
+         *     nothing was cancelled, and the record keeps the cancel request.
          */
         post: operations["cancel_workflow_api_workflow_cancel__job_id__post"];
         delete?: never;
@@ -1450,17 +1863,24 @@ export interface paths {
          * Run Workflow
          * @description Submit a pipeline for execution via Snakemake.
          *
+         *     A caller may choose the new pipeline's id (``pipeline_id``, in the form
+         *     the server mints; the canvas UI sends none). Repeating an id whose
+         *     pipeline was already launched in the project returns that pipeline with
+         *     ``existing: true`` and starts nothing, across a canvas restart; an id in
+         *     another form is a 400 of kind ``invalid_pipeline_id``.
+         *
          *     Enriches the PipelineJSON with script paths and slot_outputs from the DB,
          *     writes it to a temp file, and spawns a background thread running
          *     ``run_pipeline()``. Returns the pipeline_id as the job_id immediately.
          *
          *     Before spawning the run thread it pre-flights Docker and git: a not-ready
-         *     environment is rejected with HTTP 409 carrying a kind-tagged
-         *     ``{kind, message, hint}`` payload (the same shape the frontend renders for
-         *     pre-run errors), so no orphan run is started.  Multiple pipelines may run
+         *     environment is refused with HTTP 409 of kind ``not_runnable_docker`` or
+         *     ``not_runnable_git`` (the refusal shape, ``refusals.refuse``), so no
+         *     orphan run is started.  Multiple pipelines may run
          *     concurrently — each gets its own pipeline_id-scoped workspace.
          *
-         *     HTTP 400, with the refusal's text as its detail, answers a document the
+         *     HTTP 400, kind ``document_refused`` with the refusal's text as its
+         *     message, answers a document the
          *     preparation refuses: an empty pipeline, an undeclared variable, an
          *     unregistered method, or the validator's refusals. The validator reads
          *     each draft's ``method.yaml`` now, so a draft node that cannot run (no
@@ -1468,8 +1888,8 @@ export interface paths {
          *     and a param or ``param_sets`` value its contract does not accept are
          *     400s too.
          *
-         *     A draft node that passes the validator but cannot run is a 409 whose
-         *     detail is a ``draft_refused`` payload listing each refusal of
+         *     A draft node that passes the validator but cannot run is a 409 of kind
+         *     ``draft_refused`` whose ``refusals`` list each refusal of
          *     Execution's draft preflight (which reads each draft again, so no Update
          *     is needed): its Registration check fails, its draft run is still
          *     running, it has no selected script, its env cannot be made runnable, or
@@ -1497,20 +1917,22 @@ export interface paths {
          *     Queries the ``runs`` table by ``pipeline_id`` and derives overall status.
          *     A job in this server's table reports its run thread's liveness, its
          *     step map, its recorded error and its log. Any other pipeline is reached
-         *     through its record (one another process runs, a CLI pipeline among
-         *     them, or one this server ran before a restart): its step map comes from
-         *     its frozen document, its log from its run directory, and the record's
-         *     presence stands for the thread's liveness. Once reached, it is answered
-         *     from its rows after its record is gone too.
+         *     through ``reach_pipeline``: by its record (one another process runs, a
+         *     CLI pipeline among them, or one this server ran before a restart), or,
+         *     once it has ended, by its frozen document alone (one this server never
+         *     reached). Its step map comes from its frozen document, its log from its
+         *     run directory, and the record's presence stands for the thread's
+         *     liveness. ``thread_alive`` false means the pipeline has ended and the
+         *     answer is its recorded last run.
          *
          *     Args:
          *         job_id: The pipeline_id returned by the run endpoint.
          *
          *     Returns:
          *         JSON with ``job_id``, ``overall_status``, ``node_states``, ``thread_alive``,
-         *         ``log``, and ``error`` fields. 404 for an id with neither a job nor
-         *         a record that this server has not reached, and for one that is not
-         *         a pipeline id.
+         *         ``log``, and ``error`` fields. 404 for an id with no job, no record,
+         *         no reached entry and no readable frozen document, and for one that
+         *         is not a pipeline id.
          */
         get: operations["get_workflow_status_api_workflow_status__job_id__get"];
         put?: never;
@@ -1532,13 +1954,15 @@ export interface paths {
         put?: never;
         /**
          * Validate Workflow
-         * @description Validate a pipeline graph against registered methods in the DB.
+         * @description Check a pipeline document as a run would take it, without running it.
          *
-         *     The thin wrapper over Execution's ``document_verdict``, the verdict
-         *     ``wfc check-pipeline`` gives the same document: Graph's structural
-         *     check over the substituted document, the validator's refusals and
-         *     ``draftRefusals``, each draft node that cannot run (no draft or its
-         *     folder gone, a failing Registration check, a draft run in progress).
+         *     The thin wrapper over Execution's ``check_document`` on the document the
+         *     run route prepares (``submitted_document``): the verdict
+         *     ``wfc check-pipeline`` gives the same document. ``refusals`` names the
+         *     node of each error. With ``predict_cache``, a document that passes also
+         *     gets each target's predicted cache status (``cachePrediction``). An
+         *     unreachable database is the app's 503 refusal with ``kind``
+         *     ``database_unreachable`` (``refusals.install_refusal_handlers``).
          */
         post: operations["validate_workflow_api_workflow_validate_post"];
         delete?: never;
@@ -1614,6 +2038,32 @@ export interface components {
             offer: components["schemas"]["UpdateOffer"] | null;
             /** Version */
             version: string | null;
+        };
+        /**
+         * AgentSettings
+         * @description The user's agent settings (``~/.wfc/settings.toml``) and the file's path.
+         */
+        AgentSettings: {
+            /** Always Allow */
+            always_allow: boolean;
+            /** Load Without Asking */
+            load_without_asking: boolean;
+            /** Path */
+            path: string;
+            /** Tidy After Draw */
+            tidy_after_draw: boolean;
+        };
+        /**
+         * AgentSettingsChange
+         * @description The agent settings to set; one left out is unchanged.
+         */
+        AgentSettingsChange: {
+            /** Always Allow */
+            always_allow?: boolean | null;
+            /** Load Without Asking */
+            load_without_asking?: boolean | null;
+            /** Tidy After Draw */
+            tidy_after_draw?: boolean | null;
         };
         /**
          * ArtifactPreview
@@ -1788,11 +2238,28 @@ export interface components {
             suggestedName?: string | null;
         };
         /**
-         * ColorRefusalBody
-         * @description The 400 body of a refused colour change: the check's result.
+         * ColorRefusal
+         * @description The 400 of a refused colour change: the refusal and the check's result.
          */
-        ColorRefusalBody: {
-            detail: components["schemas"]["ColorCheckResult"];
+        ColorRefusal: {
+            check: components["schemas"]["ColorCheckResult"];
+            /** Hint */
+            hint?: string | null;
+            /** Kind */
+            kind: string;
+            /** Message */
+            message: string;
+            /** Messageparts */
+            messageParts?: components["schemas"]["RefusalPart"][] | null;
+            /** Nodeid */
+            nodeId?: string | null;
+            /** Othernodeid */
+            otherNodeId?: string | null;
+            /**
+             * Reasons
+             * @default []
+             */
+            reasons: string[];
         };
         /** ContractSpec */
         ContractSpec: {
@@ -2089,6 +2556,11 @@ export interface components {
             kind: "draft_invalid" | "draft_in_use" | "draft_mismatch";
             /** Message */
             message: string;
+            /**
+             * Messageparts
+             * @default []
+             */
+            messageParts: components["schemas"]["RefusalPart"][];
             /** Nodeid */
             nodeId: string;
             /** Pipelineid */
@@ -2385,36 +2857,247 @@ export interface components {
             /** Drafts */
             drafts: components["schemas"]["DraftEntry"][];
         };
+        /**
+         * DrawAnswer
+         * @description A tab's answer to a draw.
+         *
+         *     Attributes:
+         *         outcome: What the tab did with the draw.
+         *         changed: True when the user had changed the Builder since the
+         *             agent's read (the draw's stamp differed from the tab's live one).
+         *         document: The tab's Builder pipeline after its answer.
+         *         selection: The node ids selected after it.
+         *         stamp: The stamp of that pipeline.
+         */
+        DrawAnswer: {
+            /**
+             * Changed
+             * @default false
+             */
+            changed: boolean;
+            /** Document */
+            document?: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Outcome
+             * @enum {string}
+             */
+            outcome: "loaded_without_asking" | "loaded_from_bar" | "overwrote_always_allow" | "dismissed";
+            /** Selection */
+            selection?: string[];
+            /** Stamp */
+            stamp?: string | null;
+        };
+        /**
+         * DrawRequest
+         * @description What an agent draws: exactly one of a document, a run id or a pipeline id.
+         *
+         *     Attributes:
+         *         document: A whole pipeline document, replacing the Builder's.
+         *         run_id: A run whose lineage (as History's Open lineage reads it) is drawn.
+         *         pipeline_id: A pipeline whose editable form (as History's Open in
+         *             Canvas reads it) is drawn.
+         *         stamp: The stamp the agent read from the Builder; required unless
+         *             the tab's Builder is empty.
+         *         tab: The tab to draw into; the active tab when left out.
+         *         wait_seconds: How long to wait for the tab's answer, capped at 25 s.
+         */
+        DrawRequest: {
+            /** Document */
+            document?: {
+                [key: string]: unknown;
+            } | null;
+            /** Pipeline Id */
+            pipeline_id?: string | null;
+            /** Run Id */
+            run_id?: number | string | null;
+            /** Stamp */
+            stamp?: string | null;
+            /** Tab */
+            tab?: string | null;
+            /**
+             * Wait Seconds
+             * @default 25
+             */
+            wait_seconds: number;
+        };
+        /**
+         * EnvBuildList
+         * @description The builds the project's job files record, newest first.
+         */
+        EnvBuildList: {
+            /** Builds */
+            builds: components["schemas"]["EnvBuildOut"][];
+        };
+        /**
+         * EnvBuildOut
+         * @description An env build as the routes report it.
+         */
+        EnvBuildOut: {
+            /** Buildid */
+            buildId: string;
+            /** Container */
+            container?: string | null;
+            /**
+             * Dependants
+             * @default []
+             */
+            dependants: string[];
+            /** Ended */
+            ended?: string | null;
+            /**
+             * Existing
+             * @default false
+             */
+            existing: boolean;
+            /** Log */
+            log?: string | null;
+            /** Message */
+            message?: string | null;
+            /** Name */
+            name: string;
+            /**
+             * Noop
+             * @default false
+             */
+            noop: boolean;
+            /** Source */
+            source?: string | null;
+            /** Started */
+            started?: string | null;
+            /** Startedby */
+            startedBy?: string | null;
+            /** State */
+            state: string;
+            /** Step */
+            step?: string | null;
+            /**
+             * Thisserver
+             * @default false
+             */
+            thisServer: boolean;
+            /**
+             * Warnings
+             * @default []
+             */
+            warnings: string[];
+        };
+        /**
+         * EnvBuildPlanOut
+         * @description A build's plan: its checks, and the token the build carries.
+         */
+        EnvBuildPlanOut: {
+            /** Checks */
+            checks: components["schemas"]["PlanCheckOut"][];
+            /** Message */
+            message?: string | null;
+            /** Ok */
+            ok: boolean;
+            /** Refusal */
+            refusal?: string | null;
+            running?: components["schemas"]["EnvBuildOut"] | null;
+            /** Token */
+            token: string;
+        };
+        /**
+         * EnvBuildRequestBody
+         * @description What to register: ``wfc register-env``'s arguments, by their CLI names.
+         *
+         *     ``spec`` is a typed spec (``conda:<env>``, ``pixi:...``, ``uv:<folder>``);
+         *     ``from_path`` is ``--from``; ``no_push`` keeps the image on this machine
+         *     (otherwise the push follows the project's registry base, as the CLI's).
+         */
+        EnvBuildRequestBody: {
+            /** Backend */
+            backend?: string | null;
+            /** Base Image */
+            base_image?: string | null;
+            /**
+             * Extras
+             * @default []
+             */
+            extras: string[];
+            /**
+             * Force
+             * @default false
+             */
+            force: boolean;
+            /** From Path */
+            from_path?: string | null;
+            /**
+             * Groups
+             * @default []
+             */
+            groups: string[];
+            /** Image */
+            image?: string | null;
+            /** Interpreter Path */
+            interpreter_path?: string | null;
+            /** Name */
+            name: string;
+            /**
+             * No Push
+             * @default false
+             */
+            no_push: boolean;
+            /** Python Path */
+            python_path?: string | null;
+            /** Spec */
+            spec?: string | null;
+        };
+        /**
+         * EnvBuildStart
+         * @description A build: the request, the plan's token and an optional caller-chosen id.
+         */
+        EnvBuildStart: {
+            /** Backend */
+            backend?: string | null;
+            /** Base Image */
+            base_image?: string | null;
+            /** Build Id */
+            build_id?: string | null;
+            /**
+             * Extras
+             * @default []
+             */
+            extras: string[];
+            /**
+             * Force
+             * @default false
+             */
+            force: boolean;
+            /** From Path */
+            from_path?: string | null;
+            /**
+             * Groups
+             * @default []
+             */
+            groups: string[];
+            /** Image */
+            image?: string | null;
+            /** Interpreter Path */
+            interpreter_path?: string | null;
+            /** Name */
+            name: string;
+            /**
+             * No Push
+             * @default false
+             */
+            no_push: boolean;
+            /** Python Path */
+            python_path?: string | null;
+            /** Spec */
+            spec?: string | null;
+            /** Token */
+            token?: string | null;
+        };
         /** ExportArtifactsRequest */
         ExportArtifactsRequest: {
             /** File Types */
             file_types?: string[] | null;
             /** Run Ids */
             run_ids?: string[] | null;
-        };
-        /**
-         * ExportRefusal
-         * @description Why the bundle cannot be written: the lead line and every reason.
-         *
-         *     A draft string asked for as a run is refused with a reason naming the
-         *     draft step and saying to register the draft and run the pipeline again.
-         *     A recorded run of a pipeline that ran a draft exports.
-         */
-        ExportRefusal: {
-            /** Message */
-            message: string;
-            /**
-             * Reasons
-             * @default []
-             */
-            reasons: string[];
-        };
-        /**
-         * ExportRefusalBody
-         * @description The 409 body of a refused or changed export.
-         */
-        ExportRefusalBody: {
-            detail: components["schemas"]["ExportRefusal"];
         };
         /**
          * ExportRunsRequest
@@ -2426,8 +3109,15 @@ export interface components {
          *         with_image: Carry each step's image (``--with-image``).
          *         plan_token: The dry run's token; the download applies only that plan.
          *             Unused by the dry run itself.
+         *         out: Where the caller will write the zip, relative to the project or
+         *             absolute (wfc-mcp's ``export``). The route writes nothing there:
+         *             it applies Run bundle's destination rule to it, so a caller learns
+         *             on the dry run that a folder is no zip file. ``None`` for the
+         *             canvas's download.
          */
         ExportRunsRequest: {
+            /** Out */
+            out?: string | null;
             /** Plan Token */
             plan_token?: string | null;
             /** Run Ids */
@@ -2442,11 +3132,6 @@ export interface components {
              * @default false
              */
             with_outputs: boolean;
-        };
-        /** HTTPValidationError */
-        HTTPValidationError: {
-            /** Detail */
-            detail?: components["schemas"]["ValidationError"][];
         };
         /**
          * ImageInfo
@@ -2482,15 +3167,35 @@ export interface components {
         };
         /**
          * ImageTooLarge
-         * @description The image route's 422: an image whose conversion needs more than half of ``[previews] memory_mb``.
+         * @description The image route's 422 (``image_too_large``): converting the image needs too much memory.
+         *
+         *     Its conversion needs more than half of ``[previews] memory_mb``.
+         *     ``message`` says how much it needs; ``hint`` says to raise
+         *     ``[previews] memory_mb`` to ``memory_mb_needed``, or export the run with
+         *     its outputs and open the file elsewhere.
          */
         ImageTooLarge: {
-            /** Detail */
-            detail: string;
             /** Height */
             height: number;
+            /** Hint */
+            hint?: string | null;
+            /** Kind */
+            kind: string;
             /** Memory Mb Needed */
             memory_mb_needed: number;
+            /** Message */
+            message: string;
+            /** Messageparts */
+            messageParts?: components["schemas"]["RefusalPart"][] | null;
+            /** Nodeid */
+            nodeId?: string | null;
+            /** Othernodeid */
+            otherNodeId?: string | null;
+            /**
+             * Reasons
+             * @default []
+             */
+            reasons: string[];
             /** Width */
             width: number;
         };
@@ -2516,6 +3221,8 @@ export interface components {
             module: string;
             /** Plan Token */
             plan_token?: string | null;
+            /** Script */
+            script?: string | null;
         };
         /**
          * ModuleColorPatch
@@ -2551,6 +3258,8 @@ export interface components {
             cancel_reason?: string | null;
             /** Cancelled Due To Run Id */
             cancelled_due_to_run_id?: string | null;
+            /** Cleared Reason */
+            cleared_reason?: string | null;
             /** Error */
             error?: string | null;
             /** Error Run Id */
@@ -2827,6 +3536,8 @@ export interface components {
             nodes: components["schemas"]["PipelineNode"][];
             /** Param Sets */
             param_sets?: unknown;
+            /** Pipeline Id */
+            pipeline_id?: string | null;
             /**
              * Samples
              * @default []
@@ -2911,6 +3622,11 @@ export interface components {
         PipelineSummary: {
             cleared?: components["schemas"]["PipelineCleared"] | null;
             /**
+             * Done
+             * @default 0
+             */
+            done: number;
+            /**
              * Draftmode
              * @default false
              */
@@ -2942,6 +3658,57 @@ export interface components {
             startedAt?: string | null;
             /** Status */
             status: string;
+        };
+        /**
+         * PlanCheckOut
+         * @description One check of a plan.
+         */
+        PlanCheckOut: {
+            /** Message */
+            message?: string | null;
+            /** Name */
+            name: string;
+            /** Ok */
+            ok: boolean;
+        };
+        /**
+         * Refusal
+         * @description The body of every refused request (``wfc.canvas.refusals.refuse``).
+         *
+         *     A route may add a key of its own beside these (``RunRefusal``,
+         *     ``ColorRefusal``).
+         */
+        Refusal: {
+            /** Hint */
+            hint?: string | null;
+            /** Kind */
+            kind: string;
+            /** Message */
+            message: string;
+            /** Messageparts */
+            messageParts?: components["schemas"]["RefusalPart"][] | null;
+            /** Nodeid */
+            nodeId?: string | null;
+            /** Othernodeid */
+            otherNodeId?: string | null;
+            /**
+             * Reasons
+             * @default []
+             */
+            reasons: string[];
+        };
+        /**
+         * RefusalPart
+         * @description One piece of a refusal's words as the canvas shows them.
+         *
+         *     Either ``text``, or ``nodeId``: a node the words name, which the canvas
+         *     shows by its label (the CLI's words give its id).
+         */
+        RefusalPart: {
+            /** Nodeid */
+            nodeId?: string | null;
+            /** Text */
+            text?: string | null;
         };
         /**
          * RegistryContract
@@ -3049,6 +3816,31 @@ export interface components {
             viewer?: ("image" | "table" | "json" | "text" | "pdf") | null;
         };
         /**
+         * RunLogsTail
+         * @description The last lines of a run's stdout and stderr, read once (the logs route).
+         */
+        RunLogsTail: {
+            /** Error Message */
+            error_message?: string | null;
+            /** Status */
+            status: string;
+            /**
+             * Stderr
+             * @default []
+             */
+            stderr: string[];
+            /**
+             * Stdout
+             * @default []
+             */
+            stdout: string[];
+            /**
+             * Truncated
+             * @default false
+             */
+            truncated: boolean;
+        };
+        /**
          * RunPatchRequest
          * @description Partial update for a Run's user-editable metadata.
          *
@@ -3072,33 +3864,35 @@ export interface components {
         };
         /**
          * RunRefusal
-         * @description The run route's 409 detail when a draft node refuses the run.
+         * @description The run route's 409: a not-ready Docker or git, or refused draft nodes.
          *
-         *     The same kind-tagged ``{kind, message, hint}`` shape as the not-ready
-         *     refusals, with one entry per refusing draft node.
+         *     ``kind`` is ``not_runnable_docker``, ``not_runnable_git`` or
+         *     ``draft_refused``; a ``draft_refused`` lists one entry per refusing
+         *     draft node.
          */
         RunRefusal: {
             /** Hint */
             hint?: string | null;
-            /**
-             * Kind
-             * @constant
-             */
-            kind: "draft_refused";
+            /** Kind */
+            kind: string;
             /** Message */
             message: string;
+            /** Messageparts */
+            messageParts?: components["schemas"]["RefusalPart"][] | null;
+            /** Nodeid */
+            nodeId?: string | null;
+            /** Othernodeid */
+            otherNodeId?: string | null;
+            /**
+             * Reasons
+             * @default []
+             */
+            reasons: string[];
             /**
              * Refusals
              * @default []
              */
             refusals: components["schemas"]["DraftRefusal"][];
-        };
-        /**
-         * RunRefusalBody
-         * @description The run route's 409 body for a draft refusal.
-         */
-        RunRefusalBody: {
-            detail: components["schemas"]["RunRefusal"];
         };
         /** SampleRegisterRequest */
         SampleRegisterRequest: {
@@ -3163,6 +3957,37 @@ export interface components {
             drafts: components["schemas"]["SnapshotCheckEntry"][];
         };
         /**
+         * TabPush
+         * @description A tab's Builder as it pushes it.
+         *
+         *     Attributes:
+         *         pipeline: The Builder's pipeline (``exportPipeline()``), or ``None``.
+         *         selection: The selected node ids.
+         *         stamp: The pipeline's fingerprint without positions.
+         */
+        TabPush: {
+            /** Pipeline */
+            pipeline?: {
+                [key: string]: unknown;
+            } | null;
+            /** Selection */
+            selection?: string[];
+            /** Stamp */
+            stamp?: string | null;
+        };
+        /**
+         * TabPushResponse
+         * @description The push's answer: the tab, whether it is now active, and how many tabs are open.
+         */
+        TabPushResponse: {
+            /** Active */
+            active: boolean;
+            /** Tabcount */
+            tabCount: number;
+            /** Tabid */
+            tabId: string;
+        };
+        /**
          * TablePreview
          * @description The rows a table preview shows, and how they were split.
          */
@@ -3208,9 +4033,15 @@ export interface components {
         };
         /**
          * ValidateResponse
-         * @description The validate route's verdict on a pipeline document.
+         * @description The validate route's verdict on a pipeline document (``check_document``).
          */
         ValidateResponse: {
+            cachePrediction?: components["schemas"]["CacheStatusResponse"] | null;
+            /**
+             * Draftnotices
+             * @default []
+             */
+            draftNotices: string[];
             /**
              * Draftrefusals
              * @default []
@@ -3221,6 +4052,11 @@ export interface components {
              * @default []
              */
             errors: string[];
+            /**
+             * Refusals
+             * @default []
+             */
+            refusals: components["schemas"]["VerdictRefusal"][];
             /** Valid */
             valid: boolean;
             /**
@@ -3231,23 +4067,43 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
-        /** ValidationError */
-        ValidationError: {
-            /** Context */
-            ctx?: Record<string, never>;
-            /** Input */
-            input?: unknown;
-            /** Location */
-            loc: (string | number)[];
+        /**
+         * VerdictRefusal
+         * @description One error of the verdict, with the node it is about.
+         */
+        VerdictRefusal: {
             /** Message */
-            msg: string;
-            /** Error Type */
-            type: string;
+            message: string;
+            /**
+             * Messageparts
+             * @default []
+             */
+            messageParts: components["schemas"]["RefusalPart"][];
+            /** Nodeid */
+            nodeId?: string | null;
+            /** Othernodeid */
+            otherNodeId?: string | null;
         };
         /** WfcConfig */
         WfcConfig: {
             /** Project Root */
             project_root: string;
+        };
+        /**
+         * WfcStatus
+         * @description Whether a project is loaded, and the project this canvas serves.
+         */
+        WfcStatus: {
+            /** Loaded */
+            loaded: boolean;
+            /** Modules */
+            modules?: number | null;
+            /** Path */
+            path: string | null;
+            /** Projectroot */
+            projectRoot: string | null;
+            /** Runs */
+            runs?: number | null;
         };
         /** WorkflowStatusResponse */
         WorkflowStatusResponse: {
@@ -3293,6 +4149,24 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
+            /** @description A refusal */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
         };
     };
     get_about_api_about_get: {
@@ -3315,13 +4189,22 @@ export interface operations {
                     "application/json": components["schemas"]["AboutResponse"];
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description A refusal */
+            "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -3342,6 +4225,423 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BugReportResponse"];
+                };
+            };
+            /** @description A refusal */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    read_builder_api_canvas_builder_get: {
+        parameters: {
+            query?: {
+                tab?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    draw_pipeline_api_canvas_draw_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DrawRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    answer_draw_api_canvas_draws__draw_id__answer_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draw_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DrawAnswer"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    canvas_events_api_canvas_events_get: {
+        parameters: {
+            query: {
+                /** @description The listening tab's id */
+                tab: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    get_agent_settings_api_canvas_settings_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentSettings"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    set_agent_settings_api_canvas_settings_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentSettingsChange"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentSettings"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    push_tab_api_canvas_tabs__tab_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tab_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TabPush"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TabPushResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -3370,13 +4670,22 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description A refusal */
+            "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -3401,13 +4710,22 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description A refusal */
+            "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -3432,6 +4750,24 @@ export interface operations {
                     };
                 };
             };
+            /** @description A refusal */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
         };
     };
     get_demo_pipeline_api_pipelines_demo_get: {
@@ -3450,6 +4786,24 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description A refusal */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -3474,13 +4828,22 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description A refusal */
+            "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -3505,13 +4868,22 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description A refusal */
+            "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -3532,6 +4904,24 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DraftsResponse"];
+                };
+            };
+            /** @description A refusal */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -3560,13 +4950,22 @@ export interface operations {
                     "application/json": components["schemas"]["DraftAddResponse"];
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description A refusal */
+            "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -3593,13 +4992,22 @@ export interface operations {
                     "application/json": components["schemas"]["SnapshotCheckResponse"];
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description A refusal */
+            "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -3628,13 +5036,22 @@ export interface operations {
                     "application/json": components["schemas"]["DraftActionResponse"];
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description A refusal */
+            "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -3660,13 +5077,22 @@ export interface operations {
                     "application/json": components["schemas"]["DraftCheck"];
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description A refusal */
+            "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -3692,13 +5118,22 @@ export interface operations {
                     "application/json": components["schemas"]["DraftDetail"];
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description A refusal */
+            "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -3724,13 +5159,22 @@ export interface operations {
                     "application/json": components["schemas"]["DraftRunDetail"];
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description A refusal */
+            "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -3759,13 +5203,22 @@ export interface operations {
                     "application/json": components["schemas"]["DraftActionResponse"];
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description A refusal */
+            "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -3794,13 +5247,22 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description A refusal */
+            "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -3826,13 +5288,22 @@ export interface operations {
                     "application/json": components["schemas"]["DraftUpdateResponse"];
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description A refusal */
+            "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -3853,6 +5324,376 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description A refusal */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    start_env_build_api_registry_envs_build_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EnvBuildStart"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EnvBuildOut"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    list_env_builds_api_registry_envs_builds_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EnvBuildList"];
+                };
+            };
+            /** @description A refusal */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    get_env_build_api_registry_envs_builds__build_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                build_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EnvBuildOut"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    cancel_env_build_api_registry_envs_builds__build_id__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                build_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EnvBuildOut"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    env_build_logs_tail_api_registry_envs_builds__build_id__logs_get: {
+        parameters: {
+            query?: {
+                tail?: number;
+            };
+            header?: never;
+            path: {
+                build_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunLogsTail"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    stream_env_build_logs_api_registry_envs_builds__build_id__stream_logs_get: {
+        parameters: {
+            query?: {
+                full?: number;
+                tail?: number;
+            };
+            header?: {
+                "last-event-id"?: string | null;
+            };
+            path: {
+                build_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    plan_env_build_api_registry_envs_plan_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EnvBuildRequestBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EnvBuildPlanOut"];
+                };
+            };
+            /** @description A refusal */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -3877,13 +5718,22 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description A refusal */
+            "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -3904,6 +5754,24 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description A refusal */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -3932,13 +5800,22 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description A refusal */
+            "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -3966,13 +5843,22 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description A refusal */
+            "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -4000,13 +5886,22 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description A refusal */
+            "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -4027,6 +5922,24 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RegistryModulesResponse"];
+                };
+            };
+            /** @description A refusal */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -4055,13 +5968,22 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description A refusal */
+            "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -4088,13 +6010,22 @@ export interface operations {
                     "application/json": components["schemas"]["ColorCheckResult"];
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description A refusal */
+            "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -4129,16 +6060,25 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ColorRefusalBody"];
+                    "application/json": components["schemas"]["ColorRefusal"];
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description A refusal */
+            "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -4159,6 +6099,24 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description A refusal */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -4185,13 +6143,22 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description A refusal */
+            "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -4216,13 +6183,22 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description A refusal */
+            "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -4243,6 +6219,24 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description A refusal */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -4269,13 +6263,22 @@ export interface operations {
                     "application/json": components["schemas"]["CacheStatusResponse"];
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description A refusal */
+            "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -4298,6 +6301,24 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
+            /** @description A refusal */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
         };
     };
     get_wfc_completed_runs_api_wfc_completed_runs_get: {
@@ -4316,6 +6337,24 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description A refusal */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -4340,13 +6379,22 @@ export interface operations {
                     "application/json": components["schemas"]["DraftStepDetail"];
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description A refusal */
+            "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -4372,13 +6420,22 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description A refusal */
+            "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -4403,13 +6460,22 @@ export interface operations {
                     "application/json": components["schemas"]["DraftStepsResponse"];
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description A refusal */
+            "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -4436,13 +6502,22 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description A refusal */
+            "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -4471,22 +6546,22 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
-            /** @description Conflict */
-            409: {
+            /** @description A refusal */
+            "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ExportRefusalBody"];
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description A refusal */
+            "5XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -4513,13 +6588,22 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description A refusal */
+            "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -4542,6 +6626,24 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
+            /** @description A refusal */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
         };
     };
     get_wfc_modules_api_wfc_modules_get: {
@@ -4562,11 +6664,35 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
+            /** @description A refusal */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
         };
     };
     get_wfc_pipelines_api_wfc_pipelines_get: {
         parameters: {
-            query?: never;
+            query?: {
+                status?: string | null;
+                pipeline?: string | null;
+                method?: string | null;
+                sample?: string | null;
+                limit?: number | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -4580,6 +6706,24 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PipelineSummary"][];
+                };
+            };
+            /** @description A refusal */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -4606,13 +6750,22 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description A refusal */
+            "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -4633,6 +6786,24 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description A refusal */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -4657,13 +6828,22 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description A refusal */
+            "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -4692,13 +6872,22 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description A refusal */
+            "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -4724,13 +6913,22 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description A refusal */
+            "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -4755,13 +6953,22 @@ export interface operations {
                     "application/json": components["schemas"]["RunArtifact"][];
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description A refusal */
+            "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -4786,13 +6993,22 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description A refusal */
+            "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -4820,13 +7036,22 @@ export interface operations {
                     "application/json": components["schemas"]["ImageInfo"];
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description A refusal */
+            "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -4862,13 +7087,73 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Converting the image would need more than half of [previews] memory_mb; the body names the memory_mb that admits it (an invalid size is FastAPI's validation error). */
+            /** @description image_too_large: converting the image would need more than half of [previews] memory_mb; the refusal names the memory_mb that admits it (an invalid size is invalid_request). */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["ImageTooLarge"];
+                };
+            };
+            /** @description A refusal */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    run_logs_tail_api_wfc_run__run_id__logs_get: {
+        parameters: {
+            query?: {
+                tail?: number;
+            };
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunLogsTail"];
+                };
+            };
+            /** @description A refusal */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -4878,6 +7163,7 @@ export interface operations {
             query?: {
                 delimiter?: ("comma" | "tab" | "semicolon" | "pipe" | "space") | null;
                 header?: boolean | null;
+                maxBytes?: number | null;
             };
             header?: never;
             path: {
@@ -4897,13 +7183,22 @@ export interface operations {
                     "application/json": components["schemas"]["ArtifactPreview"];
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description A refusal */
+            "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -4933,20 +7228,35 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description A refusal */
+            "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
     };
     get_wfc_runs_api_wfc_runs_get: {
         parameters: {
-            query?: never;
+            query?: {
+                status?: string | null;
+                pipeline?: string | null;
+                method?: string | null;
+                sample?: string | null;
+                limit?: number | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -4960,6 +7270,24 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description A refusal */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -4982,6 +7310,24 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
+            /** @description A refusal */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
         };
     };
     get_wfc_status_api_wfc_status_get: {
@@ -4999,7 +7345,25 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["WfcStatus"];
+                };
+            };
+            /** @description A refusal */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -5024,13 +7388,40 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description Not Found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -5057,22 +7448,40 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
             /** @description Conflict */
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["RunRefusalBody"];
+                    "application/json": components["schemas"]["RunRefusal"];
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description A refusal */
+            "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -5097,20 +7506,31 @@ export interface operations {
                     "application/json": components["schemas"]["WorkflowStatusResponse"];
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description A refusal */
+            "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
     };
     validate_workflow_api_workflow_validate_post: {
         parameters: {
-            query?: never;
+            query?: {
+                predict_cache?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -5130,13 +7550,22 @@ export interface operations {
                     "application/json": components["schemas"]["ValidateResponse"];
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description A refusal */
+            "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };
@@ -5161,13 +7590,22 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
-            /** @description Validation Error */
-            422: {
+            /** @description A refusal */
+            "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A refusal */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
                 };
             };
         };

@@ -7,12 +7,32 @@
    * refusals keep their own icon (dirty repo, Docker, git); every other
    * error takes the refused box's ✗. The box is a third of the window tall
    * at most; a longer message scrolls inside it from its first line.
+   * A line naming a node (a server refusal) starts with that node's label
+   * as a button, then the refusal's words as the server gives them in
+   * parts, any other node they name by its label as a button too; a click
+   * selects the node and brings it into view. No node id is shown. While the
+   * pointer (or focus) is on a line, the canvas highlights its node, and a
+   * link refusal's other end, so two nodes sharing a label are told apart.
    */
-  import type { PipelineError } from '../shared/types.js';
+  import { onDestroy } from 'svelte';
+  import type { PipelineError, RefusalLine } from '../shared/types.js';
+  import { nodes } from './stores.js';
+  import { highlightRefusal, refusedNodeLabel, selectRefusedNode } from './nodeRefusals.js';
+  import RefusalWords from './RefusalWords.svelte';
 
   let { error, onDismiss }: { error: PipelineError; onDismiss: () => void } = $props();
 
-  let items = $derived(error.items ?? []);
+  // Each line as a refusal (plain text is one naming no node), with the
+  // label of the node it is about as that node is named on the canvas now.
+  let items = $derived((error.items ?? []).map(item => {
+    const line: RefusalLine = typeof item === 'string' ? { message: item, nodeId: null } : item;
+    const nodeId = line.nodeId ?? null;
+    const label = nodeId ? refusedNodeLabel(nodeId, $nodes) : null;
+    return { line, nodeId, label };
+  }));
+
+  // A banner dismissed under the pointer leaves no node highlighted.
+  onDestroy(() => highlightRefusal(null));
   let icon = $derived(
     error.kind === 'dirty_repo' ? '⚠' :
     error.kind === 'not_runnable_docker' ? '🐳' :
@@ -27,7 +47,18 @@
     <div class="pe-message" class:pe-head={items.length > 0}>{error.message}</div>
     {#if items.length > 0}
       <ul class="pe-items">
-        {#each items as item, i (i)}<li>{item}</li>{/each}
+        {#each items as item, i (i)}<li
+            onmouseenter={() => highlightRefusal(item.line)}
+            onmouseleave={() => highlightRefusal(null)}
+            onfocusin={() => highlightRefusal(item.line)}
+            onfocusout={() => highlightRefusal(null)}
+          >{#if item.nodeId}<button
+              type="button"
+              class="pe-node"
+              data-node-id={item.nodeId}
+              title="Select this node"
+              onclick={() => selectRefusedNode(item.nodeId!)}
+            >{item.label}</button>{' '}{/if}<span class="pe-text"><RefusalWords line={item.line} /></span></li>{/each}
       </ul>
     {/if}
     {#if error.hint}
@@ -108,6 +139,20 @@
   .pe-items li {
     margin: 2px 0;
     overflow-wrap: anywhere;
+  }
+  /* The node a line names: a link-like chip that selects it. */
+  .pe-node {
+    background: transparent;
+    border: 1px solid color-mix(in srgb, var(--status-failed) 40%, var(--bg-panel));
+    border-radius: 3px;
+    color: var(--status-failed-ink);
+    font: inherit;
+    font-weight: 600;
+    padding: 0 5px;
+    cursor: pointer;
+  }
+  .pe-node:hover {
+    background: color-mix(in srgb, var(--status-failed) 15%, var(--bg-panel));
   }
   .pe-hint {
     margin-top: 6px;

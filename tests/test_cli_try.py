@@ -17,11 +17,13 @@ from types import SimpleNamespace
 import pytest
 from axiom_annotations import Step, workflow
 
+from tests.fixtures import fakes
 from tests.fixtures.draft_project import built_draft_project
 from wfc.cli import cli_main
 from wfc.execution.draft import DRAFT_REF_FORM, spell_draft_ref
 
 pytestmark = pytest.mark.usefixtures("quiet_update_check")
+
 
 _FRESH_SCRIPT = '''\
 import json, os
@@ -60,10 +62,10 @@ def _launch(tmp_project, scenario, monkeypatch):
     from tests.harness.observe import TargetRun
 
     project = SimpleNamespace(root=tmp_project, method_scripts={}, scenario=scenario)
+    record = TargetRun(target=("up", "s1", "default"))
     with stub_method_process(project, SimpleNamespace(method_name="fresh"),
-                             TargetRun(target=("up", "s1", "default")),
-                             monkeypatch, STUB):
-        yield
+                             record, monkeypatch, STUB):
+        yield record
 
 
 def _db_rows() -> dict:
@@ -100,11 +102,19 @@ def test_wfc_try_runs_an_unregistered_folder_and_records_nothing(
 
     口 = Step(step_num=1, name="Try the folder",
              purpose="The outcome is stated first, the step runs, and the "
-                     "command ends with an export command per output")
-    with _launch(tmp_project, scenario, monkeypatch):
+                     "command ends with an export command per output; a try "
+                     "starts no session read service and its step gets "
+                     "neither reader variable")
+    services = fakes.spy_read_service_starts(monkeypatch)
+    with _launch(tmp_project, scenario, monkeypatch) as launched:
         rc = cli_main(_try_argv(folder, module, up_run, mid_ref))
     out = capsys.readouterr()
     assert rc == 0, out.err
+    assert services == [], "a try started the session read service"
+    reader = ("WFC_READER_URL", "WFC_READER_TOKEN")
+    assert not any(name in arg for arg in launched.dispatch_cmd for name in reader)
+    assert "WFC_PARAMS" in launched.dispatch_env
+    assert not set(reader) & set(launched.dispatch_env)
     ref = spell_draft_ref(module, "fresh", "fresh", "s1")
     assert out.out.index("Adds ") < out.out.index("Tried ")
     assert f"wfc export --run {ref} --slot result --dest <dir>" in out.out
@@ -138,6 +148,63 @@ def test_wfc_try_runs_an_unregistered_folder_and_records_nothing(
     other = _write_folder(sources / "elsewhere", "fresh", scenario.env_name)
     assert cli_main(_try_argv(other, module, up_run, mid_ref)) == 1
     assert str(folder.resolve()) in capsys.readouterr().err
+
+
+def test_a_try_holds_its_sample_as_a_pipeline_does_and_releases_it_at_its_end(
+        tmp_project, monkeypatch, capsys):
+    """A try is a pipeline over its sample: it holds the sample's view while
+    it runs, so another pipeline's end keeps it, and its own end releases it,
+    removing the view when no other pipeline holds it."""
+    from wfc.persistence import InUseKind
+    from wfc.storage import end_pipeline_samples, sample_data_path
+    from wfc.storage.in_use import held_keys, hold_for_pipeline
+
+    scenario, module, up_run, mid_ref = built_draft_project(tmp_project, monkeypatch)
+    end_pipeline_samples(tmp_project, "try-base")
+    folder = _write_folder(tmp_project.parent / f"{tmp_project.name}-tried",
+                           "fresh", scenario.env_name)
+    view = sample_data_path(tmp_project, "s1")
+
+    hold_for_pipeline(InUseKind.sample_view, "s1", "p-other")
+    with _launch(tmp_project, scenario, monkeypatch):
+        assert cli_main(_try_argv(folder, module, up_run, mid_ref)) == 0, \
+            capsys.readouterr().err
+    assert view.exists(), "the try's end removed a view another pipeline holds"
+    assert held_keys(InUseKind.sample_view) == {"s1"}
+    assert end_pipeline_samples(tmp_project, "p-other") == ["s1"]
+    assert not view.exists()
+
+    with _launch(tmp_project, scenario, monkeypatch):
+        assert cli_main(_try_argv(folder, module, up_run, mid_ref)) == 0, \
+            capsys.readouterr().err
+    assert not view.exists(), "the try held nothing, so its end left the view"
+    assert held_keys(InUseKind.sample_view) == set()
+
+
+def test_a_try_whose_ending_fails_still_releases_its_sample(
+        tmp_project, monkeypatch, capsys):
+    """Storing the try's outcome raising does not leave the try holding its
+    sample: the release runs on every ending, as a pipeline's does."""
+    from wfc.persistence import InUseKind
+    from wfc.storage import end_pipeline_samples, sample_data_path
+    from tests.fixtures.fakes import fault_at_try_settle
+    from wfc.storage.in_use import held_keys
+
+    scenario, module, up_run, mid_ref = built_draft_project(tmp_project, monkeypatch)
+    end_pipeline_samples(tmp_project, "try-base")
+    folder = _write_folder(tmp_project.parent / f"{tmp_project.name}-tried",
+                           "fresh", scenario.env_name)
+
+    failed = fault_at_try_settle(monkeypatch,
+                                 RuntimeError("the outcome could not be stored"))
+    with _launch(tmp_project, scenario, monkeypatch):
+        try:
+            cli_main(_try_argv(folder, module, up_run, mid_ref))
+        except RuntimeError:
+            pass
+    assert failed, "the try's ending never reached the failing settle"
+    assert held_keys(InUseKind.sample_view) == set(), "the try's hold outlived it"
+    assert not sample_data_path(tmp_project, "s1").exists()
 
 
 def _pipeline_rows() -> dict[str, dict]:
@@ -529,7 +596,7 @@ def test_export_run_refuses_a_draft_string_naming_the_draft_step(
                   "names, PYTHONUNBUFFERED and the env's bin on PATH), so "
                   "RunContext() constructs from them")
 def test_a_wired_shell_session_gets_a_steps_variables(tmp_project, monkeypatch, capsys):
-    from tests.fixtures.fakes.docker import stub_dev_loop_launch
+    from tests.fixtures.fakes.docker import container_variables, stub_dev_loop_launch
     from wfc import layout
     from wfc_client.context import RunContext
 
@@ -540,7 +607,7 @@ def test_a_wired_shell_session_gets_a_steps_variables(tmp_project, monkeypatch, 
     session.mkdir(parents=True)
     (session / "stale.txt").write_text("old", encoding="utf-8")
     launched: list[list[str]] = []
-    stub_dev_loop_launch(monkeypatch, lambda argv: launched.append(argv) or 0)
+    client_envs = stub_dev_loop_launch(monkeypatch, lambda argv: launched.append(argv) or 0)
 
     口 = Step(step_num=1, name="Start a wired shell",
              purpose="The env is method.yaml's; the scratch is emptied")
@@ -550,8 +617,7 @@ def test_a_wired_shell_session_gets_a_steps_variables(tmp_project, monkeypatch, 
             "--parent-run-id", f"draft_table:table:{mid_ref}"]
     assert cli_main(argv) == 0, capsys.readouterr().err
     assert not (session / "stale.txt").exists()
-    flags = launched[0]
-    env = dict(flags[i + 1].split("=", 1) for i, flag in enumerate(flags) if flag == "-e")
+    env = container_variables(launched[0], client_envs[0])
 
     口 = Step(step_num=2, name="The variables are a step's",
              purpose="Container paths under /work, every input, the declared "
@@ -567,3 +633,169 @@ def test_a_wired_shell_session_gets_a_steps_variables(tmp_project, monkeypatch, 
     ctx = RunContext()
     assert ctx.params == {"label": "hi"}
     assert Path(ctx.run_dir) == session.resolve()
+
+    口 = Step(step_num=3, name="The sample is its read copy",
+             purpose="The sample input is Storage's read copy, not the shared "
+                     "restored view; the session's own values are set, and the "
+                     "method folder is no input path")
+    (data,) = paths["data"]
+    assert data.startswith("/work/.wfc/runs/sample-copies/"), data
+    assert env["WFC_PROJECT_ROOT"] == "/work"
+    assert env["WFC_CACHE_DIR"] in ("/dvc-cache", "/work/.dvc/cache")
+    assert env["WFC_READER_TOKEN"]
+    assert not any(flag.startswith("WFC_READER_TOKEN=") for flag in launched[0])
+    assert "WFC_SAMPLE_PATHS" not in env
+
+
+# ---------------------------------------------------------------------------
+# wfc-client's reader on drafts (notebooks request, case 10)
+# ---------------------------------------------------------------------------
+
+_READER_VARS = ("WFC_PROJECT_ROOT", "WFC_CACHE_DIR", "WFC_READER_URL",
+                "WFC_READER_TOKEN", "WFC_RUN_DIR")
+
+#: wfc's draft-lookup refusals, by the start of the text, and the reader's kind.
+_HOST_DRAFT_KINDS = (
+    ("is not a full draft string", "bad-draft-string"),
+    ("has no draft:", "no-draft"), ("has no draft run", "no-draft-run"),
+    ("belongs to another draft", "other-draft"),
+    ("node '", "unknown-node"), ("sample '", "unknown-sample"),
+    ("that draft step is", "draft-not-completed"),
+    ("name its output", "draft-name-output"),
+    ("it has no output", "draft-unknown-output"), ("is gone from", "draft-output-gone"),
+)
+#: The kinds whose text ends in a listing both sides must give alike.
+_LISTING_KINDS = ("unknown-node", "unknown-sample", "draft-unknown-output",
+                  "draft-name-output")
+
+
+def _host_draft_answer(text, slot, root):
+    from wfc.execution.draft import draft_step_output
+
+    found = draft_step_output(text, slot, root)
+    if found.path is not None:
+        return ("path", found.path)
+    kind = next(k for phrase, k in _HOST_DRAFT_KINDS
+                if phrase in found.refusal and (not phrase.endswith("'")
+                                                or found.refusal.startswith(phrase)))
+    return ("refused", kind, found.refusal)
+
+
+def _reader_draft_answer(project, text, slot):
+    import wfc_client
+
+    try:
+        return ("path", project.get_run(text).output(slot))
+    except wfc_client.ReaderError as exc:
+        return ("refused", exc.kind, str(exc))
+
+
+def _same_answer(host, read):
+    assert host[:2] == read[:2], (host, read)
+    if host[0] == "refused" and host[1] in _LISTING_KINDS:
+        assert host[2].rstrip(".").rsplit(": ", 1)[-1] == \
+            read[2].rstrip(".").rsplit(": ", 1)[-1], (host, read)
+
+
+@workflow(purpose="Notebooks case 10: on a draft-run.json `wfc try` wrote (format "
+                  "1), wfc-client's reader answers each draft string and slot as "
+                  "wfc's own draft lookup does: the output's path, or the same "
+                  "refusal (no draft, node or sample not in the run, unknown "
+                  "output with its listing, an output gone, a failed step); a "
+                  "session with no read service reads drafts all the same")
+def test_the_reader_answers_draft_strings_as_wfcs_draft_lookup_does(
+        tmp_project, monkeypatch, capsys):
+    """Declared fixture deviation: one output file is deleted by hand, the
+    state a user's delete leaves, for the output-gone row."""
+    import wfc_client
+    from wfc import layout
+    from wfc.execution.draft import DRAFT_RUN_FORMAT, read_draft_run
+
+    scenario, module, up_run, mid_ref = built_draft_project(tmp_project, monkeypatch)
+    sources = tmp_project.parent / f"{tmp_project.name}-tried"
+    folder = _write_folder(sources, "fresh", scenario.env_name)
+
+    口 = Step(step_num=1, name="Try the folder",
+             purpose="wfc try writes the draft's record through Execution, in format 1")
+    with _launch(tmp_project, scenario, monkeypatch):
+        assert cli_main(_try_argv(folder, module, up_run, mid_ref)) == 0
+    assert read_draft_run(module, "fresh", tmp_project)["format"] == DRAFT_RUN_FORMAT
+    capsys.readouterr()
+
+    口 = Step(step_num=2, name="Every row answers alike",
+             purpose="The host reader and wfc's draft lookup over the same strings")
+    import os
+
+    wfc_root = os.environ.get("WFC_PROJECT_ROOT")
+    for name in _READER_VARS:
+        monkeypatch.delenv(name, raising=False)
+    project = wfc_client.connect(tmp_project)
+    good = spell_draft_ref(module, "fresh", "fresh", "s1")
+    rows = [(good, "result"), (good, None), (good, "nope"),
+            (spell_draft_ref(module, "fresh", "fresh", "s9"), "result"),
+            (spell_draft_ref(module, "fresh", "other", "s1"), "result"),
+            (spell_draft_ref(module, "absent", "fresh", "s1"), "result"),
+            (f"draft:{module}.fresh/fresh", "result"),
+            (mid_ref, "table"), (mid_ref, None)]
+    for text, slot in rows:
+        _same_answer(_host_draft_answer(text, slot, tmp_project),
+                     _reader_draft_answer(project, text, slot))
+    path = _reader_draft_answer(project, good, "result")[1]
+    assert path.read_text(encoding="utf-8").startswith("hello")
+    draft = project.get_draft(f"{module}.fresh")
+    assert draft.steps[0].outputs["result"] == path
+    assert good in repr(draft) and "Only the latest try" in repr(draft)
+
+    口 = Step(step_num=3, name="A session with no read service",
+             purpose="Drafts are files: the session variables set and no service "
+                     "running, get_draft and a draft string still answer")
+    monkeypatch.setenv("WFC_PROJECT_ROOT", str(tmp_project))
+    monkeypatch.setenv("WFC_CACHE_DIR", str(layout.dvc_cache_dir(tmp_project)))
+    session = wfc_client.connect()
+    assert session.mode == "session"
+    assert session.get_draft(f"{module}.fresh").steps[0].status == "completed"
+    assert _reader_draft_answer(session, good, "result") == ("path", path)
+    for name in _READER_VARS:
+        monkeypatch.delenv(name, raising=False)
+
+    口 = Step(step_num=4, name="An output gone, then a failed try",
+             purpose="Both refuse alike when the output file is gone, and when a "
+                     "newer try of the draft failed")
+    path.unlink()
+    _same_answer(_host_draft_answer(good, "result", tmp_project),
+                 _reader_draft_answer(project, good, "result"))
+    (folder / "fresh.py").write_text("raise SystemExit(3)\n", encoding="utf-8")
+    if wfc_root is not None:
+        monkeypatch.setenv("WFC_PROJECT_ROOT", wfc_root)
+    with _launch(tmp_project, scenario, monkeypatch):
+        cli_main(_try_argv(folder, module, up_run, mid_ref))
+    capsys.readouterr()
+    host = _host_draft_answer(good, "result", tmp_project)
+    assert host[:2] == ("refused", "draft-not-completed"), host
+    _same_answer(host, _reader_draft_answer(project, good, "result"))
+
+
+@pytest.mark.parametrize("text", [
+    "draft:mod.m/node@s1", "draft:lab.img.seg/node@s1", "draft:lab.img.seg/n@x@s1",
+    "draft:m.f/a/b@s", "  draft:m.f/n@s  ", "draft:m/n@s", "draft:.f/n@s",
+    "draft:m./n@s", "draft:m.f/@s", "draft:m.f/n@", "draft:m.f/n", "draft:m.f",
+    "draft:", "m.f/n@s", "",
+])
+def test_the_readers_draft_string_parse_equals_wfcs(text):
+    """The reader parses a draft string as wfc's one parser does, or refuses alike."""
+    from wfc.execution.draft import DraftRefError, parse_draft_ref
+    from wfc_client import ReaderError
+    from wfc_client.reader import parse_draft_string, spell_draft_string
+
+    try:
+        host = tuple(parse_draft_ref(text))
+    except DraftRefError:
+        host = None
+    try:
+        read = parse_draft_string(text)
+    except ReaderError as exc:
+        assert exc.kind == "bad-draft-string"
+        read = None
+    assert read == host
+    if host is not None:
+        assert spell_draft_string(*read) == spell_draft_ref(*host)

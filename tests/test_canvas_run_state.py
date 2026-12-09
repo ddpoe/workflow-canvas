@@ -4,11 +4,13 @@ The route tests in ``tests/test_canvas_run.py`` and ``tests/test_canvas_api_runs
 witness the settled, failed, mixed, cancelled, error, log, cache-hit and push
 cases. This module covers the rules they leave: a running row outranks a
 failed node; pending outputs with nothing in flight or failed read
-``pending``; an ended thread with an error and a node still pending reads
-failed, or cancelled after a user cancel; a cancelled node names the failed
-run behind it and that run's node; a node with cancelled rows of several
-reasons reports one by a fixed order; and two nodes of one method each
-project from their own rows.
+``pending``; what a method node with no row reads, live or ended (the
+decision table); an ended pipeline's overall word, stored or derived; an
+ended thread with an error and a node with no record reads failed, or
+cancelled after a user cancel; a cancelled node names the failed run behind
+it and that run's node; a node with cancelled rows of several reasons
+reports one by a fixed order; and two nodes of one method each project from
+their own rows.
 """
 
 from __future__ import annotations
@@ -21,10 +23,18 @@ from axiom_annotations import workflow
 from wfc.canvas.run_state import (
     OutputRecord,
     RunRecord,
+    StoredPipeline,
     derive_overall_status,
     project_node_states,
     settle_unstarted_nodes,
     tally_nodes,
+)
+from wfc.execution import (
+    PIPELINE_CANCELLED,
+    PIPELINE_FAILED,
+    PIPELINE_MIXED,
+    PIPELINE_RUNNING,
+    PIPELINE_SUCCEEDED,
 )
 from wfc.persistence import (
     CANCEL_REASON_ENGINE_FAILED,
@@ -50,7 +60,7 @@ def test_a_running_row_outranks_failures_and_pending_outputs_read_pending():
 
     tallies = tally_nodes(runs, outputs)
     node_states = settle_unstarted_nodes(
-        step_map, project_node_states(step_map, tallies), thread_alive=True, error=None,
+        step_map, project_node_states(step_map, tallies), thread_alive=True,
     )
 
     assert tallies.status == {"n_align": "running", "n_count": "failed"}
@@ -86,7 +96,7 @@ def test_what_a_node_shows_for_each_mix_of_its_samples(statuses, shown,
         settle_unstarted_nodes(step_map, {"n": {"status": "x", "tally": {
             s: statuses.count(s) for s in set(statuses)},
             "cancel_reason_tally": {CANCEL_REASON_USER: statuses.count("cancelled")}
-            if "cancelled" in statuses else {}}}, thread_alive=False, error=None),
+            if "cancelled" in statuses else {}}}, thread_alive=False),
         thread_alive=False, error=None)
     state = project_node_states(step_map, tally_nodes(runs, []))["n"]
 
@@ -99,38 +109,41 @@ def test_what_a_node_shows_for_each_mix_of_its_samples(statuses, shown,
                                  error=None) == before
 
 
-def test_a_dead_thread_with_an_error_fails_a_pipeline_with_a_node_still_pending():
+def test_a_dead_thread_with_an_error_fails_a_pipeline_with_a_node_with_no_record():
     """A node that never wrote a row will never start once the thread died
-    with an error, so the pipeline is failed -- whether or not other nodes
-    finished first -- rather than running forever."""
+    with an error: it reads ``no_record``, and the pipeline is failed --
+    whether or not other nodes finished first -- rather than running
+    forever. While the thread lives the node is pending and the pipeline
+    running."""
     step_map = {"n_head": "head", "n_tail": "tail"}
     tallies = tally_nodes([_run(1, "n_head", "completed")], [])
-    node_states = settle_unstarted_nodes(
-        step_map, project_node_states(step_map, tallies),
-        thread_alive=False, error="engine failed",
-    )
 
-    assert node_states["n_tail"]["status"] == "pending"
-    assert derive_overall_status(node_states, thread_alive=False,
+    def settled(thread_alive):
+        return settle_unstarted_nodes(step_map, project_node_states(step_map, tallies),
+                                      thread_alive=thread_alive)
+
+    ended, live = settled(False), settled(True)
+    assert (ended["n_tail"]["status"], live["n_tail"]["status"]) == ("no_record", "pending")
+    assert derive_overall_status(ended, thread_alive=False,
                                  error="engine failed") == "failed"
-    assert derive_overall_status(node_states, thread_alive=True,
+    assert derive_overall_status(live, thread_alive=True,
                                  error="engine failed") == "running"
 
 
-def test_a_user_cancel_with_a_node_still_pending_reads_cancelled_unless_a_node_failed():
-    """A user cancel ends the thread with the cancel's error recorded and
-    leaves the unstarted nodes pending. That pipeline was cancelled, not
-    failed; a node that genuinely failed before the cancel still fails it."""
+def test_a_user_cancel_with_a_node_with_no_record_reads_cancelled_unless_a_node_failed():
+    """A user cancel ends the thread with the cancel's error recorded; a node
+    the cancel left without a row reads ``no_record``. That pipeline was
+    cancelled, not failed; a node that genuinely failed before the cancel
+    still fails it."""
     step_map = {"n_head": "head", "n_mid": "mid", "n_tail": "tail"}
     stopped = _run(2, "n_mid", "cancelled", error_message="Cancelled by user")
 
     def overall(runs, cancel_requested):
         tallies = tally_nodes(runs, [])
         node_states = settle_unstarted_nodes(
-            step_map, project_node_states(step_map, tallies),
-            thread_alive=False, error="cancelled",
+            step_map, project_node_states(step_map, tallies), thread_alive=False,
         )
-        assert node_states["n_tail"]["status"] == "pending"
+        assert node_states["n_tail"]["status"] == "no_record"
         return derive_overall_status(node_states, thread_alive=False,
                                      error="cancelled",
                                      cancel_requested=cancel_requested)
@@ -138,6 +151,105 @@ def test_a_user_cancel_with_a_node_still_pending_reads_cancelled_unless_a_node_f
     assert overall([stopped, _run(1, "n_head", "completed")], True) == "cancelled"
     assert overall([stopped, _run(1, "n_head", "completed")], False) == "failed"
     assert overall([stopped, _run(1, "n_head", "failed")], True) == "failed"
+
+
+#: The owning draft of the table's draft-mode node, as the stored reason names it.
+_DRAFT = "mod.transform"
+
+
+@pytest.mark.parametrize("live, row, draft_mode, draft_cleared, step_left, shown", [
+    # A draft-mode node whose draft was cleared, with nothing left: cleared.
+    (False, False, True, True, False, "cleared"),
+    # ... and each condition flipped on its own.
+    (True, False, True, True, False, "pending"),
+    (False, True, True, True, False, "completed"),
+    (False, False, False, True, False, "no_record"),
+    (False, False, True, False, False, "no_record"),
+    (False, False, True, True, True, "failed"),
+    # A node the record says nothing about: no record once ended ...
+    (False, False, False, False, False, "no_record"),
+    # ... pending while live, and its row's state with a row.
+    (True, False, False, False, False, "pending"),
+    (False, True, False, False, False, "completed"),
+], ids=["cleared", "live", "row", "not-draft-mode", "draft-not-cleared", "step-left",
+        "no-record", "no-record-live", "no-record-row"])
+def test_what_a_method_node_reads_live_or_ended_with_or_without_a_record(
+        live, row, draft_mode, draft_cleared, step_left, shown):
+    """The decision table of a method node's state: live or ended, a row or
+    none, draft-mode or not, its draft cleared or not, a draft step left or
+    not. ``cleared`` needs an ended pipeline, no row and no step, a
+    draft-mode node, and a cleared reason naming its own draft; anything
+    else the record says nothing about reads ``no_record`` once ended and
+    ``pending`` while live. Every entry carries the push fields; only a
+    cleared node carries the reason."""
+    runs = [_run(1, "n", "completed")] if row else []
+    steps = [RunRecord(run_id=None, node_id="n", status="failed", sample="s1",
+                       error_message="draft step failed", cache_source_run_id=None,
+                       cache_key=None)] if step_left else []
+    step_map = {"sel": "", "n": "transform", "other": "other"}
+    # Another draft-mode node of the same draft keeps its name in the
+    # record when *n* is not draft-mode.
+    owners = {"other": _DRAFT, **({"n": _DRAFT} if draft_mode else {})}
+    stored = StoredPipeline(
+        status=PIPELINE_SUCCEEDED, draft_owners=owners,
+        cleared={_DRAFT: "outputs deleted"} if draft_cleared else {})
+
+    states = settle_unstarted_nodes(
+        step_map, project_node_states(step_map, tally_nodes([*runs, *steps], [])),
+        thread_alive=live, stored=stored)
+
+    assert "sel" not in states
+    node = states["n"]
+    assert node["status"] == shown
+    assert (node["push_state"], node["push_pending_count"],
+            node["push_failed_count"]) == ("deferred", 0, 0)
+    assert node.get("cleared_reason") == ("outputs deleted" if shown == "cleared" else None)
+
+
+@workflow(purpose="An ended pipeline's overall word is the outcome Execution stored, "
+                  "in the route's words; with no stored outcome, or one that still "
+                  "says running, it is the pipeline rule over the node states, a "
+                  "node with no record or a cleared node counting as no run and "
+                  "never as pending, so an ended pipeline always reads a word that "
+                  "ends polling, even when every node has no record; a live "
+                  "pipeline's word is derived as before, whatever is stored")
+def test_an_ended_pipeline_reads_its_stored_outcome_else_the_rule_and_always_ends():
+    step_map = {"n_head": "head", "n_draft": "draft", "n_tail": "tail"}
+    stored = StoredPipeline(draft_owners={"n_draft": _DRAFT},
+                            cleared={_DRAFT: "removed"})
+    tallies = tally_nodes([_run(1, "n_head", "completed")], [])
+    ended = settle_unstarted_nodes(step_map, project_node_states(step_map, tallies),
+                                   thread_alive=False, stored=stored)
+    live = settle_unstarted_nodes(step_map, project_node_states(step_map, tallies),
+                                  thread_alive=True)
+    assert [ended[n]["status"] for n in step_map] == ["completed", "cleared", "no_record"]
+
+    # The stored outcome first, each word in the route's words.
+    for stored_status, word in [(PIPELINE_SUCCEEDED, "completed"),
+                                (PIPELINE_FAILED, "failed"),
+                                (PIPELINE_CANCELLED, "cancelled"),
+                                (PIPELINE_MIXED, "completed_with_failures")]:
+        assert derive_overall_status(ended, thread_alive=False, error=None,
+                                     stored_status=stored_status) == word
+    # No row, or a row that still says running: the rule over the nodes,
+    # with the no-record and cleared nodes standing for no run.
+    for stored_status in (None, PIPELINE_RUNNING):
+        assert derive_overall_status(ended, thread_alive=False, error=None,
+                                     stored_status=stored_status) == "completed"
+    # A live pipeline is derived from its nodes, whatever is stored.
+    assert derive_overall_status(live, thread_alive=True, error=None,
+                                 stored_status=PIPELINE_FAILED) == "running"
+
+    # Nothing recorded at all: still a word that ends polling.
+    nothing = settle_unstarted_nodes(step_map, {}, thread_alive=False)
+    assert {ns["status"] for ns in nothing.values()} == {"no_record"}
+    assert derive_overall_status(nothing, thread_alive=False, error=None) == "completed"
+    assert derive_overall_status(nothing, thread_alive=False, error="boom") == "failed"
+    assert derive_overall_status(nothing, thread_alive=False, error="cancelled",
+                                 cancel_requested=True) == "cancelled"
+    # No method node at all: pending while live, a terminal word once ended.
+    assert derive_overall_status({}, thread_alive=True, error=None) == "pending"
+    assert derive_overall_status({}, thread_alive=False, error=None) == "completed"
 
 
 def test_a_cancelled_node_names_the_failed_run_and_the_node_behind_it():
@@ -170,7 +282,7 @@ def test_a_node_s_engine_side_cancels_reach_the_pipeline_rule():
     def overall(runs):
         node_states = settle_unstarted_nodes(
             step_map, project_node_states(step_map, tally_nodes(runs, [])),
-            thread_alive=False, error=None,
+            thread_alive=False,
         )
         return derive_overall_status(node_states, thread_alive=False, error=None)
 

@@ -184,7 +184,7 @@ test.describe('History: draft runs (case 22)', () => {
     expect(await maskOf(treeFailed)).toContain('data:image/svg+xml');
   });
 
-  test('an exception border is 2px on recorded and draft-mode cards alike; a succeeded card keeps 1px', async ({ page }) => {
+  test('an exception border is wider than a succeeded card\'s, and the same on recorded and draft-mode cards', async ({ page }) => {
     // Routes added after setupRoutes win: the recorded filter_cells runs and
     // the draft step after the draft failed; the draft's own step succeeded.
     const failed = { ...DOWNSTREAM, status: 'failed' };
@@ -195,21 +195,34 @@ test.describe('History: draft runs (case 22)', () => {
     await json(page, '**/api/wfc/draft-steps', { steps });
     await page.goto('/?fixture=history-pipelines');
     await page.waitForSelector('.view-switcher', { timeout: 10_000 });
-    const widthOf = (sel: string) => page.locator(sel).first().evaluate(el => getComputedStyle(el).borderTopWidth);
+    // Widths are compared as numbers, never as px strings: under display
+    // scaling the browser reports a 1px border as a fraction of a pixel.
+    const widthOf = (sel: string) => page.locator(sel).first()
+      .evaluate(el => parseFloat(getComputedStyle(el).borderTopWidth));
     const byMethod = (cardSel: string, nameSel: string, method: string) =>
       `${cardSel}:has(${nameSel}:text-is("${method}"))`;
+    /** Recorded exception == draft-mode exception > succeeded draft-mode. */
+    const expectExceptionWider = async (recorded: string, draftFailed: string, draftOk: string) => {
+      const [exc, draftExc, ok] = [await widthOf(recorded), await widthOf(draftFailed), await widthOf(draftOk)];
+      expect(draftExc).toBeCloseTo(exc, 3);
+      expect(exc).toBeGreaterThan(ok);
+    };
 
     await page.locator('.view-switcher .seg', { hasText: 'Lineages' }).click();
     await expect(page.locator(byMethod('.path-node', '.method-name', 'filter_cells'))).not.toHaveCount(0);
-    expect(await widthOf(byMethod('.path-node', '.method-name', 'filter_cells'))).toBe('2px');
-    expect(await widthOf(byMethod('[data-testid="draft-card"]', '.method-name', 'summarize'))).toBe('2px');
-    expect(await widthOf(byMethod('[data-testid="draft-card"]', '.method-name', 'label'))).toBe('1px');
+    await expectExceptionWider(
+      byMethod('.path-node', '.method-name', 'filter_cells'),
+      byMethod('[data-testid="draft-card"]', '.method-name', 'summarize'),
+      byMethod('[data-testid="draft-card"]', '.method-name', 'label'),
+    );
 
     await page.locator('.view-switcher .seg', { hasText: 'Descendants' }).click();
     await expect(page.locator(byMethod('.tree-card', '.card-method', 'filter_cells'))).not.toHaveCount(0);
-    expect(await widthOf(byMethod('.tree-card', '.card-method', 'filter_cells'))).toBe('2px');
-    expect(await widthOf(byMethod('[data-testid="draft-tree-card"]', '.card-method', 'summarize'))).toBe('2px');
-    expect(await widthOf(byMethod('[data-testid="draft-tree-card"]', '.card-method', 'label'))).toBe('1px');
+    await expectExceptionWider(
+      byMethod('.tree-card', '.card-method', 'filter_cells'),
+      byMethod('[data-testid="draft-tree-card"]', '.card-method', 'summarize'),
+      byMethod('[data-testid="draft-tree-card"]', '.card-method', 'label'),
+    );
   });
 
   test('Descendants draws the strip and DRAFT METHOD pill; the draft step panel refuses the bundle', async ({ page }) => {

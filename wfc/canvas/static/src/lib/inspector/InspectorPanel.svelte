@@ -21,6 +21,7 @@
   import { DRAFT_VERSION, isDraftNode, nodeVersion, undeclaredParams, versionSwitch, versionTitle, withoutParam } from '../builder/nodeData.js';
   import { REVIEW_IN_REGISTRY, downstreamHelp, draftBanner, draftModeOf, stepsAfter } from '../builder/drafts.js';
   import { openDraftInRegistry, openVersionInRegistry } from '../shared/draftLinks.js';
+  import RefusalWords from '../builder/RefusalWords.svelte';
 
   // The canvas `nodes` store, whose deep field changes `updateNodeData`
   // makes in place (see `data` below). `renderTick.svelte.ts` owns the
@@ -209,7 +210,7 @@
         <div class="refusal-box" data-testid="inspector-refusals">
           <div class="refusal-head">&#10007; The server refused this step</div>
           <ul>
-            {#each data.refusals as line (line)}<li>{line}</li>{/each}
+            {#each data.refusals as line (line.message)}<li><RefusalWords {line} /></li>{/each}
           </ul>
           <div class="refusal-hint">Fix it in the pipeline, or in the method's files if the message says so, then Validate or Run again.</div>
         </div>

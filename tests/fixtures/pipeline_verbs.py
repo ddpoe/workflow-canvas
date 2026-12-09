@@ -80,7 +80,7 @@ def refusal_kinds() -> dict[str, tuple[str | dict | None, list[str]]]:
         "not an object": ("[1, 2]", ["not an object.json", "JSON object"]),
         "unregistered method": (ghost, ["Node 'ghost'",
                                         f"'{M}.missing' is not registered"]),
-        "Graph refusal": (dangling, ["unknown source node nowhere"]),
+        "Graph refusal": (dangling, ["Node 'fit'", "'nowhere' is not a node"]),
         "non-mapping param_sets": (fit_document(param_sets=["wide"]),
                                    ["'param_sets' must be a mapping"]),
         "undeclared variable": (variable, ["Unknown pipeline variable: 'nope'"]),

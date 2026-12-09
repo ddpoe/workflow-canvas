@@ -23,24 +23,6 @@ from .persistence import project_root as get_project_root
 # =============================================================================
 
 
-def _not_runnable_message(piece: str, reason: str, hint: str = "") -> str:
-    """Format the one-door run-readiness failure message for the CLI.
-
-    Args:
-        piece: The failing run-requirement (``"git"`` / ``"docker"``).
-        reason: A plain-language reason for the failure.
-        hint: Optional fix hint to append.
-
-    Returns:
-        A multi-line message pointing the user at ``wfc doctor``.
-    """
-    lines = [f"This project isn't ready to run — {reason}"]
-    if hint:
-        lines.append(f"  {hint}")
-    lines.append("Run `wfc doctor` to see all run-readiness checks.")
-    return "\n".join(lines)
-
-
 def _asker(*, assume_yes: bool, refusal: str, declined: str):
     """The question a unit's verb body asks, put through :mod:`wfc.confirm`.
 
@@ -84,17 +66,14 @@ def _docker_gate() -> str | None:
     """The Docker pre-gate ``register-env`` and ``run-pipeline`` ask first.
 
     ``docker build`` would otherwise fail with a raw subprocess error, so a
-    failing daemon probe is reframed into the one-door not-runnable message.
+    failing daemon probe is reframed into Execution's one not-ready wording.
 
     Returns:
         The message to print when the Docker probe fails, else ``None``.
     """
-    from .execution.readiness import check_docker
+    from .execution import docker_not_ready
 
-    dock = check_docker()
-    if dock.status == "fail":
-        return _not_runnable_message("docker", dock.message, dock.fix_hint)
-    return None
+    return docker_not_ready()
 
 
 def _cli_register_env(args) -> int:
@@ -105,16 +84,10 @@ def _cli_register_env(args) -> int:
     in as :func:`_docker_gate`. With ``--force`` (a rebuild of an existing
     env) the methods whose newest version uses the env are read from
     Registration here and passed in as a value, so Environments never
-    imports Registration. A failed read (a missing or uninitialized
-    database) counts as no dependants: the rebuild still works and the
-    listing is best-effort. ``delete-env`` differs: it refuses when it
-    cannot read the version lists.
-
-    Every version recording the env, with the image it recorded, is read
-    from the committed version lists and passed in the same way: when the
-    rebuilt image is one a version records and the interpreter differs,
-    Environments refuses. An unreadable list is passed on as the error,
-    and such an interpreter change is refused (fail closed).
+    imports Registration, together with every version recording the env
+    and the image it recorded: Registration's
+    :func:`~wfc.registration.rebuild_references`, which the canvas's
+    builds read too.
 
     Args:
         args: The parsed ``register-env`` arguments.
@@ -128,20 +101,11 @@ def _cli_register_env(args) -> int:
     recording: list[tuple[str, str]] = []
     recording_error: str | None = None
     if args.force and not args.dry_run:
-        from .registration import (
-            methods_whose_newest_version_uses_env,
-            version_fingerprints_recording_env,
-        )
-        try:
-            dependants = methods_whose_newest_version_uses_env(args.name)
-        except Exception:
-            dependants = []
-        try:
-            recording = version_fingerprints_recording_env(args.name)
-        except ValueError as exc:
-            recording_error = str(exc)
-        except RuntimeError:
-            pass  # no project: the verb reports it
+        from .registration import rebuild_references
+
+        references = rebuild_references(args.name)
+        dependants, recording = references.dependants, references.recording
+        recording_error = references.recording_error
 
     return verbs.register_env(
         args.name,
@@ -161,6 +125,7 @@ def _cli_register_env(args) -> int:
         recording_versions=recording,
         recording_read_error=recording_error,
         no_push=getattr(args, "no_push", False),
+        verbose=getattr(args, "verbose", False),
     )
 
 
@@ -379,6 +344,115 @@ def _cli_prune_envs(args) -> int:
     return result.exit_code
 
 
+def _cli_sessions(args) -> int:
+    """``wfc sessions``: print the project's sessions, as text or one JSON object.
+
+    The listing and its words are Environments'
+    (:func:`wfc.environments.list_sessions`,
+    :func:`wfc.environments.listing_lines`,
+    :func:`wfc.environments.session_items`). Sessions that cannot be listed
+    print :func:`wfc.environments.listing_failed_text` on stderr (under
+    ``--json`` also ``{"ok": false, ...}``).
+
+    Args:
+        args: The parsed ``sessions`` arguments (``as_json``).
+
+    Returns:
+        0 when the sessions were listed (none included); 1 outside a project
+        or when they could not be listed.
+    """
+    from . import cli_render as render
+    from .environments import (
+        ContainerQueryError,
+        list_sessions,
+        listing_failed_text,
+        listing_lines,
+        session_items,
+    )
+
+    try:
+        project_dir = get_project_root()
+    except RuntimeError as exc:
+        return render.fail(f"No wfc project found: {exc}", as_json=args.as_json)
+    try:
+        sessions = list_sessions(project_dir)
+    except ContainerQueryError as exc:
+        return render.fail(listing_failed_text(exc), as_json=args.as_json)
+    if args.as_json:
+        render.print_items(session_items(sessions))
+    else:
+        print("\n".join(listing_lines(sessions)))
+    return 0
+
+
+def _cli_close_sessions(args) -> int:
+    """``wfc close-sessions``: print the plan, confirm, close what it lists.
+
+    The plan, the apply and their words are Environments'
+    (:func:`wfc.environments.plan_close_sessions`,
+    :func:`wfc.environments.apply_close_sessions`). A refused plan (no form
+    or two, an id naming no session or several, the sessions not listed)
+    prints its text and closes nothing. Nothing to close prints so and asks
+    nothing. Otherwise ``Proceed?`` goes through :mod:`wfc.confirm`: no
+    terminal and no ``--yes`` refuses, and a no (or Ctrl-C at the question)
+    closes nothing. Ctrl-C during the apply ends with one line
+    (:func:`wfc.environments.sessions.close_interrupted_text`): the close
+    was interrupted, which planned sessions are still running and the
+    command that finishes it.
+
+    Args:
+        args: The parsed ``close-sessions`` arguments (``ids``,
+            ``disconnected``, ``all_sessions``, ``assume_yes``).
+
+    Returns:
+        0 when nothing was to be closed or everything listed was closed or
+        left alone; 1 outside a project, on a refused, declined or
+        unconfirmable plan, or when a session could not be closed; 130
+        when Ctrl-C interrupted the apply.
+    """
+    from .confirm import ConfirmationRequired, confirm
+    from .environments import CloseSessionsRefused, apply_close_sessions, plan_close_sessions
+    from .environments.sessions import (
+        CLOSE_NEEDS_CONFIRMATION,
+        NOTHING_CLOSED,
+        close_interrupted_text,
+    )
+
+    try:
+        project_dir = get_project_root()
+    except RuntimeError as exc:
+        print(f"ERROR: No wfc project found: {exc}", file=sys.stderr)
+        return 1
+    try:
+        plan = plan_close_sessions(project_dir, ids=args.ids or (),
+                                   disconnected=args.disconnected,
+                                   all_sessions=args.all_sessions)
+    except CloseSessionsRefused as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    print("\n".join(plan.lines()))
+    if not plan.to_close:
+        return 0
+    try:
+        if not confirm("Proceed?", assume_yes=args.assume_yes,
+                       refusal=ConfirmationRequired(CLOSE_NEEDS_CONFIRMATION)):
+            print(NOTHING_CLOSED)
+            return 1
+    except ConfirmationRequired as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print(f"\n{NOTHING_CLOSED}")
+        return 1
+    try:
+        result = apply_close_sessions(plan)
+    except KeyboardInterrupt:
+        print(close_interrupted_text(plan), file=sys.stderr)
+        return 130  # the shell's exit status for Ctrl-C
+    print("\n".join(result.lines()))
+    return result.exit_code
+
+
 #: The guide page that matches GitHub's package pages to what wfc records.
 _GITHUB_IMAGES_GUIDE_PAGE = "how-to/see-your-images-on-github.html"
 
@@ -536,6 +610,60 @@ def _cli_runs(args) -> int:
     render.print_table(RUNS_COLUMNS, (
         (i["run"], i["pipeline_name"] or i["pipeline_id"], i["node_id"],
          i["method"], i["sample"], i["status"]) for i in items))
+    return 0
+
+
+#: ``wfc pipelines``' column headings, in print order.
+PIPELINES_COLUMNS = ("PIPELINE", "NAME", "STATUS", "STARTED", "STEPS")
+
+#: How many pipelines ``wfc pipelines`` lists when ``--limit`` is not given.
+PIPELINES_DEFAULT_LIMIT = 50
+
+
+def _cli_pipelines(args) -> int:
+    """``wfc pipelines``: print each pipeline's id, name, status, start and steps done.
+
+    The rows are Execution's :func:`wfc.execution.pipeline_list.list_pipelines`,
+    the list History's pipelines route reads, with the same filters, newest
+    first; STEPS is the steps that completed of those the frozen document
+    expects (``?`` without one). ``--json`` prints the same rows as items.
+    Nothing is written, so nothing is confirmed.
+
+    Args:
+        args: The parsed ``pipelines`` arguments (``status``, ``pipeline_id``,
+            ``method``, ``sample``, ``limit``, ``as_json``).
+
+    Returns:
+        0 whenever there is a project, with or without pipelines; 1 outside
+        one, or when a filter is refused.
+    """
+    from . import cli_render as render
+    from .execution.pipeline_list import ListFilters, list_pipelines, newest_first
+
+    try:
+        project_dir = get_project_root()
+    except RuntimeError as exc:
+        return render.fail(f"No wfc project found: {exc}", as_json=args.as_json)
+    try:
+        filters = ListFilters(status=args.status, pipeline=args.pipeline_id,
+                              method=args.method, sample=args.sample,
+                              limit=args.limit)
+    except ValueError as exc:
+        return render.fail(str(exc), as_json=args.as_json)
+    listings = newest_first(list_pipelines(project_dir, filters))
+    items = [{"pipeline_id": p.pipeline_id, "name": p.name, "status": p.status,
+              "started_at": p.started_at, "done": p.done, "expected": p.expected}
+             for p in listings]
+    if args.as_json:
+        render.print_items(items)
+        return 0
+    if not items:
+        print("No pipelines.")
+        return 0
+    render.print_table(PIPELINES_COLUMNS, (
+        (i["pipeline_id"], i["name"], i["status"], i["started_at"],
+         f"{i['done']}/{i['expected'] if i['expected'] is not None else '?'}")
+        for i in items))
     return 0
 
 
@@ -770,27 +898,87 @@ def _cli_run_method(parser: argparse.ArgumentParser, args) -> int:
 def _cli_run_pipeline(args) -> int:
     """``wfc run-pipeline``: run a pipeline file through :func:`wfc.execution.run_pipeline`.
 
-    Refusals and a failed run print as :func:`_launch` says.
+    Refusals and a failed run print as :func:`_launch` says. With
+    ``--detach`` every check runs here and a refusal prints the same lines;
+    a pipeline that passes is started in a process of its own
+    (:func:`wfc.execution.start_detached_pipeline`) and the command returns,
+    printing the pipeline's id and log directory (with ``--json``, only
+    ``{ok, pipelineId, logDir}``). The hidden ``--pipeline-id`` is how that
+    process runs the pipeline under the id the terminal printed, its output
+    captured to the log directory.
 
     Args:
         args: The parsed ``run-pipeline`` arguments.
 
     Returns:
-        0 when the pipeline ran; 1 when Docker is down, the document is
-        refused, or the run failed.
+        0 when the pipeline ran (or, detached, was started); 1 when Docker is
+        down, the document is refused, the run failed, or ``--json`` came
+        without ``--detach``.
     """
-    def launch() -> None:
+    if args.as_json and not args.detach:
+        # --json shapes only a detached start's answer; a foreground run's
+        # output is its progress lines, so the flag is refused, not ignored.
+        print("ERROR: --json goes with --detach (it prints the started "
+              "pipeline's {ok, pipelineId, logDir}); a foreground run prints its "
+              "progress. Add --detach, or drop --json.", file=sys.stderr)
+        return 1
+    if args.detach:
+        started: list = []
+
+        def rerun_argv(pipeline_id: str, root: str) -> list[str]:
+            # This verb again, under the minted id, with the switches given.
+            argv = [sys.executable, "-m", "wfc", "run-pipeline",
+                    "--pipeline", str(Path(args.pipeline).resolve()),
+                    "--project-root", root, "--pipeline-id", pipeline_id,
+                    "--cores", str(args.cores)]
+            if args.snakefile:
+                argv += ["--snakefile", str(Path(args.snakefile).resolve())]
+            if not args.archive:
+                argv.append("--no-archive")
+            if args.keep_going:
+                argv.append("--keep-going")
+            return argv
+
+        def launch() -> None:
+            from .execution import start_detached_pipeline
+            started.append(start_detached_pipeline(
+                args.pipeline, rerun_argv, project_root=args.project_root))
+
+        if args.as_json:
+            # Only the JSON goes to stdout: the checks' notice lines go to stderr.
+            with contextlib.redirect_stdout(sys.stderr):
+                code = _launch(args, launch)
+        else:
+            code = _launch(args, launch)
+        if code != 0:
+            return code
+        detached = started[0]
+        if args.as_json:
+            print(json.dumps({"ok": True, "pipelineId": detached.pipeline_id,
+                              "logDir": str(detached.log_dir)}))
+        else:
+            print(f"Started pipeline {detached.pipeline_id}; its output goes to "
+                  f"{detached.log_dir}. Cancel it with `wfc cancel "
+                  f"{detached.pipeline_id}`.")
+        return 0
+
+    def launch_here() -> None:
         from .execution import run_pipeline
         run_pipeline(
             pipeline_path=args.pipeline,
             project_root=args.project_root,
             cores=args.cores,
             snakefile_path=args.snakefile,
+            pipeline_id=args.pipeline_id,
+            # The detached process: its output goes to the log directory.
+            capture_output=args.pipeline_id is not None,
+            # ...and the terminal puts it on record for it as it starts it.
+            reserved=args.pipeline_id is not None,
             archive=args.archive,
             keep_going=args.keep_going,
         )
 
-    return _launch(args, launch)
+    return _launch(args, launch_here)
 
 
 def _launch(args, launch: Callable[[], None]) -> int:
@@ -974,14 +1162,16 @@ def _cli_cancel(args) -> int:
 
     Returns:
         0 when the pipeline was cancelled; 1 outside a project, for an
-        unknown pipeline, on a declined or unconfirmable cancel, or when the
-        record cannot be read or written.
+        unknown pipeline, on a declined or unconfirmable cancel, when the
+        record cannot be read or written, or when the engine's kill was refused.
     """
     from .confirm import ConfirmationRequired, confirm
     from .execution import (
+        ENGINE_NOT_STOPPED_HINT,
         PipelineRecordError,
         UnknownPipelineError,
         cancel_recorded_pipeline,
+        engine_not_stopped_message,
         read_pipeline_record,
     )
     from .persistence import list_runs
@@ -1026,6 +1216,12 @@ def _cli_cancel(args) -> int:
     except PipelineRecordError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
+    if outcome.kill_refused:
+        # The kill's own line, printed above, says why.
+        hint = ENGINE_NOT_STOPPED_HINT.rstrip(".")
+        print(f"ERROR: {engine_not_stopped_message(pipeline_id)}\n"
+              f"{hint}: `wfc cancel {pipeline_id}`.", file=sys.stderr)
+        return 1
     print("\n".join(_cancel_result_lines(outcome)))
     return 0
 
@@ -1053,6 +1249,64 @@ def _export_plan_lines(plan) -> list[str]:
     return lines
 
 
+#: The read-only note ``wfc cache pull`` prints on stderr, for each form.
+#: Only a run's outputs have a command that makes a writable copy
+#: (``wfc export --dest`` takes ``--run``); a sample's note says no more
+#: than that the copy is read-only.
+_PULL_NOTE = {
+    "sample": "Read-only paths: read them, don't modify them.",
+    "run": "Read-only paths: read them, don't modify them; `wfc export --dest` "
+           "makes a writable copy.",
+}
+
+
+def _cli_cache_pull(args, run: int | str | None) -> int:
+    """``wfc cache pull``: make samples or a run's outputs local and print their read-only paths.
+
+    The bodies are Storage's :func:`wfc.storage.pull_samples` (``--sample``)
+    and Export's :func:`wfc.export.export_paths` (``--run``, the function
+    ``wfc export --path`` answers with; no ``--slot`` means every output).
+    Both make every requested entry local before answering, so a refusal
+    prints nothing on stdout. stdout carries only paths, one line for one
+    entry and a ``name<TAB>path`` line each when the request can name
+    several; the read-only note (:data:`_PULL_NOTE`, worded for the form)
+    goes to stderr. Nothing a user keeps is written, so nothing is
+    confirmed.
+
+    Args:
+        args: The parsed ``cache pull`` arguments (``samples``, ``slot``).
+        run: ``--run``'s value (a run id or a draft string), or None with
+            ``--sample``.
+
+    Returns:
+        0 when every path is printed; 1 outside a project or on a refusal.
+    """
+    from .export import ExportPathError, export_paths
+    from .storage import ResolveOutputError, UnknownSampleError, pull_samples
+
+    try:
+        project_dir = get_project_root()
+    except RuntimeError as exc:
+        print(f"ERROR: No wfc project found: {exc}", file=sys.stderr)
+        return 1
+    try:
+        if run is None:
+            paths = pull_samples(project_dir, args.samples)
+            several = len(args.samples) > 1
+        else:
+            paths = [(p.slot, p.path) for p in
+                     export_paths(run, args.slot, export_all=args.slot is None)]
+            several = args.slot is None
+    except (ExportPathError, ResolveOutputError, UnknownSampleError,
+            ValueError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    print(_PULL_NOTE["sample" if run is None else "run"], file=sys.stderr)
+    for name, path in paths:
+        print(f"{name}\t{path}" if several else str(path))
+    return 0
+
+
 def _cli_export_run(args) -> int:
     """``wfc export-run``: print the plan, refuse or confirm, then write the zip.
 
@@ -1074,7 +1328,7 @@ def _cli_export_run(args) -> int:
         written.
     """
     from .confirm import ConfirmationRequired, confirm
-    from .run_bundle import ExportRefusedError, out_refusal, plan_export, write_bundle
+    from .run_bundle import ExportRefusedError, export_reasons, plan_export, write_bundle
 
     try:
         project_dir = get_project_root()
@@ -1085,10 +1339,7 @@ def _cli_export_run(args) -> int:
                        with_outputs=args.with_outputs, with_image=args.with_image)
     print("\n".join(_export_plan_lines(plan)))
 
-    reasons = [r.reason for r in plan.refusals]
-    refused_out = out_refusal(args.out)
-    if refused_out is not None:
-        reasons.append(refused_out)
+    reasons = export_reasons(plan, args.out)
     if reasons:
         print("ERROR: the bundle cannot be complete:", file=sys.stderr)
         for reason in reasons:
@@ -1157,45 +1408,20 @@ class _VersionAction(argparse.Action):
         parser.exit()
 
 
-def _dev_loop_variables(env_name: str) -> dict[str, str]:
-    """Build a dev-loop container's variables with Execution's one builder.
-
-    ``PYTHONUNBUFFERED=1``, and the env's own ``bin`` first on ``PATH`` (from
-    the env's current image, as Environments reads it), so ``python`` in the
-    container is the interpreter a step of that env runs under. The dev loop
-    is handed the values; Environments never imports Execution. When the
-    project or the env cannot be read the ``bin`` is left out: the dev loop
-    then refuses the env itself, naming why.
-
-    Args:
-        env_name: The env the dev-loop command launches.
-
-    Returns:
-        ``{name: value}`` for :func:`wfc.environments.dev_loop.shell`,
-        ``exec_`` and ``jupyter``.
-    """
-    from .environments import CaptureError, version_bin_dir
-    from .environments import get as get_env
-    from .execution.container_vars import container_variables
-
-    env_bin: str | None = None
-    try:
-        root = get_project_root()
-        record = get_env(env_name, root)
-        if record is not None:
-            env_bin = version_bin_dir(env_name, record.env_fingerprint, root)
-    except (RuntimeError, ValueError, CaptureError):
-        env_bin = None
-    return container_variables(env_bin=env_bin)
-
-
 # =============================================================================
 # Trying a method folder: wfc try, wfc shell|jupyter --method
 # =============================================================================
 
 
-class _TryRefused(Exception):
-    """A try or a wired session is refused before anything runs; the message says why."""
+def _env_flag(parser: argparse.ArgumentParser) -> None:
+    """Add ``--env NAME`` to a dev-loop verb: the same session as the positional.
+
+    Args:
+        parser: The ``jupyter``, ``shell`` or ``exec`` parser.
+    """
+    parser.add_argument("--env", dest="env_flag", default=None, metavar="NAME",
+                        help="The env, as the positional names it (not both, "
+                             "and not with --method)")
 
 
 def _method_input_flags(*, try_verb: bool = False) -> argparse.ArgumentParser:
@@ -1216,10 +1442,17 @@ def _method_input_flags(*, try_verb: bool = False) -> argparse.ArgumentParser:
                        help="The module the method belongs to (required"
                             + ("" if try_verb else " with --method")
                             + "); the folder becomes that module's draft")
-    flags.add_argument("--sample", required=try_verb, default=None,
-                       help=("The sample the step runs as (required); "
-                             if try_verb else "The sample ")
-                            + "read into the one input no parent entry feeds")
+    if try_verb:
+        flags.add_argument("--sample", required=True, default=None,
+                           help="The sample the step runs as (required); read "
+                                "into the one input no parent entry feeds")
+    else:
+        flags.add_argument("--sample", action="append", default=None,
+                           help="A sample: with --method, the one read into the "
+                                "input no parent entry feeds; with an env alone, "
+                                "repeatable, each in WFC_SAMPLE_PATHS, a JSON "
+                                "object of {name: path}. The path is the sample's read "
+                                "copy, which no pipeline's end removes")
     flags.add_argument("--params", default=None, help="JSON string of parameters")
     flags.add_argument("--parent-run-id", action="append", default=None,
                        help="One parent entry per use: input:output:run or "
@@ -1227,94 +1460,6 @@ def _method_input_flags(*, try_verb: bool = False) -> argparse.ArgumentParser:
                             "string (draft:<module>.<method>/<node>@<sample>, "
                             "as `wfc runs` lists it)")
     return flags
-
-
-class _MethodInputs:
-    """A method folder with its inputs, as the shared flags gave them.
-
-    Attributes:
-        folder: The method folder, absolute.
-        method: The method's name (the folder's name).
-        module: The module.
-        contract: ``method.yaml`` as Contracts parsed it.
-        env: The env ``method.yaml`` names (registered).
-        env_record: That env's registered record.
-        params: The parameters.
-        entries: The parent entries as typed.
-        parsed: The parsed entries.
-        sample: The sample, or ``None``.
-    """
-
-    def __init__(self, args, root: Path) -> None:
-        from .contracts import parse_method_yaml
-        from .environments import get as get_env
-        from .execution.parents import parse_parent_entries
-
-        self.folder = Path(args.method_dir).resolve()
-        self.method = self.folder.name
-        if not args.module:
-            raise _TryRefused("--module is required: the folder becomes a draft "
-                              "of a method in that module.")
-        self.module = args.module
-        try:
-            contract = parse_method_yaml(self.folder)
-        except (ValueError, OSError) as exc:
-            raise _TryRefused(f"{self.folder}/method.yaml cannot be read: {exc}") from exc
-        if contract is None:
-            raise _TryRefused(f"{self.folder} has no method.yaml; pick the method "
-                              f"folder that holds it.")
-        self.contract = contract
-        self.env = str(contract.get("env") or "")
-        try:
-            record = get_env(self.env, root) if self.env else None
-        except ValueError as exc:
-            raise _TryRefused(str(exc)) from exc
-        if record is None:
-            raise _TryRefused(
-                f"{self.folder.name}'s method.yaml names env '{self.env}', which is "
-                f"not registered. Register it first (`wfc register-env "
-                f"{self.env or '<name>'} --help`); nothing was added or run.")
-        self.env_record = record
-        try:
-            self.params = json.loads(args.params) if args.params else {}
-        except ValueError as exc:
-            raise _TryRefused(f"--params is not JSON: {exc}") from exc
-        if not isinstance(self.params, dict):
-            raise _TryRefused("--params must be a JSON object of parameter values.")
-        self.entries = list(args.parent_run_id or [])
-        try:
-            self.parsed = parse_parent_entries(self.entries, step=self.method,
-                                               allow_drafts=True)
-        except ValueError as exc:
-            raise _TryRefused(str(exc)) from exc
-        self.sample = args.sample
-
-
-def _use_draft(inputs: _MethodInputs, root: Path):
-    """Use the method's draft, adding the folder as it when it has none; say which.
-
-    Returns:
-        The draft's pointer.
-
-    Raises:
-        _TryRefused: The module is not registered, or the method's draft is
-            another folder's (named).
-    """
-    from .registration import DraftRefusedError, add_draft, plan_draft
-
-    try:
-        plan = plan_draft(inputs.module, inputs.folder, root)
-    except DraftRefusedError as exc:
-        raise _TryRefused(str(exc)) from exc
-    qualified = f"{inputs.module}.{inputs.method}"
-    if plan.existing is not None:
-        print(f"Uses {qualified}'s draft, from {plan.folder}.")
-        return plan.existing
-    print(f"Adds {plan.folder} as the draft of {qualified}. {plan.message}")
-    try:
-        return add_draft(inputs.module, inputs.folder, root)
-    except DraftRefusedError as exc:
-        raise _TryRefused(str(exc)) from exc
 
 
 def _cli_try(args) -> int:
@@ -1341,6 +1486,7 @@ def _cli_try(args) -> int:
     """
     from . import cli_render as render
     from .execution.draft import draft_run_label, read_draft_run, spell_draft_ref
+    from .execution.session import MethodInputs, SessionRefusedError, use_draft
     from .execution.try_run import TryRefusedError, TryRequest, run_try
 
     as_json = args.as_json
@@ -1353,11 +1499,15 @@ def _cli_try(args) -> int:
     lines_to = contextlib.redirect_stdout(sys.stderr) if as_json else contextlib.nullcontext()
     try:
         with lines_to:
-            inputs = _MethodInputs(args, root)
+            inputs = MethodInputs(method_dir=args.method_dir, module=args.module,
+                                  params=args.params,
+                                  parent_entries=args.parent_run_id,
+                                  sample=args.sample, root=root)
+            assert inputs.sample is not None  # try's --sample is a required flag
             docker_down = _docker_gate()
             if docker_down:
-                raise _TryRefused(docker_down)
-            pointer = _use_draft(inputs, root)
+                raise SessionRefusedError(docker_down)
+            pointer = use_draft(inputs, root)
             previous = read_draft_run(inputs.module, inputs.method, root)
 
             def _replaces() -> None:
@@ -1369,7 +1519,7 @@ def _cli_try(args) -> int:
                 folder=Path(pointer.folder), params=inputs.params,
                 sample=inputs.sample, parent_entries=inputs.entries),
                 root, on_start=_replaces)
-    except (_TryRefused, TryRefusedError) as exc:
+    except (SessionRefusedError, TryRefusedError) as exc:
         return render.fail(str(exc), as_json=as_json)
     if outcome.refusal is not None:
         return render.fail(outcome.refusal, as_json=as_json)
@@ -1454,105 +1604,72 @@ def _cli_delete_draft(args) -> int:
     return 0
 
 
-def _session_inputs(inputs: _MethodInputs, root: Path) -> dict[str, list[str]]:
-    """Each input's host paths for a wired session: parent entries, then the sample.
+def _session_env_name(args, kind: str) -> tuple[str | None, str | None]:
+    """Return the env a dev-loop verb names, from its positional or ``--env``.
 
-    The sample feeds the one input no parent entry feeds, by Contracts'
-    rule (the one ``wfc try`` uses).
-
-    Raises:
-        _TryRefused: An entry or the sample cannot be read, or the sample
-            could feed several inputs (named).
-    """
-    from .execution.draft import draft_step_output
-    from .storage import ResolveOutputError, restore_sample, sample_data_path
-
-    paths: dict[str, list[str]] = {}
-    for entry in inputs.parsed:
-        if entry.draft is not None:
-            found = draft_step_output(entry.draft, entry.source_slot, root)
-            if found.path is None:
-                raise _TryRefused(f"input '{entry.input_slot}' from {entry.draft}: "
-                                  f"{found.refusal}")
-            located = found.path
-        else:
-            from .storage import resolve_input
-            try:
-                located = resolve_input(run_id=entry.run_id, slot=entry.source_slot)
-            except (ResolveOutputError, Exception) as exc:  # noqa: BLE001
-                raise _TryRefused(f"input '{entry.input_slot}' from run "
-                                  f"{entry.run_id}: {exc}") from exc
-            if not located:
-                raise _TryRefused(f"input '{entry.input_slot}': run {entry.run_id} "
-                                  f"has no such output.")
-        paths.setdefault(entry.input_slot, []).append(str(located))
-    slot = None
-    if inputs.sample:
-        from .contracts import SampleInputError, sample_input
-        from .execution.try_run import FEED_THE_OTHERS
-        try:
-            slot = sample_input(f"{inputs.module}.{inputs.method}",
-                                inputs.contract.get("inputs"),
-                                {entry.input_slot for entry in inputs.parsed})
-        except SampleInputError as exc:
-            raise _TryRefused(f"{exc} {FEED_THE_OTHERS}") from exc
-    if slot is not None:
-        try:
-            restore_sample(inputs.sample, project_root=root)
-            data = sample_data_path(root, inputs.sample)
-        except (Exception, SystemExit) as exc:  # noqa: BLE001 - named for the user
-            raise _TryRefused(f"sample '{inputs.sample}' cannot be read: {exc}") from exc
-        paths.setdefault(slot, []).append(str(data))
-    return paths
-
-
-def _session_variables(args, root: Path) -> tuple[str, dict[str, str]]:
-    """The env and the variables of a wired ``wfc shell|jupyter --method`` session.
-
-    The env comes from ``method.yaml``. The session's run folder is the
-    draft's session scratch (emptied now, never a draft run); the step's
-    ``WFC_*`` values, the declared names, ``PYTHONUNBUFFERED`` and the env's
-    ``bin`` come from Execution's one builder, with container paths, so
-    ``RunContext()`` constructs in the container.
+    Args:
+        args: The parsed arguments.
+        kind: ``"shell"``, ``"jupyter"`` or ``"exec"``.
 
     Returns:
-        ``(env name, variables)``.
-
-    Raises:
-        _TryRefused: Why the session cannot start (nothing was started).
+        ``(env name or None, refusal or None)``: both forms typed, or an env
+        beside ``--method``, is a refusal.
     """
-    import shutil
+    positional, flag = args.env, getattr(args, "env_flag", None)
+    if positional is not None and flag is not None:
+        return None, (f"wfc {kind} takes the env as a positional or as --env "
+                      f"NAME, not both.")
+    env = flag if flag is not None else positional
+    if env is not None and getattr(args, "method_dir", None) is not None:
+        return None, (f"wfc {kind} takes an env name or --method <dir> --module "
+                      f"<module>, not both.")
+    if (env is None and getattr(args, "method_dir", None) is None
+            and getattr(args, "notebook", None) is None):
+        return None, (f"wfc {kind} takes an env name or --method <dir> --module "
+                      f"<module>.")
+    return env, None
 
-    from .contracts import declared_names
-    from .environments import version_bin_dir
-    from .execution.container_vars import container_variables, step_variables
 
-    inputs = _MethodInputs(args, root)
-    pointer = _use_draft(inputs, root)
-    session = layout.draft_session_dir(root, pointer.module, pointer.method)
-    if session.exists():
-        shutil.rmtree(session)
-    session.mkdir(parents=True)
-    print(f"Outputs go to {session}, emptied at each session start; they are "
-          f"never a draft run.")
-    slot_paths = _session_inputs(inputs, root)
-    env_bin = version_bin_dir(inputs.env, inputs.env_record.env_fingerprint, root)
-    step = step_variables(run_id="session", run_dir=str(session.resolve()),
-                          sample=inputs.sample or "", params=inputs.params,
-                          node_id=inputs.method, pipeline_id="session",
-                          variant="default", slot_paths=slot_paths)
-    declared = declared_names(inputs.contract.get("inputs"),
-                              inputs.contract.get("outputs"))
-    mounts = layout.mount_table(root, layout.dvc_cache_dir(root))
-    return inputs.env, container_variables(step=step, declared=declared,
-                                           env_bin=env_bin, mounts=mounts)
+def _run_dev_session(args, kind: str, env: str | None, cmd=()) -> int:
+    """Run the session a dev-loop verb asks for through Execution's one entry.
+
+    :func:`~wfc.execution.session.run_session` merges ``--notebook``'s saved
+    setup (``wfc jupyter``), runs the session read service for as long as
+    the container runs, composes the session and launches it.
+
+    Returns:
+        The container's exit code, or 1 after printing why it was refused.
+    """
+    from .execution.session import SessionRefusedError, SessionRequest, run_session
+
+    request = SessionRequest(
+        env=env, method_dir=getattr(args, "method_dir", None),
+        module=getattr(args, "module", None),
+        samples=tuple(getattr(args, "sample", None) or ()),
+        params=getattr(args, "params", None),
+        parent_entries=tuple(getattr(args, "parent_run_id", None) or ()),
+        notebook_dir=getattr(args, "notebook_dir", None))
+    try:
+        root = get_project_root()
+        return run_session(kind, request, root, notebook=getattr(args, "notebook", None),
+                           port=getattr(args, "port", None), cmd=cmd,
+                           verbose=bool(getattr(args, "verbose", False)),
+                           open_browser=not getattr(args, "no_open", False))
+    except RuntimeError as exc:
+        print(f"ERROR: No wfc project found: {exc}", file=sys.stderr)
+    except SessionRefusedError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+    return 1
 
 
 def _cli_dev_session(args, kind: str) -> int:
     """``wfc shell`` / ``wfc jupyter``: an env, or a method folder wired as a step.
 
-    ``<env>`` alone is unchanged. ``--method <dir> --module <m>`` takes
+    ``<env>`` (or ``--env NAME``) opens the env, with each ``--sample``'s
+    read copy in ``WFC_SAMPLE_PATHS``. ``--method <dir> --module <m>`` takes
     ``wfc try``'s input flags and gives the container a step's variables.
+    Execution's :func:`~wfc.execution.session.run_session` composes the
+    session, runs its read service and has the dev loop launch it.
 
     Args:
         args: The parsed arguments.
@@ -1561,31 +1678,35 @@ def _cli_dev_session(args, kind: str) -> int:
     Returns:
         The container's exit code, or 1 when refused.
     """
-    from .environments import dev_loop
-
-    if (args.env is None) == (args.method_dir is None):
-        print(f"ERROR: wfc {kind} takes an env name or --method <dir> --module "
-              f"<module>, not both.", file=sys.stderr)
+    env, refusal = _session_env_name(args, kind)
+    if refusal is not None:
+        print(f"ERROR: {refusal}", file=sys.stderr)
         return 1
-    if args.method_dir is None:
-        if any((args.module, args.sample, args.params, args.parent_run_id)):
-            print("ERROR: --module, --sample, --params and --parent-run-id need "
-                  "--method <dir>.", file=sys.stderr)
-            return 1
-        env, variables = args.env, _dev_loop_variables(args.env)
+    return _run_dev_session(args, kind, env)
+
+
+def _cli_exec(args) -> int:
+    """``wfc exec``: run a command in a container of an env.
+
+    With ``--env NAME`` every positional is the command; otherwise the first
+    is the env and the rest the command.
+
+    Args:
+        args: The parsed ``exec`` arguments.
+
+    Returns:
+        The command's exit code, or 1 when refused.
+    """
+    if args.env_flag is not None:
+        env = args.env_flag
+        cmd = ([args.env] if args.env is not None else []) + list(args.cmd or [])
     else:
-        try:
-            root = get_project_root()
-            env, variables = _session_variables(args, root)
-        except RuntimeError as exc:
-            print(f"ERROR: No wfc project found: {exc}", file=sys.stderr)
-            return 1
-        except _TryRefused as exc:
-            print(f"ERROR: {exc}", file=sys.stderr)
-            return 1
-    if kind == "jupyter":
-        return dev_loop.jupyter(env, port=args.port, variables=variables)
-    return dev_loop.shell(env, variables=variables)
+        env, cmd = args.env, list(args.cmd or [])
+    if env is None:
+        print("ERROR: wfc exec takes an env name (or --env NAME) and a command.",
+              file=sys.stderr)
+        return 1
+    return _run_dev_session(args, "exec", env, cmd)
 
 
 class _HelpFormatter(argparse.HelpFormatter):
@@ -1817,6 +1938,14 @@ def build_parser() -> argparse.ArgumentParser:
     rp.add_argument("--pipeline", required=True,
                     help="Path to the pipeline JSON file")
     launch_switches(rp)
+    rp.add_argument("--detach", action="store_true", default=False,
+                    help="Check the pipeline here, then run it in a process of "
+                         "its own and return; its output goes to the "
+                         "pipeline's log directory")
+    rp.add_argument("--json", action="store_true", default=False, dest="as_json",
+                    help="With --detach: print only {ok, pipelineId, logDir}")
+    # The id a detached run's own process runs under; set by --detach only.
+    rp.add_argument("--pipeline-id", default=None, help=argparse.SUPPRESS)
 
     rm = sub.add_parser(
         "run-method",
@@ -1854,15 +1983,30 @@ def build_parser() -> argparse.ArgumentParser:
                    "draftRefusals) as one JSON object")
 
     # -- canvas --
-    cv = sub.add_parser("canvas", help="Launch the workflow canvas web UI")
+    cv = sub.add_parser("canvas", help="Open the wfc canvas for this project: prints one "
+                                       "link, opens it in your browser, and runs until "
+                                       "Ctrl+C.")
     cv.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
     cv.add_argument("--port", type=int, default=8500, help="Bind port (default: 8500)")
     cv.add_argument("--reload", action="store_true",
                     help="Restart the server when wfc's source changes (for wfc development)")
+    cv.add_argument("--verbose", action="store_true",
+                    help="Show the server's own log in this window: its startup lines and "
+                         "every request (hidden by default; warnings and errors always "
+                         "show).")
+    cv.add_argument("--no-open", action="store_true",
+                    help="Print the link and do not open the browser.")
     cv.add_argument("--project-root", default=None,
                     help="Project directory to serve (default: the project "
                          "containing the current directory). It must contain "
                          ".wfc/wfc.db.")
+
+    # -- mcp --
+    mc = sub.add_parser("mcp", help="Serve this project's canvas to an AI agent over MCP "
+                                    "(stdio; an agent's MCP settings start it)")
+    mc.add_argument("--project-root", default=None,
+                    help="Project directory (default: the project containing the "
+                         "current directory)")
 
     # -- run-step --
     rs_cmd = sub.add_parser("run-step", help=argparse.SUPPRESS,
@@ -1938,7 +2082,8 @@ def build_parser() -> argparse.ArgumentParser:
         "register-env",
         help="Build a container image for an env and register it in "
              ".wfc/envs.json. Accepts a positional typed-spec "
-             "(conda:<env> / pixi:<proj>:<env>) to capture from a live "
+             "(conda:<env> / pixi:<proj>:<env> / uv:<folder>) to capture "
+             "from a live "
              "env, --from <path> to copy a source file, or "
              "--backend byo --image for a bring-your-own image.",
         epilog=(
@@ -1953,8 +2098,9 @@ def build_parser() -> argparse.ArgumentParser:
     re_cmd.add_argument("name", help="Env name (key in .wfc/envs.json)")
     re_cmd.add_argument(
         "spec", nargs="?", default=None,
-        help="Local env to capture: conda:<env>, pixi:<name> or "
-             "pixi:<proj>:<env>. Cannot be combined with --backend or "
+        help="Local env to capture: conda:<env>, pixi:<name>, "
+             "pixi:<proj>:<env> or uv:<folder> (a uv project folder). "
+             "Cannot be combined with --backend or "
              "--from.",
     )
     re_cmd.add_argument(
@@ -2017,6 +2163,11 @@ def build_parser() -> argparse.ArgumentParser:
              "later. Without it the image is pushed before the env is "
              "recorded.",
     )
+    re_cmd.add_argument(
+        "--verbose", action="store_true",
+        help="Print the build's whole output as it arrives (the spinner is "
+             "off). The log keeps it either way.",
+    )
 
     # -- push-env --
     pe_cmd = sub.add_parser(
@@ -2059,6 +2210,35 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Stop what is listed without asking. With no "
                              "terminal and no --yes, nothing is stopped.")
 
+    # -- sessions --
+    _json_flag(sub.add_parser(
+        "sessions",
+        help="List the sessions (wfc jupyter, shell, exec) running for this "
+             "project: an id for each, what it opened, when it started, and "
+             "whether it is connected or disconnected.",
+    ), "Print the sessions as one JSON object.")
+
+    # -- close-sessions --
+    cs_cmd = sub.add_parser(
+        "close-sessions",
+        help="Close sessions of this project: the ones named by id (from `wfc "
+             "sessions`), every disconnected one (--disconnected), or all of "
+             "them (--all). Lists what it will close and asks first; changes "
+             "not saved in an open notebook are lost.",
+    )
+    cs_cmd.add_argument("ids", nargs="*", metavar="ID",
+                        help="A session's id as `wfc sessions` shows it, or its "
+                             "first characters.")
+    cs_cmd.add_argument("--disconnected", action="store_true",
+                        help="Close every disconnected session: one whose wfc "
+                             "command has ended.")
+    cs_cmd.add_argument("--all", action="store_true", dest="all_sessions",
+                        help="Close every session of this project, connected "
+                             "ones included.")
+    cs_cmd.add_argument("--yes", action="store_true", dest="assume_yes",
+                        help="Close what is listed without asking. With no "
+                             "terminal and no --yes, nothing is closed.")
+
     # -- share --
     share_cmd = sub.add_parser(
         "share",
@@ -2083,7 +2263,9 @@ def build_parser() -> argparse.ArgumentParser:
     _EPHEMERAL_REMINDER = (
         "Note: the container is spawned fresh per invocation; changes "
         "made during the session, including packages installed via pip, "
-        "do not persist into pipeline runs."
+        "do not persist into pipeline runs. Files written in a bound folder "
+        f"({layout.WORK_MOUNT}, the method folder, the notebook folder) are "
+        "the host's files and stay."
     )
 
     # -- jupyter --
@@ -2098,17 +2280,43 @@ def build_parser() -> argparse.ArgumentParser:
     # -- jupyter --
     jup_cmd = sub.add_parser(
         "jupyter", parents=[method_inputs],
-        help="Launch Jupyter Lab in an ephemeral container of the env's image",
+        help="Open JupyterLab in an env: prints one link, opens it in your "
+             "browser, and runs until Ctrl+C.",
         epilog=_EPHEMERAL_REMINDER + _SESSION_NOTE,
     )
     jup_cmd.add_argument("env", nargs="?", default=None,
                          help="Env name (key in .wfc/envs.json)")
+    _env_flag(jup_cmd)
     jup_cmd.add_argument("--method", dest="method_dir", default=None, metavar="DIR",
                          help="A method folder to wire the session to")
     jup_cmd.add_argument(
         "--port", type=int, default=None,
-        help="Host port for Jupyter (default: the first free port "
-             "from 8888 to 8999)",
+        help="The port of the link on this computer (default: the first free "
+             "one from 8888 to 8999).",
+    )
+    jup_cmd.add_argument(
+        "--verbose", action="store_true", default=False,
+        help="Show everything JupyterLab prints in this window (hidden by default).",
+    )
+    jup_cmd.add_argument(
+        "--no-open", dest="no_open", action="store_true", default=False,
+        help="Print the link and do not open the browser.",
+    )
+    jup_cmd.add_argument(
+        "--notebook-dir", dest="notebook_dir", default=None, metavar="DIR",
+        help="The folder JupyterLab opens in (default: the method folder with "
+             "--method, else the project's notebooks/, created when missing). "
+             "A folder outside the project is bound at /notebooks; the file "
+             "browser starts at / so /work stays reachable. Each session "
+             "writes a starter notebook there, named for what it opened; "
+             "the same combination reuses it, keeping your cells",
+    )
+    jup_cmd.add_argument(
+        "--notebook", dest="notebook", default=None, metavar="FILE",
+        help="Open the session a starter notebook was made by: the env, "
+             "method, samples, params, parent entries and notebook folder "
+             "saved in its metadata. A flag typed beside it overrides the "
+             "saved value, and the notebook's metadata is updated to match",
     )
 
     # -- shell --
@@ -2119,6 +2327,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sh_cmd.add_argument("env", nargs="?", default=None,
                         help="Env name (key in .wfc/envs.json)")
+    _env_flag(sh_cmd)
     sh_cmd.add_argument("--method", dest="method_dir", default=None, metavar="DIR",
                         help="A method folder to wire the session to")
 
@@ -2168,10 +2377,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Run a command in an ephemeral container of the env's image",
         epilog=_EPHEMERAL_REMINDER,
     )
-    ex_cmd.add_argument("env", help="Env name (key in .wfc/envs.json)")
+    ex_cmd.add_argument("env", nargs="?", default=None,
+                        help="Env name (key in .wfc/envs.json); with --env NAME "
+                             "it is the command's first word")
+    _env_flag(ex_cmd)
     ex_cmd.add_argument(
         "cmd", nargs=argparse.REMAINDER,
-        help="Command to run inside the container (everything after <env>)",
+        help="Command to run inside the container (everything after <env>, or "
+             "every word with --env NAME)",
     )
 
     # -- cache --
@@ -2216,6 +2429,40 @@ def build_parser() -> argparse.ArgumentParser:
         "push",
         help="Push every output, sample and blob not yet on the remote now, "
              "and report each failure",
+    )
+
+    # -- cache pull (make samples or a run's outputs local; print read-only paths) --
+    pull_cmd = cache_sub.add_parser(
+        "pull",
+        help="Bring samples or a run's outputs here from the remote and print "
+             "their paths",
+        epilog=(
+            "An entry only on the remote is pulled; one already here is used "
+            "as it is. Every requested entry is made local before any path is "
+            "printed: one that cannot be (never pushed, or changed and never "
+            "pushed) is refused saying why, and nothing is printed on stdout. "
+            "stdout carries only paths: one line for one entry, a "
+            "'name<TAB>path' line each for several --sample or for --run "
+            "without --slot. A sample's path is its read copy, "
+            ".wfc/runs/sample-copies/<hash>/<registered name>. --run answers "
+            "what `wfc export --run RUN --slot SLOT --path` answers. The paths "
+            "are read-only; for a run's outputs, `wfc export --dest` makes a "
+            "writable copy."
+        ),
+    )
+    pull_what = pull_cmd.add_mutually_exclusive_group(required=True)
+    pull_what.add_argument(
+        "--sample", action="append", dest="samples", metavar="NAME",
+        help="A registered sample to make local (repeatable)",
+    )
+    pull_what.add_argument(
+        "--run", dest="run_id", metavar="RUN",
+        help="A run id, or a draft string (draft:<module>.<method>/<node>@"
+             "<sample>), whose outputs to make local",
+    )
+    pull_cmd.add_argument(
+        "--slot", default=None, metavar="SLOT",
+        help="With --run: the one output slot (omit for every output of the run)",
     )
 
     # -- cache archive (deferred output archiving) --
@@ -2265,6 +2512,37 @@ def build_parser() -> argparse.ArgumentParser:
              "(module.method)",
     )
     _json_flag(runs_cmd)
+
+    # -- pipelines (list the project's pipelines) --
+    pipelines_cmd = sub.add_parser(
+        "pipelines",
+        help="List pipelines, newest first: id, name, status, start, and steps "
+             "done of total",
+    )
+    pipelines_cmd.add_argument(
+        "--status", default=None,
+        help="List only pipelines with this status (running, succeeded, "
+             "failed, cancelled, mixed)",
+    )
+    pipelines_cmd.add_argument(
+        "--pipeline", default=None, metavar="ID", dest="pipeline_id",
+        help="List only this pipeline",
+    )
+    pipelines_cmd.add_argument(
+        "--method", default=None, metavar="MODULE.METHOD",
+        help="List only pipelines that ran this method, named with its module "
+             "(module.method)",
+    )
+    pipelines_cmd.add_argument(
+        "--sample", default=None,
+        help="List only pipelines that ran on this sample",
+    )
+    pipelines_cmd.add_argument(
+        "--limit", type=int, default=PIPELINES_DEFAULT_LIMIT, metavar="N",
+        help=f"List at most N pipelines, the newest (default "
+             f"{PIPELINES_DEFAULT_LIMIT})",
+    )
+    _json_flag(pipelines_cmd)
 
     # -- list-methods / list-modules / list-samples (what the Registry lists) --
     for verb, what in (("list-methods", "List every registered method: its newest "
@@ -2447,11 +2725,28 @@ REFRESHES_UPDATE_CHECK = frozenset({"run-pipeline", "register-env", "try"})
 
 #: The commands that never print the update line: the verbs the engine runs
 #: (``run-step``, ``restore-sample``, ``fail_pipeline``), the other hidden
-#: verbs, ``canvas`` (it has its menu) and ``doctor`` (it has the row).
+#: verbs, ``canvas`` (it has its menu), ``doctor`` (it has the row),
+#: ``mcp`` (an agent's stdio server: nothing but the protocol is written) and
+#: ``cache pull`` (it prints paths for a program to read, as ``export --path``
+#: does). A ``cache`` verb is named with its subcommand (:func:`_verb_name`).
 NO_UPDATE_LINE = frozenset({
     "run-step", "restore-sample", "fail_pipeline", "pipeline-summary", "seed",
-    "canvas", "doctor",
+    "canvas", "doctor", "mcp", "cache pull",
 })
+
+
+def _verb_name(args: argparse.Namespace) -> str:
+    """The verb *args* ran, a ``cache`` verb with its subcommand (``cache pull``).
+
+    Args:
+        args: The parsed command line.
+
+    Returns:
+        ``args.command``, followed by the cache subcommand when there is one.
+    """
+    cache_command = getattr(args, "cache_command", None)
+    return f"{args.command} {cache_command}" if cache_command else args.command
+
 
 #: The parsed flags that make a command print for a program to read:
 #: ``--json`` on every verb that has it, and ``export --path``.
@@ -2469,7 +2764,7 @@ def _update_line(args: argparse.Namespace) -> None:
     Args:
         args: The parsed command line of the command that just returned.
     """
-    if args.command in NO_UPDATE_LINE:
+    if _verb_name(args) in NO_UPDATE_LINE:
         return
     if any(getattr(args, flag, False) for flag in _MACHINE_OUTPUT_FLAGS):
         return
@@ -2658,11 +2953,9 @@ def _dispatch(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
         # Docker-down pre-gate: execution is container-only, so a stopped
         # daemon would otherwise surface as a raw `docker run` subprocess
         # error. Reframe that specific shape into the one-door message.
-        from .execution.readiness import check_docker
-        _dock = check_docker()
-        if _dock.status == "fail":
-            print(_not_runnable_message("docker", _dock.message, _dock.fix_hint),
-                  file=sys.stderr)
+        docker_down = _docker_gate()
+        if docker_down is not None:
+            print(docker_down, file=sys.stderr)
             return 1
         params = json.loads(args.params) if args.params else None
         from .execution import run_step
@@ -2744,6 +3037,10 @@ def _dispatch(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
 
     elif args.command == "prune-envs":
         return _cli_prune_envs(args)
+    elif args.command == "sessions":
+        return _cli_sessions(args)
+    elif args.command == "close-sessions":
+        return _cli_close_sessions(args)
 
     elif args.command == "share":
         return _cli_share(args)
@@ -2761,9 +3058,7 @@ def _dispatch(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
         return _cli_delete_draft(args)
 
     elif args.command == "exec":
-        from .environments import dev_loop
-        return dev_loop.exec_(args.env, args.cmd or [],
-                              variables=_dev_loop_variables(args.env))
+        return _cli_exec(args)
 
     elif args.command == "cache":
         if args.cache_command == "prune":
@@ -2813,6 +3108,19 @@ def _dispatch(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
             for f in report.failures:
                 print(f"  {f.content_hash}  {f.kind}  {f.reason.splitlines()[0]}")
             return 1 if report.failures else 0
+        elif args.cache_command == "pull":
+            if args.slot is not None and args.run_id is None:
+                parser.error("--slot goes with --run (a sample has no slots)")
+            from .execution.draft import is_draft_ref
+            run: int | str | None = None
+            if args.run_id is not None:
+                run = (args.run_id if is_draft_ref(args.run_id)
+                       else _run_argument(args.run_id))
+                if not isinstance(run, int) and not is_draft_ref(run):
+                    parser.error(f"--run takes a run id or a draft string "
+                                 f"(draft:<module>.<method>/<node>@<sample>), "
+                                 f"not '{args.run_id}'")
+            return _cli_cache_pull(args, run)
         elif args.cache_command == "archive":
             from .storage import cache_archive
             return cache_archive(run_id=args.run_id)
@@ -2829,6 +3137,9 @@ def _dispatch(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
 
     elif args.command == "runs":
         return _cli_runs(args)
+
+    elif args.command == "pipelines":
+        return _cli_pipelines(args)
 
     elif args.command in ("list-methods", "list-modules", "list-samples"):
         return _cli_list(args)
@@ -2869,14 +3180,14 @@ def _dispatch(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
         if args.as_json:
             from . import cli_render as render
             from .export import ExportPathError, export_paths
-            run: int | str = (args.run_id if is_draft_ref(args.run_id)
-                              else _run_argument(args.run_id))
-            if not isinstance(run, int) and not is_draft_ref(run):
+            export_run: int | str = (args.run_id if is_draft_ref(args.run_id)
+                                     else _run_argument(args.run_id))
+            if not isinstance(export_run, int) and not is_draft_ref(export_run):
                 parser.error(f"--run takes a run id or a draft string "
                              f"(draft:<module>.<method>/<node>@<sample>), not "
                              f"'{args.run_id}'")
             try:
-                paths = export_paths(run, slot, export_all=args.export_all)
+                paths = export_paths(export_run, slot, export_all=args.export_all)
             except ExportPathError as exc:
                 return render.fail(str(exc), as_json=True)
             except RuntimeError as exc:
@@ -2906,7 +3217,7 @@ def _dispatch(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
 
     elif args.command == "canvas":
         try:
-            import uvicorn
+            import uvicorn  # noqa: F401 -- only checks that uvicorn is installed
         except ImportError:
             print(
                 "ERROR: uvicorn is required to run the canvas server.\n"
@@ -2930,13 +3241,14 @@ def _dispatch(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
             if not db.exists():
                 print(f"ERROR: No {layout.db_relpath()} found in {proj}", file=sys.stderr)
                 return 1
-        print(f"Starting Workflow Canvas at http://{args.host}:{args.port}")
-        uvicorn.run(
-            "wfc.canvas.server:app",
-            host=args.host,
-            port=args.port,
-            reload=args.reload,
-        )
+        from .canvas.address_record import serve_canvas
+
+        serve_canvas(proj, args.host, args.port, reload=args.reload, verbose=args.verbose,
+                     open_browser=not args.no_open)
         return 0
+
+    elif args.command == "mcp":
+        from .mcp import serve
+        return serve(args.project_root)
 
     return 1

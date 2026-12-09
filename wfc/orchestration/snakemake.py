@@ -102,15 +102,20 @@ def _input_path(
     step = step_map[node_id]
     if carries_sample_bundle(step):
         # Collapsed root step: its "upstream" is a fan-in input_selector.
-        # Emit a list of per-sample restore sentinels bound to
+        # Emit a list of the pipeline's per-sample restore markers bound to
         # the consumer's first input slot so Snakemake expands the bundle
         # as a list of input files on a single rule invocation.
         # Same predicate as the shell's --collapsed-sample flags below: a
-        # rule waits on the bundle's sentinels exactly when it is handed the
+        # rule waits on the bundle's markers exactly when it is handed the
         # bundle's samples.
+        if pipeline_id is None:
+            raise ValueError(
+                f"step {node_id!r} reads a sample bundle, and a sample's restore "
+                f"marker is a pipeline's own: a pipeline id is required")
         slot_name = next(iter(step.inputs), "data") if step.inputs else "data"
         sentinels = [
-            layout.sample_ready_sentinel_relpath(s) for s in step.collapsed_samples
+            layout.pipeline_sample_ready_relpath(pipeline_id, s)
+            for s in step.collapsed_samples
         ]
         return {slot_name: sentinels}
     if not step.depends_on:
@@ -162,9 +167,10 @@ def _generate_rule(
         step: The pipeline step to generate a rule for.
         step_map: Lookup dict of all steps keyed by node_id.
         pipeline_id: Pipeline execution ID.
-        sample_restore_sentinel: The restore_sample sentinel, handed to a
-            step that reads a per-sample sample; declared as an input beside
-            the step's upstream inputs.
+        sample_restore_sentinel: The pipeline's restore marker (the
+            restore_sample rule's output), handed to a step that reads a
+            per-sample sample; declared as an input beside the step's
+            upstream inputs.
         draft: Whether the step runs in draft mode (a draft, or downstream
             of one); its shell line passes ``--draft`` to ``wfc run-step``.
 
@@ -240,7 +246,7 @@ def _generate_rule(
     ref_input_args = ""
     for label, ref_path in ref_pairs:
         ref_input_args += f' --ref-input {label}={ref_path.replace(chr(92), "/")}'
-    # Collapsed fan-in root: the Snakemake .sample_ready sentinels in the
+    # Collapsed fan-in root: the pipeline's restore markers in the
     # input: block only gate dependency ordering -- they aren't data paths.
     # Emit one --collapsed-sample <s> per bundled sample. The materialize
     # phase (wfc.execution.materialize) iterates each named sample's
@@ -499,8 +505,9 @@ def generate_snakefile(
              purpose="When any step reads a per-sample sample or carries a "
                      "fan-in bundle, emit the restore_sample rule over the "
                      "handed-in table, materializing each sample's file from "
-                     "the DVC cache by content_hash and writing a readiness "
-                     "sentinel",
+                     "the DVC cache by content_hash and writing the "
+                     "pipeline's own restore marker for it, so two pipelines "
+                     "over one sample declare no file in common",
              critical="The whole --hash FLAG is built in params, not just its "
                       "value: a flag with an empty value collapses to a bare "
                       "--hash in the emitted shell and the parser refuses "
@@ -509,8 +516,11 @@ def generate_snakefile(
     # A step reads a sample when the load stamped a selector slot on it --
     # the same answer the claim and materialize classify from -- whatever
     # upstream methods or references also feed it. A per-sample reader waits
-    # on its own sample's sentinel; a bundle carrier waits on every bundled
-    # sample's sentinel (see _input_path).
+    # on its own sample's marker; a bundle carrier waits on every bundled
+    # sample's marker (see _input_path). The markers are this pipeline's own:
+    # a marker keyed by sample alone would be declared by every pipeline over
+    # that sample, and the engine refuses a plan whose files another running
+    # plan has locked.
     sample_readers = [s for s in pipeline.steps
                       if reads_per_sample(s) or carries_sample_bundle(s)]
     sample_restore_sentinel = None
@@ -519,7 +529,8 @@ def generate_snakefile(
         hashes = dict(sample_hashes or {})
 
         if hashes:
-            sample_restore_sentinel = layout.sample_ready_sentinel_relpath("{sample}")
+            sample_restore_sentinel = layout.pipeline_sample_ready_relpath(
+                _pipeline_id, "{sample}")
 
             lines.append("SAMPLE_HASHES = " + repr(hashes))
             lines.append("")
@@ -541,10 +552,10 @@ def generate_snakefile(
                 '("--hash " + SAMPLE_HASHES[wildcards.sample]) '
                 'if SAMPLE_HASHES.get(wildcards.sample) else ""'
             )
-            # wfc restore-sample itself creates the Snakemake sentinel marker
-            # at <project_root>/.wfc/workspace/samples/<name>/.sample_ready (mkparents,
-            # absolute path via get_project_root()), so the shell rule is
-            # a single cwd-independent wfc invocation.
+            # wfc restore-sample itself writes this pipeline's marker (the
+            # pipeline from WFC_PIPELINE_ID, the absolute path via
+            # get_project_root()), so the shell rule is a single
+            # cwd-independent wfc invocation.
             lines.append("    shell:")
             lines.append(
                 '        "{sys.executable} -m wfc restore-sample '

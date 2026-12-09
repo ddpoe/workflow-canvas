@@ -462,14 +462,14 @@ def test_a_lineage_of_a_run_that_never_ran_is_refused_saying_so(git_project,
              purpose="Named by run id, with the cause in its own words and "
                      "the way back; never the unrecorded-version wording")
     assert refused.status_code == 422
-    detail = refused.json()["detail"]
+    detail = refused.json()["message"]
     assert f"run {mid['id']} (" in detail
     assert "was refused before it ran" in detail
     assert "no version to pin" in detail
     assert "no version list records" not in detail
 
     assert cancelled.status_code == 422
-    detail = cancelled.json()["detail"]
+    detail = cancelled.json()["message"]
     assert f"run {tail['id']} (" in detail
     assert "was cancelled before it ran" in detail
     assert "no version to pin" in detail

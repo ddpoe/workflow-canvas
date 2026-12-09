@@ -19,7 +19,16 @@ from collections.abc import Mapping
 from axiom_annotations import task
 
 from .. import layout
-from ..contracts import WFC_ENV_VARS
+from ..contracts import (
+    WFC_CACHE_DIR,
+    WFC_ENV_VARS,
+    WFC_PROJECT_ROOT,
+    WFC_READER_TOKEN,
+    WFC_READER_URL,
+    WFC_SAMPLE_PATHS,
+    WFC_SESSION_RELAUNCH,
+    WFC_SESSION_VARS,
+)
 
 #: The search path a Linux image runs with when it sets none (Docker's own
 #: default); the env's ``bin`` is put in front of it. The images wfc builds
@@ -60,11 +69,58 @@ def step_variables(*, run_id: int | str, run_dir: str, sample: str,
     return values
 
 
+def session_variables(*, project_root: str, cache_dir: str,
+                      sample_paths: Mapping[str, str] | None = None,
+                      reader_url: str | None = None,
+                      reader_token: str | None = None,
+                      relaunch: str | None = None) -> dict[str, str]:
+    """Return a dev-loop session's own values (Contracts' session vocabulary), host-side.
+
+    Args:
+        project_root: The project root, a host path.
+        cache_dir: The project's DVC cache, a host path.
+        sample_paths: An env-only session's samples, ``{name: host path}``;
+            ``WFC_SAMPLE_PATHS`` is set only when there are any.
+        reader_url: The session read service's address as the container
+            reaches it; set with ``reader_token``, only when the session has
+            a service. Not a path: never translated.
+        reader_token: The token that service accepts.
+        relaunch: The ``wfc`` command that starts the session again
+            (``WFC_SESSION_RELAUNCH``); its host paths are kept as they are,
+            never translated.
+
+    Returns:
+        ``{name: value}`` over names in ``WFC_SESSION_VARS``.
+
+    Raises:
+        ValueError: Only one of ``reader_url`` and ``reader_token`` was given.
+    """
+    if (reader_url is None) != (reader_token is None):
+        raise ValueError("A session's read-service address and token are set together, "
+                         "or neither is.")
+    values = {WFC_PROJECT_ROOT: str(project_root), WFC_CACHE_DIR: str(cache_dir)}
+    if sample_paths:
+        values[WFC_SAMPLE_PATHS] = json.dumps(dict(sample_paths))
+    if reader_url is not None:
+        assert reader_token is not None  # the check above sets both or neither
+        values[WFC_READER_URL] = reader_url
+        values[WFC_READER_TOKEN] = reader_token
+    if relaunch:
+        values[WFC_SESSION_RELAUNCH] = relaunch
+    return values
+
+
+#: Variables whose value is one host path.
+_PATH_VARS = frozenset({"WFC_RUN_DIR", WFC_PROJECT_ROOT, WFC_CACHE_DIR})
+#: Variables whose value is JSON holding host paths (by slot, or by sample).
+_PATH_JSON_VARS = frozenset({"WFC_INPUT_PATHS", WFC_SAMPLE_PATHS})
+
+
 def _translated(name: str, value: str, mounts: tuple[layout.Mount, ...]) -> str:
     """Return a path-carrying ``WFC_*`` value with its host paths made container paths."""
-    if name == "WFC_RUN_DIR":
+    if name in _PATH_VARS:
         return layout.translate_host_path(value, mounts)
-    if name != "WFC_INPUT_PATHS":
+    if name not in _PATH_JSON_VARS:
         return value
     try:
         decoded = json.loads(value)
@@ -85,15 +141,19 @@ def _translated(name: str, value: str, mounts: tuple[layout.Mount, ...]) -> str:
 
 
 @task(purpose="Build every variable a container wfc starts is given: the "
-              "step's WFC_* values (container paths), the declared names, "
-              "PYTHONUNBUFFERED=1 and the env's own bin first on PATH",
-      inputs="a step's WFC_* values (or none, for the dev loop), the "
-             "method's declared names, the env's bin directory, the mount "
-             "table",
+              "step's WFC_* values, a dev-loop session's own values "
+              "(project root, cache, samples), their paths made container "
+              "paths, the declared names, PYTHONUNBUFFERED=1 and the env's "
+              "own bin first on PATH",
+      inputs="a step's WFC_* values (or none, for the dev loop), a "
+             "session's values (or none, for a step), the method's "
+             "declared names, the env's bin directory, the mount table",
       outputs="{name: value}, in the order they are forwarded as -e flags",
       critical="Set when the container starts, never in an image recipe: "
-               "nothing here enters an env fingerprint or a cache key")
+               "nothing here enters an env fingerprint or a cache key. A "
+               "step's container gets no session value")
 def container_variables(*, step: Mapping[str, str] | None = None,
+                        session: Mapping[str, str] | None = None,
                         declared: Mapping | None = None,
                         env_bin: str | None = None,
                         mounts: tuple[layout.Mount, ...] | None = None,
@@ -105,6 +165,10 @@ def container_variables(*, step: Mapping[str, str] | None = None,
             ``None`` for a dev-loop container, which runs no step. Only names
             in ``WFC_ENV_VARS`` are taken: nothing else from the host, and
             ``PYTHONPATH`` in particular, crosses into the container.
+        session: A dev-loop session's own values
+            (:func:`session_variables`), host-side; ``None`` for a step's
+            container, which gets none. Only names in ``WFC_SESSION_VARS``
+            are taken.
         declared: The method's declared names
             (:func:`wfc.contracts.declared_names`), sent as
             ``WFC_DECLARED_NAMES``; ``None`` sends none.
@@ -112,8 +176,9 @@ def container_variables(*, step: Mapping[str, str] | None = None,
             (:func:`wfc.environments.version_bin_dir`), put first on
             ``PATH``; ``None`` leaves the image's own ``PATH`` (a
             bring-your-own image).
-        mounts: Layout's mount table for the container: ``WFC_RUN_DIR`` and
-            each ``WFC_INPUT_PATHS`` path are translated through it.
+        mounts: Layout's mount table for the container: ``WFC_RUN_DIR``,
+            each ``WFC_INPUT_PATHS`` path and each session path are
+            translated through it.
             ``None`` keeps them host paths (what the host process that
             launches the container is given).
         write_bytecode: False adds ``PYTHONDONTWRITEBYTECODE=1``, for a code
@@ -126,6 +191,10 @@ def container_variables(*, step: Mapping[str, str] | None = None,
     for name in WFC_ENV_VARS:
         if step is not None and name in step:
             value = step[name]
+            values[name] = _translated(name, value, mounts) if mounts is not None else value
+    for name in WFC_SESSION_VARS:
+        if session is not None and name in session:
+            value = session[name]
             values[name] = _translated(name, value, mounts) if mounts is not None else value
     if declared is not None:
         values["WFC_DECLARED_NAMES"] = json.dumps(declared)

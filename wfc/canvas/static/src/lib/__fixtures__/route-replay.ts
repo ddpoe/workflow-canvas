@@ -415,9 +415,11 @@ export function imageInfoFor(img: ImageFixture, size: FixtureImageSize): Record<
   const preview = fitSide(img.width, img.height, IMAGE_SIDE[size]);
   const bitDepth = img.bitDepth ?? 8;
   const memoryBytes = img.width * img.height * 4 + preview.width * preview.height * 4;
+  const memoryMbNeeded = Math.ceil((2 * memoryBytes) / 2 ** 20);
+  const tooLarge = imageTooLarge(img, memoryMbNeeded);
   return {
     memory_bytes: memoryBytes,
-    memory_mb_needed: Math.ceil((2 * memoryBytes) / 2 ** 20),
+    memory_mb_needed: memoryMbNeeded,
     width: img.width,
     height: img.height,
     preview_width: preview.width,
@@ -426,7 +428,28 @@ export function imageInfoFor(img: ImageFixture, size: FixtureImageSize): Record<
     bit_depth_reduced: bitDepth > 8,
     pages: img.pages ?? 1,
     decoded_bytes: img.width * img.height * 4,
-    refused: img.refused ? `decoding ${img.width} x ${img.height} would exceed the memory limit` : null,
+    refused: img.refused ? `${tooLarge.message} ${tooLarge.hint}` : null,
+  };
+}
+
+/**
+ * The fixture server's `image_too_large` refusal of one image: the image
+ * route's 422 `message` and `hint`; image-info's `refused` is the two joined,
+ * as the server writes it. A spec reads the text it expects from here, so it
+ * proves the canvas shows what the server sent, and a rewording on the
+ * server changes nothing in the canvas or its specs.
+ *
+ * Args:
+ *     img: The image's facts.
+ *     memoryMbNeeded: The smallest `[previews] memory_mb` that admits it.
+ *
+ * Returns:
+ *     `{ message, hint }`.
+ */
+function imageTooLarge(img: ImageFixture, memoryMbNeeded: number): { message: string; hint: string } {
+  return {
+    message: `This ${img.width} x ${img.height} image needs more memory to preview than half of [previews] memory_mb.`,
+    hint: `Raise [previews] memory_mb to at least ${memoryMbNeeded}, or export the run with its outputs.`,
   };
 }
 
@@ -475,16 +498,20 @@ export async function setupArtifactRoutes(
     if (kind === 'preview') {
       const preview = fixture.previews?.[path];
       if (preview) return route.fulfill(json(preview));
-      return route.fulfill(json({ detail: `no preview for ${path}` }, 415));
+      return route.fulfill(json({ kind: 'unsupported_media_type', message: `no preview for ${path}`, reasons: [], hint: null }, 415));
     }
     if (kind === 'image-info' || kind === 'image') {
       const img = fixture.images?.[path];
-      if (!img) return route.fulfill(json({ detail: `${path} is not a readable image` }, 415));
+      if (!img) return route.fulfill(json({ kind: 'unsupported_media_type', message: `${path} is not a readable image`, reasons: [], hint: null }, 415));
       if (kind === 'image-info') return route.fulfill(json(imageInfoFor(img, size)));
       imageRequests.push({ path, size });
       if (img.refused) {
-        const { memory_mb_needed } = imageInfoFor(img, size);
-        return route.fulfill(json({ detail: 'too large', width: img.width, height: img.height, memory_mb_needed }, 422));
+        const memory_mb_needed = imageInfoFor(img, size).memory_mb_needed as number;
+        const { message, hint } = imageTooLarge(img, memory_mb_needed);
+        return route.fulfill(json({
+          kind: 'image_too_large', message, reasons: [], hint,
+          width: img.width, height: img.height, memory_mb_needed,
+        }, 422));
       }
       if (img.delayMs && size !== 'thumb') await new Promise(r => setTimeout(r, img.delayMs));
       return route.fulfill({ status: 200, contentType: img.contentType, body: img.body });

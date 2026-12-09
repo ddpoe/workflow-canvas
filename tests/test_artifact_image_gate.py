@@ -137,10 +137,13 @@ def test_an_image_over_half_of_memory_mb_is_refused_naming_the_memory_mb_it_need
     refused = canvas_client.get(f"/api/wfc/run/{run_id}/image/out/big.png")
     assert refused.status_code == 422, refused.text
     body = refused.json()
+    assert body["kind"] == "image_too_large"
     assert (body["width"], body["height"], body["memory_mb_needed"]) == (400, 400, needed)
-    assert f"memory_mb = {needed - 1}" in body["detail"]
-    assert f"set [previews] memory_mb to at least {needed} in wf-canvas.toml" in body["detail"]
-    assert "download the file" in body["detail"]
+    assert "400 x 400" in body["message"] and f"memory_mb = {needed - 1}" in body["message"]
+    assert f"set [previews] memory_mb to at least {needed} in wf-canvas.toml" in body["hint"]
+    # Every caller reads the hint, an agent too: it names only what any caller can do.
+    assert "export the run with its outputs" in body["hint"]
+    assert "download" not in body["hint"]
     assert conversions.started == []
 
     marker.write_text(before, encoding="utf-8")

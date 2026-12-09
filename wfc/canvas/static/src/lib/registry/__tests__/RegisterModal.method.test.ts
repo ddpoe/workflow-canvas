@@ -298,7 +298,7 @@ describe('Register modal, check then confirm', () => {
     await fillVersion(view);
     await fireEvent.click(view.getByTestId('register-primary'));
     await view.findByTestId('confirm-card');
-    writeAnswer = () => response({ detail: 'its source changed' }, 409);
+    writeAnswer = () => response({ kind: 'refused', message: 'its source changed', reasons: [], hint: null }, 409);
     await fireEvent.click(view.getByTestId('register-primary'));
 
     await waitFor(() => expect(dryRuns).toHaveLength(2));

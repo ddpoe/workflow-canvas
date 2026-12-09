@@ -22,8 +22,6 @@ import importlib.metadata
 import json
 import os
 import shutil
-import threading
-import webbrowser
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -110,17 +108,6 @@ def _project_env(target: Path):
             os.environ[layout.ROOT_ENV_VAR] = old_root
 
 
-def _same_file(a: str | Path, b: str | Path) -> bool:
-    """Return whether two paths name the same file.
-
-    Compared as real paths, case-folded where the platform folds case, the
-    way the canvas provider compares its bound database to its project's.
-    """
-    return os.path.normcase(os.path.realpath(str(a))) == os.path.normcase(
-        os.path.realpath(str(b))
-    )
-
-
 def _refuse_a_foreign_database(target: Path) -> None:
     """Refuse when ``DATABASE_URL`` names a database other than *target*'s.
 
@@ -151,7 +138,7 @@ def _refuse_a_foreign_database(target: Path) -> None:
         named = url.database if url.get_backend_name() == "sqlite" else None
         shown = url.render_as_string(hide_password=True)
     expected = layout.db_path(target)
-    if named and _same_file(named, expected):
+    if named and layout.same_path(named, expected):
         return
     raise DemoError(
         f"DATABASE_URL is set to {shown}, which is not this project's "
@@ -592,23 +579,25 @@ def run_demo(
 def _serve(target: Path, port: int, no_open: bool) -> int:
     """Serve the Canvas for *target* on 127.0.0.1:*port* (blocking).
 
-    Reuses the ``wfc canvas`` mechanism: project-root env binding plus an
-    in-process uvicorn of ``wfc.canvas.server:app``. The server runs
+    Reuses the ``wfc canvas`` mechanism: project-root env binding plus
+    :func:`wfc.canvas.address_record.serve_canvas`, which records the demo
+    project's canvas in its ``.wfc/canvas.json`` while it serves. The server runs
     inside :func:`wfc.persistence.use_project`, so it reads *target*'s
     database whatever this process had bound before. The runs it starts
     inherit ``DATABASE_URL``; :func:`run_demo` has already refused one that
-    names another database.
+    names another database. ``serve_canvas`` prints the banner with the
+    demo's own link once the canvas answers, and opens the browser on it.
 
     Args:
         target: Resolved project root directory.
         port: Bind port.
-        no_open: Skip the browser launch.
+        no_open: Print the link and do not open the browser.
 
     Returns:
         Process exit code (0 after the server stops).
     """
     try:
-        import uvicorn
+        import uvicorn  # noqa: F401 -- serve_canvas runs it
     except ImportError as exc:
         raise DemoError(
             "uvicorn is required to serve the canvas — install it with: "
@@ -617,11 +606,9 @@ def _serve(target: Path, port: int, no_open: bool) -> int:
 
     os.environ[layout.ROOT_ENV_VAR] = str(target)
     url = f"http://127.0.0.1:{port}/?pipeline=demo"
-    print(f"Starting Workflow Canvas at {url}")
-    if not no_open:
-        threading.Timer(1.5, webbrowser.open, args=(url,)).start()
+    from ..canvas.address_record import serve_canvas
     from ..persistence import use_project
 
     with use_project(target):
-        uvicorn.run("wfc.canvas.server:app", host="127.0.0.1", port=port)
+        serve_canvas(target, "127.0.0.1", port, open_browser=not no_open, link=url)
     return 0

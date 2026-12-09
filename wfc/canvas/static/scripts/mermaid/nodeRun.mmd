@@ -12,6 +12,17 @@ stateDiagram-v2
   idle --> cancelled.unknownReason: CANCELLED
   idle --> stale: STALE
   idle --> cached: CACHE_HIT
+  idle --> completed_with_failures: RESTORE [restoresWithFailures]
+  idle --> succeeded: RESTORE [restoresSucceeded]
+  idle --> failed: RESTORE [restoresFailed]
+  idle --> cancelled.becauseUpstream: RESTORE [restoresUpstreamFailed]
+  idle --> cancelled.becauseUser: RESTORE [restoresUserStop]
+  idle --> cancelled.notRun: RESTORE [restoresNotRun]
+  idle --> cancelled.interrupted: RESTORE [restoresInterrupted]
+  idle --> cancelled.engineFailed: RESTORE [restoresEngineFailed]
+  idle --> cancelled.unknownReason: RESTORE [restoresCancelled]
+  idle --> cached: RESTORE [restoresCached]
+  idle --> cleared: RESTORE [restoresCleared]
   queued --> running: HEARTBEAT
   queued --> cancelled.becauseUpstream: UPSTREAM_FAILED
   queued --> cancelled.becauseUser: USER_STOP
@@ -20,6 +31,7 @@ stateDiagram-v2
   queued --> cancelled.engineFailed: ENGINE_FAILED
   queued --> cancelled.unknownReason: CANCELLED
   queued --> cached: CACHE_HIT
+  queued --> idle: NO_RECORD
   running --> completed_with_failures: RUN_OK
   running --> succeeded: RUN_OK
   running --> failed: RUN_FAILED
@@ -50,3 +62,4 @@ stateDiagram-v2
   cancelled.unknownReason --> [*]
   orphaned --> [*]
   stale --> [*]
+  cleared --> [*]

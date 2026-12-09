@@ -12,7 +12,6 @@ Structure mapping:
 """
 
 import json
-import os
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
@@ -32,12 +31,18 @@ from wfc.persistence import (
     RunOutput,
     Sample,
     get_engine,
+    stored_time_iso,
     stored_time_utc,
 )
 
 from .. import layout
 from ..contracts import COLLAPSED_SAMPLE, declared_param_types
-from ..execution import expected_targets
+from ..execution.pipeline_list import (
+    ListFilters,
+    PipelineDocument,
+    list_pipelines,
+    run_samples,
+)
 from ..execution.pipeline_outcome import pipeline_document_name
 from ..identity import (
     KEY_RECIPE,
@@ -336,7 +341,7 @@ class WfcProvider:
         # document never changes. A frozen document that cannot be loaded is
         # kept as None too; a pipeline with no frozen document yet is not
         # kept, so a document frozen later is still counted.
-        self._expected: dict[str, tuple[int, list[str]] | None] = {}
+        self._expected: dict[str, PipelineDocument | None] = {}
         self._modules: dict[int, str] = {}  # id → name
         self._methods: dict[int, dict[str, Any]] = {}  # id → {name, module_id, script_path}
         self._loaded = False
@@ -382,11 +387,7 @@ class WfcProvider:
         """
         if not bound:
             return False
-
-        def _norm(p) -> str:
-            return os.path.normcase(os.path.realpath(str(p)))
-
-        return _norm(bound) == _norm(expected)
+        return layout.same_path(bound, expected)
 
     def _load_bundled_samples(self, pipeline_id: str) -> list[str]:
         """Return the sample list bundled into a fan-in collapsed pipeline.
@@ -810,45 +811,41 @@ class WfcProvider:
             f"{len(self._methods)} methods, {len(self._runs)} runs"
         )
 
-    def get_all_runs(self) -> list[dict[str, Any]]:
-        """Get all runs in workflow canvas format."""
-        self.load()
-        return [run.to_dict() for run in self._runs.values()]
+    def get_all_runs(self, filters: ListFilters | None = None) -> list[dict[str, Any]]:
+        """Get the runs in workflow canvas format, those *filters* keep.
 
-    def _expected_targets(self, pipeline_id: str) -> tuple[int, list[str]] | None:
-        """A pipeline's expected run count and node order, read once and kept.
-
-        Returns:
-            The count of the targets its frozen document expects and its
-            method nodes in document order, or None when the pipeline has no
-            readable frozen document.
+        Args:
+            filters: Execution's list filters; ``None`` gives every run. A
+                run's status is matched as shown here (``success`` for a
+                completed run), its method as ``module.method``, its sample
+                as its own or one a fan-in run bundled; *limit* keeps the
+                highest run ids.
         """
-        if pipeline_id not in self._expected:
-            targets = expected_targets(pipeline_id, str(self.project_root))
-            if targets is not None:
-                self._expected[pipeline_id] = (len(targets.targets),
-                                               targets.node_order)
-            elif layout.pipeline_doc_path(self.project_root, pipeline_id).exists():
-                # A document that exists but does not load stays unreadable.
-                self._expected[pipeline_id] = None
-            else:
-                return None
-        return self._expected[pipeline_id]
+        self.load()
+        runs = list(self._runs.values())
+        if filters is not None:
+            runs = filters.newest(
+                [run for run in runs if filters.matches(
+                    status=run.status, pipeline_id=run.pipelineId,
+                    methods=(f"{run.module}.{run.method}",),
+                    samples=run_samples(run.dataSource, run.bundledSamples))],
+                lambda run: int(run.id))
+        return [run.to_dict() for run in runs]
 
-    def get_pipeline_summaries(self) -> list[dict[str, Any]]:
-        """Each pipeline's stored status and the runs its frozen document expects.
+    def get_pipeline_summaries(self, filters: ListFilters | None = None,
+                               ) -> list[dict[str, Any]]:
+        """Each pipeline as Execution's ``list_pipelines`` gives it, plus its draft fields.
 
-        One entry per ``pipeline_runs`` row, read on every call. The status
-        is the row's, as Execution's status helper stored it through
-        ``pipeline_status``; nothing here works one out. ``expected`` counts
-        the recorded steps the frozen document expects (None without a
-        readable document) and ``nodeOrder`` is its method nodes in
-        document order.
+        The name, start, stored status, ``expected`` (the recorded steps the
+        frozen document expects), ``done`` (the steps that completed) and
+        ``nodeOrder`` are Execution's, which also applies *filters*; the
+        frozen documents it reads are kept on the provider. Added here: the
+        draft fields, whether it ran in draft mode, its drafts, its
+        draft-step count, the draft steps that still exist (from the draft
+        runs) and, once some are cleared, the one line that says why.
 
-        Each also carries the row's name and start, and its draft fields:
-        whether it ran in draft mode, its drafts, its draft-step count, the
-        draft steps that still exist (from the draft runs) and, once some
-        are cleared, the one line that says why.
+        Args:
+            filters: What to keep; ``None`` lists every pipeline.
 
         Returns:
             ``PipelineSummary`` per pipeline.
@@ -857,23 +854,22 @@ class WfcProvider:
 
         self.load()
         root = self.project_root.resolve()
-        rows = draft_views.pipeline_rows()
+        listings = list_pipelines(root, filters, documents=self._expected)
+        rows = {listing.pipeline_id: listing.row for listing in listings}
         steps_by_pipeline: dict[str, list[dict[str, Any]]] = {}
         for step in draft_views.draft_steps(root, rows=rows):
             steps_by_pipeline.setdefault(step["pipelineId"], []).append(step)
-        summaries = []
-        for pipeline_id, row in rows.items():
-            expected = self._expected_targets(pipeline_id)
-            count, node_order = expected if expected is not None else (None, None)
-            summaries.append({
-                "pipelineId": pipeline_id,
-                "status": row.status,
-                "expected": count,
-                "nodeOrder": node_order,
-                **draft_views.pipeline_draft_fields(
-                    row, steps_by_pipeline.get(pipeline_id, []), root),
-            })
-        return summaries
+        return [{
+            "pipelineId": listing.pipeline_id,
+            "status": listing.status,
+            "expected": listing.expected,
+            "done": listing.done,
+            "nodeOrder": listing.node_order,
+            "name": listing.name,
+            "startedAt": listing.started_at,
+            **draft_views.pipeline_draft_fields(
+                listing.row, steps_by_pipeline.get(listing.pipeline_id, []), root),
+        } for listing in listings]
 
     def run_records(self) -> dict[str, WfcRun]:
         """Return the loaded run records by id, loading them first if needed.
@@ -885,11 +881,36 @@ class WfcProvider:
         return self._runs
 
     def get_run(self, run_id: str) -> dict[str, Any] | None:
-        """Get a specific run by ID."""
+        """Get a specific run by ID, never in a state the database has left.
+
+        The registry is reloaded when the run is not held (it may have
+        started since the last load), or is held as running and its row
+        says it no longer is (it ended since). A run still running is
+        answered from the one row's status, not a reload of every run.
+        """
         if not self._loaded:
             self.load()
         run = self._runs.get(run_id)
+        if run is None or (run.status == "running"
+                           and self._stored_status(run_id) != "running"):
+            self.load()
+            run = self._runs.get(run_id)
         return run.to_dict() if run else None
+
+    def _stored_status(self, run_id: str) -> str | None:
+        """Read one run's status from its row.
+
+        Args:
+            run_id: The run's id as the registry keys it.
+
+        Returns:
+            The row's status, or ``None`` when no row has that id.
+        """
+        if not run_id.isdigit():
+            return None
+        with self._session() as session:
+            return session.exec(
+                select(Run.status).where(Run.id == int(run_id))).first()
 
     def get_cancelled_descendants(self, run_id: str) -> list[dict[str, Any]]:
         """Return runs cancelled because this run (or its subtree) failed.
@@ -943,10 +964,8 @@ class WfcProvider:
     def _registered_at_str(value: Any) -> Any:
         """Render ``registered_at`` as ISO 8601 that names its zone.
 
-        The ORM hands back a ``datetime`` without its zone, read through
-        :func:`wfc.persistence.stored_time_utc`; a browser reads a zoneless
-        time as its own local time. Non-datetime values (already a string,
-        or ``None``) pass through.
+        A ``datetime`` is written by :func:`wfc.persistence.stored_time_iso`.
+        Non-datetime values (already a string, or ``None``) pass through.
 
         Args:
             value: A ``datetime``, an ISO string, or ``None``.
@@ -955,7 +974,7 @@ class WfcProvider:
             The ISO 8601 text with its UTC offset, or ``value`` unchanged.
         """
         if isinstance(value, datetime):
-            return stored_time_utc(value).isoformat()
+            return stored_time_iso(value)
         return value
 
     def get_completed_runs(self) -> list[dict[str, Any]]:

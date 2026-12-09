@@ -210,9 +210,15 @@ def test_after_a_pipeline_every_local_copy_is_a_view_of_the_cache_or_absent(
         _assert_view(path, objects, tier)
 
     口 = Step(step_num=6, name="Each checkout member is a view of its cache object",
-             purpose="A directory output read back costs no copy")
+             purpose="A directory output read back costs no copy, nor does the "
+                     "checkout a directory sample's read copy is laid out "
+                     "through (storage.d-594)")
+    sample_checkouts = [layout.checkout_dir(project_dir, s.content_hash)
+                        for s in samples.values()
+                        if layout.checkout_dir(project_dir, s.content_hash).is_dir()]
     every_checkout = [d for d in layout.checkouts_dir(project_dir).iterdir() if d.is_dir()]
-    assert len(every_checkout) == len(checkouts)
+    assert sorted(d.name for d in every_checkout) == sorted(
+        d.name for d in [*checkouts, *sample_checkouts])
     for checkout in every_checkout:
         for path in _files(checkout):
             _assert_view(path, objects, tier)

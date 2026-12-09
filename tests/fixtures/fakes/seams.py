@@ -88,6 +88,35 @@ def stub_pipeline_submission(*, run_pipeline=None, fail_pipeline=None):
 
 
 @fake(
+    boundary="wfc.canvas.submission._write_frozen_document -- the "
+             "submission's write of the frozen pipeline.json into the run "
+             "directory it claimed. "
+             "Why a test may take it: a failing write (a full or read-only "
+             "disk) cannot be produced on demand under a directory the "
+             "submission has just created; what the submission does with "
+             "the claim after it fails is what is under test.",
+    preserves="the id check, the readiness gate, the preparation and the "
+              "claim of the run directory; the route's answer to the raise",
+    not_proven="that a real disk fails this way; only the submission's "
+               "handling of an OSError from the write",
+    backed_by="pm_mvp::tests.test_canvas_run::"
+              "test_a_repeated_pipeline_id_returns_the_existing_pipeline_across_a_restart",
+)
+@contextmanager
+def failing_frozen_document_write():
+    """Make the submission's frozen-document write raise ``OSError``.
+
+    Yields:
+        None, with the replacement active.
+    """
+    def refuse_write(path, document):
+        raise OSError(28, "No space left on device", str(path))
+
+    with patch("wfc.canvas.submission._write_frozen_document", refuse_write):
+        yield
+
+
+@fake(
     boundary="wfc.storage.transport.push / pull_cache -- the DVC remote "
              "transfer. "
              "Why a test may take it: the DVC remote is a network "
@@ -669,6 +698,39 @@ def fault_at_run_release(monkeypatch, error: Exception) -> None:
 
 
 @fake(
+    boundary="wfc.execution.try_run.store_pipeline_outcome -- the try's "
+             "store of its outcome on its pipeline row, step 9 of its ending",
+    preserves="everything around it: the real try, its real draft step, the "
+              "real end of its running steps before the raise, and the real "
+              "release of its sample after it",
+    not_proven="that a real database error raises what the replacement "
+               "raises",
+    backed_by="undrivable: the outcome store failing after a completed step "
+              "cannot be produced on demand on a healthy database",
+)
+def fault_at_try_settle(monkeypatch, error: Exception) -> list[bool]:
+    """Make a try's store of its outcome raise.
+
+    Args:
+        monkeypatch: An active ``pytest.MonkeyPatch``.
+        error: The exception the store raises.
+
+    Returns:
+        A list that gains one entry each time the store is reached.
+    """
+    from wfc.execution import try_run
+
+    reached: list[bool] = []
+
+    def fail(*args, **kwargs):
+        reached.append(True)
+        raise error
+
+    monkeypatch.setattr(try_run, "store_pipeline_outcome", fail)
+    return reached
+
+
+@fake(
     boundary="wfc.registration.registered_code.sync_rows_in -- the version-row "
              "writes, the last writes of registration's row transaction "
              "(_write_registration_rows imports it at call time)",
@@ -827,7 +889,7 @@ def run_dir_removed_at_first_lock(monkeypatch, run_dir: Path) -> list[Path]:
 
 
 @fake(
-    boundary="time.sleep as wfc.execution.pipeline_record calls it -- a lock "
+    boundary="time.sleep as wfc.storage.lock_file calls it -- a lock "
              "waiter's poll; the poll numbered ``after`` also removes the "
              "takeover file another waiter holds, as that waiter does when it "
              "has decided and leaves. "
@@ -836,7 +898,7 @@ def run_dir_removed_at_first_lock(monkeypatch, run_dir: Path) -> list[Path]:
              "race no test can time on demand; how this waiter waits is what "
              "is under test.",
     preserves="every poll's real sleep and duration, and everything else of "
-              "the time module as pipeline_record sees it; the real lock "
+              "the time module as lock_file sees it; the real lock "
               "file, its takeover and its release",
     not_proven="that a real second waiter leaves its takeover file after any "
                "particular number of polls",
@@ -857,7 +919,7 @@ def takeover_left_after_polls(monkeypatch, guard: Path, after: int) -> list[floa
     import time
     import types
 
-    from wfc.execution import pipeline_record
+    from wfc.storage import lock_file
 
     polls: list[float] = []
 
@@ -870,12 +932,12 @@ def takeover_left_after_polls(monkeypatch, guard: Path, after: int) -> list[floa
     clock = types.SimpleNamespace(**{name: getattr(time, name) for name in dir(time)
                                      if not name.startswith("__")})
     clock.sleep = sleep
-    monkeypatch.setattr(pipeline_record, "time", clock)
+    monkeypatch.setattr(lock_file, "time", clock)
     return polls
 
 
 @fake(
-    boundary="os.rename as wfc.execution.pipeline_record calls it -- a "
+    boundary="os.rename as wfc.storage.lock_file calls it -- a "
              "waiter's claim of a stale takeover file; just before the claim "
              "the stale file is replaced by a fresh one, as when another "
              "waiter removed it and a third made its own after this waiter "
@@ -885,7 +947,7 @@ def takeover_left_after_polls(monkeypatch, guard: Path, after: int) -> list[floa
              "a race no test can time on demand; what this waiter does with "
              "the file it claimed is what is under test.",
     preserves="the real rename (it runs after the replacement), every other "
-              "attribute of the os module as pipeline_record sees it, and the "
+              "attribute of the os module as lock_file sees it, and the "
               "real takeover and lock files",
     not_proven="that two real waiters interleave in exactly this order",
     backed_by="undrivable: the window is between other processes' removal and "
@@ -902,12 +964,12 @@ def takeover_renewed_before_claim(monkeypatch, guard: Path, fresh: str) -> list[
             from the stale one.
 
     Returns:
-        A list that receives the source of each rename pipeline_record makes.
+        A list that receives the source of each rename lock_file makes.
     """
     import os
     import types
 
-    from wfc.execution import pipeline_record
+    from wfc.storage import lock_file
 
     claims: list[Path] = []
 
@@ -921,7 +983,7 @@ def takeover_renewed_before_claim(monkeypatch, guard: Path, fresh: str) -> list[
     proxy = types.SimpleNamespace(**{name: getattr(os, name) for name in dir(os)
                                      if not name.startswith("__")})
     proxy.rename = rename
-    monkeypatch.setattr(pipeline_record, "os", proxy)
+    monkeypatch.setattr(lock_file, "os", proxy)
     return claims
 
 

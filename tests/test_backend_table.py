@@ -61,12 +61,12 @@ def test_every_backend_row_is_complete_for_what_it_builds(name):
 @pytest.mark.parametrize("name", BACKEND_NAMES)
 def test_switch_points_read_the_table(name):
     from wfc.environments.interpreter import default_python_for_backend
-    from wfc.environments.verbs import _typed_spec_backend
+    from wfc.environments.register_steps import typed_spec_backend
 
     row = BACKENDS[name]
     assert default_python_for_backend(name, "demo") == row.default_python("demo")
     expected = name if row.live_spec else None
-    assert _typed_spec_backend(f"{name}:demo") == expected
+    assert typed_spec_backend(f"{name}:demo") == expected
 
 
 def test_unknown_backend_is_refused_naming_every_backend():

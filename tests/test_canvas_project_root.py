@@ -105,7 +105,9 @@ def test_canvas_serves_the_launched_project(tmp_path, monkeypatch):
         with TestClient(canvas_server.app):
             pass
     unstarted = TestClient(canvas_server.app, raise_server_exceptions=False)
-    assert unstarted.get("/api/fs/browse").status_code == 500
+    browse = unstarted.get("/api/fs/browse")
+    assert browse.status_code == 503, browse.text
+    assert browse.json()["kind"] == "no_project"
     assert not (elsewhere / ".wfc").exists()
 
 
@@ -178,7 +180,7 @@ def test_canvas_reads_and_writes_one_database(tmp_path, monkeypatch):
                      outputs="409 with a message naming A")
             refused = client.post("/api/wfc/load", json={"project_root": str(b)})
             assert refused.status_code == 409, refused.text
-            detail = refused.json()["detail"]
+            detail = refused.json()["message"]
             assert str(a) in detail and "start a canvas there" in detail
 
             口 = Step(step_num=6, name="The refused call changed nothing",

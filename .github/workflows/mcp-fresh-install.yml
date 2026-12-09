@@ -1,0 +1,41 @@
+name: wfc mcp fresh install
+
+# Once a day: build the wheel, install it into a new environment with no lock (pip picks
+# the newest versions pyproject.toml allows, as a user's install does), start `wfc mcp`
+# and send `initialize`, `tools/list` and one call with an unknown argument
+# (tools/mcp_fresh_install_check.py). It catches a new release of a dependency, above
+# all mcp, whose middleware hook wfc-mcp's unknown-argument refusal uses and which is
+# provisional within mcp 2.x.
+#
+# It can only pass once pyproject.toml declares mcp and httpx as main dependencies:
+# until then a fresh install has neither, and `wfc mcp` cannot start. That is expected.
+#
+# Like ci.yml, it runs in the private ddpoe/workflow-canvas-dev (billed minutes) only on
+# a manual run (`gh workflow run mcp-fresh-install.yml`), and on schedule in the public
+# mirror, where scripts/sync_public_mirror.py ships it (SHIP_FILES).
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+jobs:
+  fresh-install:
+    name: Fresh install answers over stdio
+    if: github.repository != 'ddpoe/workflow-canvas-dev' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Build the wheel
+        run: |
+          python -m pip install build
+          python -m build --wheel --outdir dist
+      - name: Install it with no lock
+        run: |
+          python -m venv "$RUNNER_TEMP/fresh"
+          "$RUNNER_TEMP/fresh/bin/python" -m pip install dist/*.whl
+      - name: Start wfc mcp and talk to it
+        run: python tools/mcp_fresh_install_check.py "$RUNNER_TEMP/fresh/bin/wfc"

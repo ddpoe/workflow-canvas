@@ -13,6 +13,8 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from ..contracts.refusal import mention, refusal_about
+
 # (the key wfc writes, the other spelling of the same end)
 _ENDS = (("source_slot", "sourceHandle"), ("target_slot", "targetHandle"))
 
@@ -87,18 +89,18 @@ def link_name_errors(links: Iterable[Any]) -> list[str]:
         source, target = str(link.get("source")), str(link.get("target"))
         out_slot, out_handle = link.get("source_slot"), link.get("sourceHandle")
         if out_slot and out_handle and out_slot != out_handle:
-            errors.append(
-                f"Node '{source}': the link to '{target}' names its output "
-                f"twice and differently (source_slot '{out_slot}', "
-                f"sourceHandle '{out_handle}'). Keep \"source_slot\" and "
-                f"remove \"sourceHandle\"."
-            )
+            errors.append(refusal_about(
+                source, "the link to ", mention(target),
+                f" names its output twice and differently (source_slot "
+                f"'{out_slot}', sourceHandle '{out_handle}'). Keep "
+                f"\"source_slot\" and remove \"sourceHandle\".",
+                other_node_id=target))
         in_slot, in_handle = link.get("target_slot"), link.get("targetHandle")
         if in_slot and in_handle and in_slot != in_handle:
-            errors.append(
-                f"Node '{target}': the link from '{source}' names its input "
-                f"twice and differently (target_slot '{in_slot}', "
-                f"targetHandle '{in_handle}'). Keep \"target_slot\" and "
-                f"remove \"targetHandle\"."
-            )
+            errors.append(refusal_about(
+                target, "the link from ", mention(source),
+                f" names its input twice and differently (target_slot "
+                f"'{in_slot}', targetHandle '{in_handle}'). Keep "
+                f"\"target_slot\" and remove \"targetHandle\".",
+                other_node_id=source))
     return errors

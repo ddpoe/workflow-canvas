@@ -38,3 +38,16 @@ At `wfc.run()` exit, `wfc-client` writes one `_wfc_results.json` manifest
 of `{outputs, metrics}` with run-dir-relative paths. The host reads it.
 
 Exactly one `@wfc.method` per method module is required.
+
+## Reading a project
+
+From a `wfc jupyter` session, or Python on the machine that holds the project:
+
+    import wfc_client
+
+    project = wfc_client.connect()
+    project.get_sample("cells").path               # the sample's read-only copy
+    project.get_run(412).output("masks")           # a recorded run's output
+    project.get_run("draft:mod.method/node@cells").output("figure")   # a draft step
+
+Every answer is a path; wfc-client never opens your data. A file that is not on this machine is refused with the `wfc cache pull` command to run on the host. `connect()` is refused inside a pipeline step, which gets its data through `ctx.input`. Python 3.9 or later.

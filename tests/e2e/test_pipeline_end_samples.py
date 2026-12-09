@@ -1,9 +1,9 @@
 """E2E: the end of a pipeline removes the samples it restored; the next one restores them.
 
 A pipeline's restore rule makes each sample it reads a view of its cache
-entry under ``.wfc/workspace/samples/<name>/`` with a readiness sentinel.
-Whether the pipeline succeeds or fails, its end removes those views and
-sentinels unless another pipeline holds them; the cache entry keeps the
+entry under ``.wfc/workspace/samples/<name>/`` and writes the pipeline's own
+restore marker. Whether the pipeline succeeds or fails, its end removes
+those views unless another pipeline holds them; the cache entry keeps the
 bytes, and the next pipeline makes the view again.
 
 Tier 3: @workflow + Step() markers.
@@ -29,8 +29,6 @@ pytestmark = [pytest.mark.integration, requires_docker]
 def _assert_sample_view_gone(project_dir: Path, name: str, content_hash: str) -> None:
     assert not layout.sample_dir(project_dir, name).exists(), (
         f"the end of the pipeline removes the restored sample '{name}'")
-    assert not layout.sample_ready_sentinel(project_dir, name).exists(), (
-        f"the end of the pipeline removes the readiness sentinel of '{name}'")
     assert layout.dvc_cache_entry(project_dir, content_hash).is_file(), (
         "the cache entry keeps the sample's bytes")
 
@@ -56,9 +54,9 @@ def _run(pipeline_path: Path, project_dir: Path) -> None:
 
 @workflow(
     purpose="End one pipeline by success and one by failure, then run a third: "
-            "the restored sample and its readiness sentinel are gone after each "
-            "of the first two, and the third restores the sample as a view of "
-            "its cache entry and runs over it",
+            "the restored sample is gone after each of the first two, and the "
+            "third restores the sample as a view of its cache entry and runs "
+            "over it; each pipeline's restore rule ran, leaving its own marker",
 )
 def test_each_pipeline_end_removes_its_restored_samples_and_the_next_restores_them(
         pipeline_factory, register_fixture_methods):
@@ -79,7 +77,7 @@ def test_each_pipeline_end_removes_its_restored_samples_and_the_next_restores_th
 
     口 = Step(step_num=2, name="A pipeline that succeeds",
              purpose="Its end, after the archive pass, removes the sample it "
-                     "restored and the sentinel")
+                     "restored")
     _run(_transform_pipeline(pipeline_factory, "ends-ok", "_ok"), project_dir)
     _assert_sample_view_gone(project_dir, "sample_a", content_hash)
 
@@ -100,7 +98,9 @@ def test_each_pipeline_end_removes_its_restored_samples_and_the_next_restores_th
     hold_for_pipeline(InUseKind.sample_view, "sample_a", "observer")
     _run(_transform_pipeline(pipeline_factory, "third", "_third"), project_dir)
     view = layout.restored_sample_path(project_dir, "sample_a", sample.registered_path)
-    assert layout.sample_ready_sentinel(project_dir, "sample_a").exists()
+    markers = list(layout.pipelines_dir(project_dir).glob(
+        f"*/{layout.SAMPLES_DIR_NAME}/sample_a/{layout.SAMPLE_READY_SENTINEL}"))
+    assert len(markers) == 3, "each pipeline's own restore rule ran"
     assert view.read_bytes() == obj.read_bytes()
     assert not os.access(view, os.W_OK), "the restored sample is read-only"
     # The view's own folder is read-only; the tier is probed beside it.

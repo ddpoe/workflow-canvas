@@ -153,18 +153,27 @@ def _run_nid(run_id: int | None) -> str | None:
         return run.nid if run is not None else None
 
 
-def _source_slot(wire) -> str:
+def _source_slot(wire, node_id: str) -> str:
     """The upstream output slot a link reads, resolved as the claim resolves it.
 
     A link that names an output must name a declared one. A link that names
     none reads the upstream's one output: its one declared slot, or
     ``output`` for an upstream that declares none -- the slot the
-    recorded-output fallback finds on the upstream's run.
+    recorded-output fallback finds on the upstream's run. A link naming
+    none on an upstream that declares several is refused in Graph's words
+    (``unnamed_output_refusal``); the load has refused such a document
+    already, so this is a backstop.
+
+    Args:
+        wire: The checked inbound link.
+        node_id: The fed node's id, for the refusal.
 
     Raises:
         ValueError: The named slot is not declared, or the link names none
             on an upstream with several outputs.
     """
+    from ..graph import unnamed_output_refusal
+
     declared = dict((wire.source_node or {}).get("slot_outputs") or {})
     if wire.source_slot:
         if declared and wire.source_slot not in declared:
@@ -179,11 +188,8 @@ def _source_slot(wire) -> str:
         return "output"
     if len(declared) == 1:
         return next(iter(declared))
-    raise ValueError(
-        f"input slot '{wire.target_slot}' names no output of node "
-        f"'{wire.source_id}', which declares several "
-        f"({', '.join(declared)}). Name the output on the link."
-    )
+    raise ValueError(unnamed_output_refusal(
+        {**(wire.source_node or {}), "id": wire.source_id}, node_id, declared))
 
 
 def _status_from_verdict(verdict_status: str) -> str | None:
@@ -252,7 +258,7 @@ def _predict_row(document, step, sample, variant, params, predicted) -> CacheSta
                 row.reason = (f"upstream step '{wire.source_id}' is blocked: "
                               f"{upstream.reason}")
                 return row
-            source_slot = _source_slot(wire)
+            source_slot = _source_slot(wire, node_id)
             predicted_upstreams.append(UpstreamRunIdentity(
                 input_slot=wire.target_slot, source_slot=source_slot,
                 run_id=0, cache_key=upstream.cache_key,

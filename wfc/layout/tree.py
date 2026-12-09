@@ -8,6 +8,8 @@ where the root is the engine's working directory rather than a value.
 """
 from __future__ import annotations
 
+import hashlib
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
@@ -59,8 +61,10 @@ RUN_ID_SIDECAR_FILENAME = "run_id.txt"
 #: The sample workspace beneath the restore workspace, where a run's restore
 #: puts each registered sample (also the samples dir of the demo's assets).
 SAMPLES_DIR_NAME = "samples"
-#: The sample-restore sentinel beside a sample's data.
+#: A pipeline's sample-restore marker, in its run dir under ``samples/<name>/``.
 SAMPLE_READY_SENTINEL = ".sample_ready"
+#: The lock files under the artifact store (a sample's under ``samples/``).
+LOCKS_DIR_NAME = "locks"
 #: The registry inside the state dir: what registration copied. Tracked by git.
 REGISTRY_DIR_NAME = "registry"
 #: Method snapshots beneath the registry (also the methods dir of the demo's
@@ -408,8 +412,8 @@ def cache_object_stamp(root: Path, md5: str) -> Path:
 def sample_stamp(root: Path, sample: str) -> Path:
     """Return a restored sample's stamp, ``<root>/.wfc/runs/stamps/samples/<name>.verified``.
 
-    It lies outside the sample workspace, so the restored data and its
-    ready sentinel are all the sample dir holds.
+    It lies outside the sample workspace, so the restored data is all the
+    sample dir holds.
 
     Args:
         root: The project root.
@@ -500,6 +504,77 @@ def code_copy_stamp(root: Path, tree_hash: str) -> Path:
         The stamp file's path.
     """
     return code_copies_dir(root) / f"{tree_hash}{CODE_COPY_STAMP_SUFFIX}"
+
+
+# --- samples' read copies ------------------------------------------------------
+
+#: Read-only copies of registered samples, under the artifact store beside
+#: the checkouts: what a session, ``wfc cache pull --sample`` and the reader hand
+#: out as a sample's path. No pipeline removes them; prune does, with the
+#: entry.
+SAMPLE_COPIES_DIR_NAME = "sample-copies"
+#: Suffix of the stamp a verified sample copy carries beside it.
+SAMPLE_COPY_STAMP_SUFFIX = ".verified"
+
+
+def sample_copies_dir(root: Path) -> Path:
+    """Return ``<root>/.wfc/runs/sample-copies/``, the home of samples' read copies."""
+    return artifact_store(root) / SAMPLE_COPIES_DIR_NAME
+
+
+def sample_copy_dir(root: Path, content_hash: str) -> Path:
+    """Return the folder of one cache entry's sample copies, ``<root>/.wfc/runs/sample-copies/<hash>/``.
+
+    Keyed by the entry's content hash (a directory's with its ``.dir``), for
+    a file sample and a directory sample alike. It is a folder of its own,
+    never a directory entry's checkout, so a checkout keeps holding exactly
+    its directory's files.
+
+    Args:
+        root: The project root.
+        content_hash: The sample entry's content hash.
+
+    Returns:
+        The folder's path (which may not exist yet).
+    """
+    return sample_copies_dir(root) / content_hash
+
+
+def sample_copy_path(root: Path, content_hash: str, file_name: str) -> Path:
+    """Return a sample's read copy, ``<root>/.wfc/runs/sample-copies/<hash>/<file_name>``.
+
+    The copy carries the sample's registered name, so a reader that picks a
+    format by name (a ``.zarr`` folder) sees what a run sees. It lies under
+    the project root, which a container mounts at ``/work``.
+
+    Args:
+        root: The project root.
+        content_hash: The sample entry's content hash.
+        file_name: The bare name the sample row's ``registered_path`` records.
+
+    Returns:
+        The copy's path (which may not exist yet).
+    """
+    return sample_copy_dir(root, content_hash) / file_name
+
+
+def sample_copy_stamp(root: Path, content_hash: str, file_name: str) -> Path:
+    """Return a sample copy's stamp, ``<root>/.wfc/runs/sample-copies/<hash>/.<file_name>.verified``.
+
+    It sits beside the copy, not inside it, so a directory copy holds
+    exactly the directory's files. The leading dot keeps it out of a glob
+    over the copies; one stamp per name, since two samples with the same
+    bytes share the folder under their own names.
+
+    Args:
+        root: The project root.
+        content_hash: The sample entry's content hash.
+        file_name: The copy's registered name.
+
+    Returns:
+        The stamp file's path.
+    """
+    return sample_copy_dir(root, content_hash) / f".{file_name}{SAMPLE_COPY_STAMP_SUFFIX}"
 
 
 # --- row 5: workspace (vestigial) ------------------------------------------
@@ -595,6 +670,25 @@ def pipeline_doc_path(root: Path, pipeline_id: str) -> Path:
     return pipeline_run_dir(root, pipeline_id) / PIPELINE_DOC_FILENAME
 
 
+#: The output of a detached ``run-pipeline`` process, in its pipeline run dir.
+DETACHED_LOG_FILENAME = "detached.log"
+
+
+def detached_log_path(root: Path, pipeline_id: str) -> Path:
+    """Return the log a detached ``run-pipeline`` writes, inside the pipeline run dir."""
+    return pipeline_run_dir(root, pipeline_id) / DETACHED_LOG_FILENAME
+
+
+#: Why a pipeline put on record before its launch was then refused at the
+#: launch (a detached run whose own checks failed), beside its record.
+LAUNCH_REFUSAL_FILENAME = "launch-refusal.json"
+
+
+def launch_refusal_path(root: Path, pipeline_id: str) -> Path:
+    """Return the ``launch-refusal.json`` inside the pipeline run dir."""
+    return pipeline_run_dir(root, pipeline_id) / LAUNCH_REFUSAL_FILENAME
+
+
 def pipeline_editable_doc_path(root: Path, pipeline_id: str) -> Path:
     """Return the ``pipeline.editable.json`` sidecar inside the pipeline run dir."""
     return pipeline_run_dir(root, pipeline_id) / PIPELINE_EDITABLE_DOC_FILENAME
@@ -625,6 +719,38 @@ def engine_starts_path(root: Path) -> Path:
     return artifact_store(root) / ENGINE_STARTS_FILENAME
 
 
+#: The folder under the artifact store holding one job file per env build.
+ENV_BUILDS_DIR_NAME = "env-builds"
+
+
+def env_builds_dir(root: Path) -> Path:
+    """Return the env-build job files' folder ``<root>/.wfc/runs/env-builds/``."""
+    return artifact_store(root) / ENV_BUILDS_DIR_NAME
+
+
+def env_build_job_path(root: Path, build_id: str) -> Path:
+    """Return one env build's job file, ``<root>/.wfc/runs/env-builds/<id>.json``.
+
+    Args:
+        root: The project root.
+        build_id: The build's id (``envbuild-<uuid>``).
+
+    Returns:
+        The job file's path (which may not exist yet).
+    """
+    return env_builds_dir(root) / f"{build_id}.json"
+
+
+#: The lock a build holds while it checks for a running build of its env
+#: name and writes its job file.
+ENV_BUILD_CLAIM_LOCK_FILENAME = "claim.lock"
+
+
+def env_build_claim_lock_path(root: Path) -> Path:
+    """Return the env builds' claim lock ``<root>/.wfc/runs/env-builds/claim.lock``."""
+    return env_builds_dir(root) / ENV_BUILD_CLAIM_LOCK_FILENAME
+
+
 def pipeline_outcomes_dir(root: Path, pipeline_id: str) -> Path:
     """Return the ``outcomes/`` sidecar dir inside the pipeline run dir."""
     return pipeline_run_dir(root, pipeline_id) / OUTCOMES_DIR_NAME
@@ -635,7 +761,7 @@ def pipeline_run_logs_dir(root: Path, pipeline_id: str) -> Path:
     return pipeline_run_dir(root, pipeline_id) / PIPELINE_RUN_LOGS_DIR_NAME
 
 
-# --- row 8: sample workspace and ready sentinel -----------------------------
+# --- row 8: sample workspace, a pipeline's restore marker, a sample's lock ---
 
 def samples_dir(root: Path) -> Path:
     """Return the sample workspace ``<root>/.wfc/workspace/samples/``.
@@ -668,23 +794,57 @@ def restored_sample_path(root: Path, sample: str, file_name: str) -> Path:
     return sample_dir(root, sample) / file_name
 
 
-def sample_ready_sentinel(root: Path, sample: str) -> Path:
-    """Return ``<root>/.wfc/workspace/samples/<name>/.sample_ready``."""
-    return sample_dir(root, sample) / SAMPLE_READY_SENTINEL
+def pipeline_sample_ready_marker(root: Path, pipeline_id: str, sample: str) -> Path:
+    """Return a pipeline's restore marker for one sample.
 
-
-def sample_ready_sentinel_relpath(sample_segment: str) -> str:
-    """Return the ready sentinel as a root-relative POSIX string for generated rules.
+    ``<root>/.wfc/runs/pipelines/<pipeline-id>/samples/<name>/.sample_ready``:
+    the output of the pipeline's ``restore_sample`` rule and an input of each
+    of its steps that reads the sample. It is the pipeline's own, inside its
+    run dir, so two pipelines over one sample declare no file in common and
+    the engine runs them side by side.
 
     Args:
+        root: The project root.
+        pipeline_id: The pipeline restoring the sample.
+        sample: The sample's name.
+
+    Returns:
+        The marker's path.
+    """
+    return (pipeline_run_dir(root, pipeline_id) / SAMPLES_DIR_NAME / sample
+            / SAMPLE_READY_SENTINEL)
+
+
+def pipeline_sample_ready_relpath(pipeline_id: str, sample_segment: str) -> str:
+    """Return a pipeline's restore marker as a root-relative POSIX string for generated rules.
+
+    Args:
+        pipeline_id: The pipeline restoring the sample.
         sample_segment: The sample path segment, wildcard (``{sample}``) or
             a literal sample name.
 
     Returns:
-        ``.wfc/workspace/samples/<sample>/.sample_ready``.
+        ``.wfc/runs/pipelines/<pipeline-id>/samples/<sample>/.sample_ready``.
     """
-    return str(PurePosixPath(restore_workspace_relpath()) / SAMPLES_DIR_NAME
+    return str(PurePosixPath(pipelines_relpath()) / pipeline_id / SAMPLES_DIR_NAME
                / sample_segment / SAMPLE_READY_SENTINEL)
+
+
+def sample_lock_path(root: Path, sample: str) -> Path:
+    """Return a sample's lock file, ``<root>/.wfc/runs/locks/samples/<name>.lock``.
+
+    Held by every writer of the sample's restored view (a restore, the check
+    before a step reads it, a repair), so one writes at a time. It lies
+    outside the sample workspace, which a view's removal deletes.
+
+    Args:
+        root: The project root.
+        sample: The sample's name.
+
+    Returns:
+        The lock file's path (its folder may not exist yet).
+    """
+    return artifact_store(root) / LOCKS_DIR_NAME / SAMPLES_DIR_NAME / f"{sample}.lock"
 
 
 # --- row 9: the method registry ---------------------------------------------
@@ -896,11 +1056,14 @@ def env_build_dir(root: Path, env: str) -> Path:
 #: beneath it.
 LOGS_DIR_NAME = "logs"
 REGISTER_ENV_LOGS_DIR_NAME = "register-env"
-#: The ignore file a log folder is created with, and what it holds: every
-#: file in the folder, the ignore file too, so a project whose
-#: ``.gitignore`` predates the logs folder keeps a clean ``git status``.
-LOG_DIR_IGNORE_FILENAME = ".gitignore"
-LOG_DIR_IGNORE_CONTENT = "*\n"
+#: The ignore file a folder that ignores itself is created with, and what it
+#: holds: every file in the folder, the ignore file too, so a project whose
+#: ``.gitignore`` predates the folder keeps a clean ``git status``.
+SELF_IGNORE_FILENAME = ".gitignore"
+SELF_IGNORE_CONTENT = "*\n"
+#: A log folder ignores itself.
+LOG_DIR_IGNORE_FILENAME = SELF_IGNORE_FILENAME
+LOG_DIR_IGNORE_CONTENT = SELF_IGNORE_CONTENT
 
 
 def logs_relpath() -> str:
@@ -930,6 +1093,143 @@ def register_env_log_path(root: Path, env: str, started: datetime) -> Path:
         started = started.astimezone(UTC)
     stamp = started.strftime("%Y%m%dT%H%M%SZ")
     return register_env_log_dir(root) / f"{env}-{stamp}.log"
+
+
+# --- the project's notebook folder and a session's starter notebook ----------
+
+#: The project's notebook folder, beside its code: where an env-only
+#: ``wfc jupyter`` session opens. Ignored by git (a notebook changes each
+#: time it runs, and a changed tracked file blocks a pipeline run).
+NOTEBOOKS_DIR_NAME = "notebooks"
+#: A notebook file's suffix.
+NOTEBOOK_SUFFIX = ".ipynb"
+#: The longest starter-notebook file name spelled out in full; past it the
+#: samples are counted and hashed, to keep clear of Windows' path limit.
+NOTEBOOK_NAME_MAX_CHARS = 100
+#: Characters a file name cannot hold on some platform, plus the two that
+#: carry the name's own spelling (``+`` joins samples, ``%`` escapes): each
+#: is written ``%XX`` in a notebook name.
+_NOTEBOOK_NAME_ESCAPED = '/\\<>:"|?*%+'
+
+
+def notebooks_dir(root: Path) -> Path:
+    """Return the project's notebook folder ``<root>/notebooks/``."""
+    return Path(root) / NOTEBOOKS_DIR_NAME
+
+
+def notebooks_relpath() -> str:
+    """Return the notebook folder as a root-relative POSIX string, ``notebooks``."""
+    return NOTEBOOKS_DIR_NAME
+
+
+def notebooks_ignore_path(root: Path) -> Path:
+    """Return the file that makes the notebook folder ignore itself, ``<root>/notebooks/.gitignore``.
+
+    It holds :data:`SELF_IGNORE_CONTENT`, so a project whose ``.gitignore``
+    predates the ``notebooks/`` line keeps a clean ``git status``.
+
+    Args:
+        root: The project root.
+
+    Returns:
+        The ignore file's path (which may not exist yet).
+    """
+    return notebooks_dir(root) / SELF_IGNORE_FILENAME
+
+
+def _notebook_name_part(text: str) -> str:
+    """Escape what a file name cannot hold, one ``%XX`` per UTF-8 byte."""
+    out: list[str] = []
+    for ch in text:
+        if ch in _NOTEBOOK_NAME_ESCAPED or ord(ch) < 0x20 or ord(ch) == 0x7F:
+            out.extend(f"%{byte:02X}" for byte in ch.encode("utf-8"))
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def notebook_filename(*, env: str | None = None, module: str | None = None,
+                      method: str | None = None, samples: Sequence[str] = ()) -> str:
+    """Return a session's starter-notebook file name, named for what it opened.
+
+    Spelled like a draft string, and never parsed back:
+
+    - a wired session (``--method``): ``<module>.<method>@<sample>.ipynb``,
+      or ``<module>.<method>.ipynb`` with no sample; the env is not in it;
+    - an env-only session: ``<env>@<a>+<b>.ipynb``, the samples sorted and
+      each named once, or ``<env>.ipynb`` with none.
+
+    A name longer than :data:`NOTEBOOK_NAME_MAX_CHARS` takes the long form,
+    ``<stem>@<n>-samples-<short hash>.ipynb``, the hash over the sorted
+    names, so two different sample sets keep two names. A character a file
+    name cannot hold (and ``+`` or ``%`` inside a sample name) is written
+    ``%XX``, so no two combinations share a name. Params and parent entries
+    are never in it.
+
+    Args:
+        env: The env name, for an env-only session.
+        module: The method's module, for a wired session.
+        method: The method's name, for a wired session.
+        samples: The session's sample names, in any order.
+
+    Returns:
+        The file name, without a folder.
+
+    Raises:
+        ValueError: Neither a module and method nor an env is given.
+    """
+    if module and method:
+        stem = f"{_notebook_name_part(module)}.{_notebook_name_part(method)}"
+    elif env:
+        stem = _notebook_name_part(env)
+    else:
+        raise ValueError("A notebook is named for a module and method, or for an env; "
+                         "neither was given.")
+    names = sorted(set(samples))
+    if not names:
+        return f"{stem}{NOTEBOOK_SUFFIX}"
+    full = f"{stem}@{'+'.join(_notebook_name_part(s) for s in names)}{NOTEBOOK_SUFFIX}"
+    if len(full) <= NOTEBOOK_NAME_MAX_CHARS:
+        return full
+    digest = hashlib.sha256("\0".join(names).encode("utf-8")).hexdigest()[:8]
+    return f"{stem}@{len(names)}-samples-{digest}{NOTEBOOK_SUFFIX}"
+
+
+#: The running canvas's address record and the two logs an agent session
+#: writes beside register-env's: the canvas ``wfc mcp`` started, and wfc-mcp.
+CANVAS_RECORD_FILENAME = "canvas.json"
+CANVAS_LOG_FILENAME = "canvas.log"
+MCP_LOG_FILENAME = "mcp.log"
+
+
+def canvas_record_path(root: Path) -> Path:
+    """Return the running canvas's address record ``<root>/.wfc/canvas.json``.
+
+    ``wfc canvas`` (and ``wfc demo``) write it while they serve, naming the
+    canvas's url, its process and the project, and remove it on a clean exit.
+
+    Args:
+        root: The project root.
+
+    Returns:
+        The record's path (which may not exist).
+    """
+    return state_dir(root) / CANVAS_RECORD_FILENAME
+
+
+def canvas_record_relpath() -> str:
+    """Return the address record as a root-relative POSIX string, ``.wfc/canvas.json``."""
+    return str(PurePosixPath(STATE_DIR_NAME) / CANVAS_RECORD_FILENAME)
+
+
+def canvas_log_path(root: Path) -> Path:
+    """Return the log of a canvas an agent started, ``<root>/.wfc/logs/canvas.log``."""
+    return state_dir(root) / LOGS_DIR_NAME / CANVAS_LOG_FILENAME
+
+
+def mcp_log_path(root: Path) -> Path:
+    """Return wfc-mcp's log ``<root>/.wfc/logs/mcp.log``."""
+    return state_dir(root) / LOGS_DIR_NAME / MCP_LOG_FILENAME
 
 
 #: The demo schema stamp's file name, under the state dir.

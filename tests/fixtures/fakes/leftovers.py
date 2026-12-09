@@ -38,6 +38,8 @@ from .containers import ContainerDaemon
 
 #: A ``{{.Label "<name>"}}`` column of a ``ps --format`` template.
 _LABEL_COLUMN = re.compile(r'\{\{\.Label "([^"]+)"\}\}')
+#: A container's creation time when the test gives none, as ``{{.CreatedAt}}`` prints one.
+_CREATED_AT = "2026-12-03 09:14:22 +0000 UTC"
 
 
 class LeftoverDaemon(ContainerDaemon):
@@ -60,13 +62,26 @@ class LeftoverDaemon(ContainerDaemon):
         #: (``created`` or ``exited``); a plain ``rm`` removes one.
         self.stopped: dict[str, tuple[dict[str, str], str]] = {}
         self.removed: list[str] = []
+        #: ``{container id: creation time}`` as ``ps`` prints ``{{.CreatedAt}}``.
+        self.created: dict[str, str] = {}
 
     def start(self, labels: dict[str, str] | None = None, *,
-              variables: dict[str, str] | None = None, name: str = "") -> str:
-        """Start a container with *labels* and *variables*; return its id."""
-        cid = super().start(labels or {})
+              variables: dict[str, str] | None = None, name: str = "",
+              created: str = _CREATED_AT, cid: str | None = None) -> str:
+        """Start a container with *labels* and *variables*; return its id.
+
+        *created* is its creation time as Docker's ``{{.CreatedAt}}`` prints it;
+        *cid* is the id Docker gives it, when the test names one (ids that
+        differ in their first characters, as Docker's do).
+        """
+        made = super().start(labels or {})
+        if cid is not None:
+            self.running[cid] = self.running.pop(made)
+        else:
+            cid = made
         self.variables[cid] = dict(variables or {})
         self.names[cid] = name or f"box-{len(self.names) + 1}"
+        self.created[cid] = created
         return cid
 
     def create(self, labels: dict[str, str] | None = None, *, name: str = "",
@@ -84,7 +99,8 @@ class LeftoverDaemon(ContainerDaemon):
         """One container's line of a ``ps --format`` listing: id, names, state, labels."""
         labels, state = self.stopped.get(cid) or (self.running.get(cid) or {}, "running")
         row = (template.replace("{{.ID}}", cid).replace("{{.Names}}", self.names.get(cid, ""))
-               .replace("{{.State}}", state))
+               .replace("{{.State}}", state)
+               .replace("{{.CreatedAt}}", self.created.get(cid, _CREATED_AT)))
         return _LABEL_COLUMN.sub(lambda m: labels.get(m.group(1), ""), row)
 
     def _remove(self, args: list[str]) -> subprocess.CompletedProcess:
@@ -110,9 +126,9 @@ class LeftoverDaemon(ContainerDaemon):
         """Answer one Docker call: the listing and kill as the base, plus the rest.
 
         A ``ps`` with ``--format`` lists the same containers as the base, one
-        line each, with the template's ``{{.ID}}``, ``{{.Names}}`` and
-        ``{{.Label "<name>"}}`` columns filled in (a missing label is empty,
-        as Docker prints it).
+        line each, with the template's ``{{.ID}}``, ``{{.Names}}``,
+        ``{{.State}}``, ``{{.CreatedAt}}`` and ``{{.Label "<name>"}}``
+        columns filled in (a missing label is empty, as Docker prints it).
         """
         args = list(args)
         if args[0] == "ps" and "--format" in args:
@@ -163,13 +179,14 @@ class LeftoverDaemon(ContainerDaemon):
              "remove, the env images' listing and the build cache's size",
     preserves="every call made, recorded; a model of running containers with "
               "their labels, variables and names (a listing filters on every "
-              "label and prints a --format template's id, names, state and "
-              "label columns, a kill removes); containers created or exited, "
+              "label and prints a --format template's id, names, state, "
+              "creation time and label columns, a kill removes); containers "
+              "created or exited, "
               "listed only with --all, which a plain rm removes and a running "
               "one refuses with Docker's message; the images' repositories and "
               "ids; the cache size as Docker prints it; the plan's and apply's "
               "own classification, re-check, wording and every caller's handling",
-    not_proven="that Docker's ps --format label and state columns, inspect, "
+    not_proven="that Docker's ps --format label, state and CreatedAt columns, inspect, "
                "images listing or system df print these shapes, that a kill "
                "ends a real container, or that a real plain remove refuses a "
                "running one with that message (the removal of a real created "

@@ -203,30 +203,102 @@ def test_finalize_writes_manifest_shape(tmp_path, monkeypatch):
     }
 
 
+@workflow(purpose="Case 12: ctx.inputs lists every declared input as what "
+                  "ctx.input returns (a path, a list or None) and writes no "
+                  "note; ctx shows its inputs, params and run folder as text and "
+                  "as one HTML table with names and paths escaped; a session's "
+                  "placeholder run id is not shown as a recorded run")
+def test_ctx_shows_what_it_holds(tmp_path, monkeypatch, capsys):
+    from pathlib import Path
+
+    a, b, c = (str(tmp_path / n) for n in ("a.csv", "b.csv", "c.csv"))
+    _set_env(monkeypatch, tmp_path, input_paths={"data": [a], "many": [b, c]},
+             params={"threshold": 0.5, "<b>tag": "x&y"}, declared=_DECLARED)
+    monkeypatch.setenv("WFC_RUN_ID", "42")
+    ctx = RunContext()
+
+    inputs = ctx.inputs
+    assert inputs == {"data": Path(a), "many": [Path(b), Path(c)], "extra": None}
+    assert isinstance(inputs["data"], wfc.InputPath)
+    assert ctx.input("data") == inputs["data"]
+
+    text = repr(ctx)
+    assert "run 42" in text and str(ctx.run_dir) in text
+    for piece in ("data", a, "many", b, c, "extra", "threshold", "0.5"):
+        assert piece in text, piece
+
+    html = ctx._repr_html_()
+    assert html.count("<table") == 1
+    assert "&lt;b&gt;tag" in html and "<b>tag" not in html
+    assert "x&amp;y" in html and a.replace("&", "&amp;") in html
+    assert "run 42" in html
+    assert capsys.readouterr().err == ""
+
+    monkeypatch.setenv("WFC_RUN_ID", "session")
+    session = RunContext()
+    for shown in (repr(session), session._repr_html_()):
+        assert "not a recorded run" in shown and "run session" not in shown
+
+
+def test_inputs_without_declared_names_lists_what_arrived(tmp_path, monkeypatch):
+    """Started by a wfc that sends no declared names, ctx.inputs holds lists."""
+    from pathlib import Path
+
+    a = str(tmp_path / "a.csv")
+    _set_env(monkeypatch, tmp_path, input_paths={"data": [a]})
+    monkeypatch.delenv("WFC_RUN_ID", raising=False)
+
+    ctx = RunContext()
+
+    assert ctx.inputs == {"data": [Path(a)]}
+    assert "not a recorded run" not in repr(ctx)
+
+
 def test_missing_run_dir_raises_clear_error(monkeypatch):
-    """Constructing RunContext without WFC_RUN_DIR fails with guidance."""
+    """Without step variables, RunContext() names both ways to get them."""
     monkeypatch.delenv("WFC_RUN_DIR", raising=False)
     with pytest.raises(RuntimeError) as exc:
         RunContext()
-    assert "WFC_RUN_DIR" in str(exc.value)
+    msg = str(exc.value)
+    assert "WFC_RUN_DIR" in msg
+    assert "wfc run-step" in msg and "wfc jupyter --method" in msg
 
 
-def test_public_surface_is_pure_stdlib():
-    """wfc_client and its modules import no third-party packages (no pandas)."""
+def _is_stdlib(root):
+    """True when the top-level module ``root`` ships with Python itself."""
+    import importlib.util
     import sys
+    import sysconfig
+    from pathlib import Path
 
-    # Importing wfc_client must not have pulled in pandas or wfc.
-    assert "pandas" not in sys.modules or True  # pandas may be loaded by other tests
-    # Stronger: the package modules themselves reference only stdlib.
-    import wfc_client.context as ctxmod
-    import wfc_client.decorator as decmod
-    import wfc_client.main as mainmod
+    if root in sys.builtin_module_names or root == "__future__":
+        return True
+    spec = importlib.util.find_spec(root)
+    if spec is None:
+        return False
+    if spec.origin in (None, "built-in", "frozen"):
+        return True
+    origin = Path(spec.origin).resolve()
+    stdlib_dirs = {Path(sysconfig.get_paths()[k]).resolve()
+                   for k in ("stdlib", "platstdlib")}
+    return ("site-packages" not in origin.parts
+            and any(d in origin.parents for d in stdlib_dirs))
 
+
+@workflow(purpose="Every module of wfc_client imports only the standard library; "
+                  "main alone may also import axiom_annotations, whose markers "
+                  "narrate wfc.run()")
+def test_public_surface_is_pure_stdlib():
+    """Every wfc_client module imports only the standard library, but ``main``."""
     import ast
+    from pathlib import Path
 
-    for mod in (ctxmod, decmod, mainmod):
-        src = open(mod.__file__, encoding="utf-8").read()
-        tree = ast.parse(src)
+    package = Path(wfc.__file__).parent
+    modules = sorted(package.glob("*.py"))
+    assert {m.stem for m in modules} >= {"__init__", "context", "decorator", "main", "reader"}
+
+    for module in modules:
+        tree = ast.parse(module.read_text(encoding="utf-8"))
         imported_roots = set()
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
@@ -236,6 +308,7 @@ def test_public_surface_is_pure_stdlib():
                 # Absolute imports only (level 0); relative imports stay in-package.
                 if node.level == 0 and node.module:
                     imported_roots.add(node.module.split(".")[0])
-        assert "pandas" not in imported_roots, f"{mod.__name__} imports pandas"
-        assert "wfc" not in imported_roots, f"{mod.__name__} imports the full wfc package"
-        assert "sqlmodel" not in imported_roots, f"{mod.__name__} imports sqlmodel"
+        imported_roots.discard("wfc_client")
+        allowed = {"axiom_annotations"} if module.stem == "main" else set()
+        foreign = {r for r in imported_roots - allowed if not _is_stdlib(r)}
+        assert not foreign, f"wfc_client.{module.stem} imports {sorted(foreign)}"

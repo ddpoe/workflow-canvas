@@ -39,7 +39,7 @@ def _printed_commands(message: str) -> list[str]:
 )
 def test_register_env_refuses_windows_conda_list_before_docker(tmp_path, monkeypatch):
     from wfc import environments as envs_mod
-    from wfc.environments.verbs import _stage_from_path
+    from wfc.environments.register_steps import stage_from_path
 
     (tmp_path / ".wfc").mkdir()
     build_calls = []
@@ -49,7 +49,7 @@ def test_register_env_refuses_windows_conda_list_before_docker(tmp_path, monkeyp
 
     captured = tmp_path / "explicit-win.txt"
     captured.write_text(_WIN_LIST, encoding="utf-8")
-    source = _stage_from_path(backend="conda", from_path=captured)
+    source = stage_from_path(backend="conda", from_path=captured)
 
     with pytest.raises(ValueError) as exc:
         envs_mod.register(name="cl-env", backend="conda", source=source, project_dir=tmp_path)
@@ -76,7 +76,7 @@ def test_register_env_refuses_windows_conda_list_before_docker(tmp_path, monkeyp
 def test_printed_conda_lock_command_produces_a_registrable_linux_list(tmp_path, monkeypatch):
     from wfc import environments as envs_mod
     from wfc.environments.dockerfiles.conda import validate_explicit_list_platform
-    from wfc.environments.verbs import _stage_from_path
+    from wfc.environments.register_steps import stage_from_path
 
     # The refusal's printed commands, taken from the message itself so the
     # test follows the instructions a user actually sees.
@@ -107,7 +107,7 @@ def test_printed_conda_lock_command_produces_a_registrable_linux_list(tmp_path, 
     envs_mod.register(
         name="cl-env",
         backend="conda",
-        source=_stage_from_path(backend="conda", from_path=linux_list),
+        source=stage_from_path(backend="conda", from_path=linux_list),
         project_dir=tmp_path,
     )
 

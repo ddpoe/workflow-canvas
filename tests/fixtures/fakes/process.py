@@ -332,6 +332,39 @@ def refuse_path_unlink_once(monkeypatch, refused: pathlib.Path) -> list[pathlib.
 
 
 @fake(
+    boundary="os.open -- the exclusive create of one named file (the env-build "
+             "claim lock). Why a test may take it: an OS that refuses the "
+             "create (a folder the user cannot write on POSIX, a file pending "
+             "delete on Windows) cannot be produced the same way on every "
+             "platform; the caller's handling of the refusal is what is under "
+             "test.",
+    preserves="every other path's real os.open, and everything around the "
+              "call; nothing is created at the refused path",
+    not_proven="that a real refusal raises exactly the PermissionError the "
+               "replacement raises",
+    backed_by="pm_mvp::tests.test_register_env_core::"
+              "test_one_build_per_name_and_an_interrupted_job",
+)
+def refuse_os_open(monkeypatch, refused: pathlib.Path) -> None:
+    """Make ``os.open`` raise ``PermissionError`` for one file.
+
+    Args:
+        monkeypatch: An active ``pytest.MonkeyPatch``.
+        refused: The file whose opening is refused; every other path is
+            opened for real.
+    """
+    real = os.open
+    key = os.path.normcase(os.path.abspath(refused))
+
+    def open_(path, *args, **kwargs):
+        if os.path.normcase(os.path.abspath(path)) == key:
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", open_)
+
+
+@fake(
     boundary="pathlib.Path.write_text -- a write to any file of one name. "
              "Why a test may take it: a file the OS refuses to write (a full "
              "disk, a directory the user cannot write) cannot be produced "
@@ -594,17 +627,69 @@ def stub_terminal(monkeypatch, interactive: bool, *,
         monkeypatch.setattr("wfc.confirm.stderr_is_terminal", lambda: stderr)
 
 
+#: ``stub_server_bind``'s default: the stand-in server answers nothing.
+NO_ANSWER = object()
+
+#: How long the stand-in server waits for the status request it answers.
+_STATUS_WAIT_S = 15.0
+
+
+def _answer_status_once(port: int, project_root: str | None) -> None:
+    """Answer one ``GET /api/wfc/status`` on ``127.0.0.1:port``, naming *project_root*.
+
+    Serves until that one request is answered (or the wait runs out), then
+    closes the socket, as a canvas that answered and then stopped.
+    """
+    import json
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    answered: list[bool] = []
+
+    class Status(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802 -- http.server's name
+            if self.path != "/api/wfc/status":
+                self.send_error(404)
+                return
+            body = json.dumps({"loaded": False, "path": None,
+                               "projectRoot": project_root}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            answered.append(True)
+
+        def log_message(self, format, *args):  # noqa: A002 -- http.server's name
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", port), Status)
+    server.timeout = 0.2
+    deadline = time.monotonic() + _STATUS_WAIT_S
+    try:
+        while not answered and time.monotonic() < deadline:
+            server.handle_request()
+    finally:
+        server.server_close()
+
+
 @fake(
     boundary="uvicorn.run (wfc canvas) and wfc.demo.scaffold._serve (wfc "
              "demo) -- the server bind",
-    preserves="everything before the bind: project resolution, the export "
-              "of WFC_PROJECT_ROOT, the demo's preflight and scaffolding; "
-              "the bind's arguments are recorded",
-    not_proven="that a server serves on the socket",
+    preserves="everything before and after the bind: project resolution, "
+              "the export of WFC_PROJECT_ROOT, the demo's preflight and "
+              "scaffolding, what the caller writes around the serve (the "
+              "canvas address record) and removes once it returns; the "
+              "bind's arguments are recorded, and an optional callback runs "
+              "where the server would be serving; with answers, a real "
+              "socket on 127.0.0.1 and the bind's port answers the canvas's "
+              "status request once, naming the project given, as the "
+              "canvas's own status route does",
+    not_proven="that the canvas app serves on the socket",
     backed_by="undrivable: binding a port and serving is outside the suite",
 )
-def stub_server_bind(monkeypatch, *, started: list, where: str = "uvicorn"
-                     ) -> None:
+def stub_server_bind(monkeypatch, *, started: list, where: str = "uvicorn",
+                     during: Callable[[], None] | None = None,
+                     answers: object = NO_ANSWER) -> None:
     """Record the server bind instead of binding.
 
     Args:
@@ -612,9 +697,20 @@ def stub_server_bind(monkeypatch, *, started: list, where: str = "uvicorn"
         started: Receives ``(args, kwargs)`` per bind attempt.
         where: ``"uvicorn"`` for ``uvicorn.run``; ``"demo"`` for the demo
             scaffold's ``_serve``.
+        during: Called at each bind, while the server would be serving, so
+            a test can read the state the caller holds around the serve.
+        answers: When given (a project root as a string, or None for a
+            canvas serving no project), the bind answers one
+            ``GET /api/wfc/status`` on ``127.0.0.1`` and its ``port``
+            keyword, naming it as ``projectRoot``, before it returns
+            (``"uvicorn"`` only).
     """
     def bind(*args, **kwargs):
         started.append((args, kwargs))
+        if answers is not NO_ANSWER:
+            _answer_status_once(int(kwargs["port"]), answers)  # type: ignore[arg-type]
+        if during is not None:
+            during()
         return 0
 
     if where == "uvicorn":
@@ -627,6 +723,30 @@ def stub_server_bind(monkeypatch, *, started: list, where: str = "uvicorn"
         monkeypatch.setattr(scaffold, "_serve", bind)
     else:
         raise ValueError(f"where must be 'uvicorn' or 'demo', not {where!r}")
+
+
+@fake(
+    boundary="webbrowser.open -- the user's browser, opened on a link",
+    preserves="the link each caller asked to open (recorded, in order) and "
+              "the answer the caller reads: whether a browser was opened",
+    not_proven="that a browser opens the page",
+    backed_by="undrivable: opening the user's browser is outside the suite",
+)
+def stub_browser_open(monkeypatch, *, opened: list, result: bool = True) -> None:
+    """Record each browser open instead of opening one.
+
+    Args:
+        monkeypatch: An active ``pytest.MonkeyPatch``.
+        opened: Receives each link asked for.
+        result: What the open answers (False: no browser could be opened).
+    """
+    import webbrowser
+
+    def open_link(url, *args, **kwargs):
+        opened.append(url)
+        return result
+
+    monkeypatch.setattr(webbrowser, "open", open_link)
 
 
 @fake(

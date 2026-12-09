@@ -15,7 +15,7 @@ import tomllib
 from pathlib import Path
 
 import pytest
-from axiom_annotations import workflow
+from axiom_annotations import Step, workflow
 
 from tests.fixtures.fakes import stub_interactive_prompt, stub_terminal
 from tests.fixtures.routes import init_test_project, project_archive_dir
@@ -198,6 +198,90 @@ def test_a_hanging_commit_hook_is_stopped_and_leaves_nothing(
     assert _porcelain(clean_project) == ""
 
 
+def _version_fingerprints(module: str, method: str) -> list[str]:
+    """Return the code fingerprints of *module*/*method*'s recorded versions."""
+    from sqlmodel import select
+    from wfc.persistence import Method, MethodVersion, Module, get_session
+    with get_session() as s:
+        mod = s.exec(select(Module).where(Module.name == module)).one()
+        row = s.exec(select(Method).where(
+            Method.module_id == mod.id, Method.name == method)).one()
+        return [v.code_fingerprint for v in s.exec(
+            select(MethodVersion).where(MethodVersion.method_id == row.id))]
+
+
+@workflow(purpose="A1: a method folder holding a notebook, the starter notebook "
+                  "a session writes and JupyterLab's .ipynb_checkpoints/ copy of "
+                  "its script registers (no helpers: key) to a snapshot that "
+                  "holds none of them, with the code fingerprint of the same "
+                  "folder without them")
+def test_a_method_version_holds_no_notebook_or_checkpoint_copy(
+        clean_project, outside_source, tmp_path_factory):
+    from wfc.layout import tree
+    from wfc.registration import register_method, register_module
+    assert "helpers:" not in (outside_source / "method.yaml").read_text("utf-8")
+
+    口 = Step(step_num=1, name="The same method from a folder with notebook state",
+             purpose="A notebook, the session's starter notebook and a "
+                     "checkpoint folder holding a copy of the script")
+    worked = tmp_path_factory.mktemp("worked") / "transform"
+    shutil.copytree(outside_source, worked)
+    (worked / "analysis.ipynb").write_text('{"cells": []}\n', encoding="utf-8")
+    (worked / tree.notebook_filename(env=None, module="nb", method="transform",
+                                     samples=())).write_text(
+        '{"cells": []}\n', encoding="utf-8")
+    checkpoints = worked / ".ipynb_checkpoints"
+    checkpoints.mkdir()
+    shutil.copy2(worked / "transform.py", checkpoints / "transform-checkpoint.py")
+
+    口 = Step(step_num=2, name="Register both",
+             purpose="The clean folder in one module, the worked one in another")
+    _register(outside_source)
+    register_module(name="nb", contracts=[])
+    register_method(method_dir=worked, module_name="nb", assume_yes=True)
+
+    口 = Step(step_num=3, name="The version holds neither",
+             purpose="No notebook and no checkpoint folder in the snapshot; "
+                     "the same fingerprint as the clean folder's")
+    held = {p.relative_to(_snapshot(clean_project, "nb")).as_posix()
+            for p in _snapshot(clean_project, "nb").rglob("*") if p.is_file()}
+    assert not any(h.endswith(".ipynb") or ".ipynb_checkpoints" in h
+                   for h in held), held
+    assert _version_fingerprints("nb", "transform") == \
+        _version_fingerprints("mod", "transform")
+    assert _porcelain(clean_project) == ""
+
+
+@workflow(purpose="An env-only wfc jupyter session in a project whose .gitignore "
+                  "predates the notebooks/ line leaves git status empty: the "
+                  "folder it creates, and the notebook in it, ignore themselves")
+def test_an_env_only_session_in_an_older_project_leaves_the_tree_clean(
+        clean_project, monkeypatch, capsys, quiet_update_check):
+    from tests.fixtures.fakes.docker import (
+        stub_dev_loop_launch, stub_docker_image_inspect)
+    from wfc.cli import cli_main
+    from wfc.layout import tree
+
+    口 = Step(step_num=1, name="A project from before the line",
+             purpose="Its .gitignore holds no notebooks/ line, committed")
+    gitignore = clean_project / ".gitignore"
+    gitignore.write_text("".join(
+        line for line in gitignore.read_text("utf-8").splitlines(keepends=True)
+        if line.strip() != "notebooks/"), encoding="utf-8")
+    _git(clean_project, "commit", "-q", "-am", "an older project")
+    assert not _is_ignored(clean_project, "notebooks/x.ipynb")
+
+    口 = Step(step_num=2, name="An env-only session",
+             purpose="The launch is stubbed; the folder and the starter "
+                     "notebook are written for real")
+    stub_docker_image_inspect(monkeypatch, f"sha256:{'a' * 64}")  # the record's
+    stub_dev_loop_launch(monkeypatch, lambda argv: 0)
+    assert cli_main(["jupyter", "fixture-env", "--port", "8890"]) == 0, \
+        capsys.readouterr().err
+    assert any(p.suffix == ".ipynb" for p in tree.notebooks_dir(clean_project).iterdir())
+    assert _porcelain(clean_project) == ""
+
+
 @workflow(purpose="register-module commits the in-repository module.yaml it read, "
                   "leaving the tree clean")
 def test_register_module_commits_module_yaml(clean_project):
@@ -323,11 +407,12 @@ def test_init_fresh_directory_leaves_clean_tree(tmp_path):
     assert ".wfc/registry/** -text" in attributes
     ignore = (proj / ".gitignore").read_text().splitlines()
     for line in (".snakemake/", ".dvc/cache/", ".wfc/build/", ".wfc/runs/",
-                 ".wfc/workspace/"):
+                 ".wfc/workspace/", "notebooks/"):
         assert line in ignore
     assert ".runs/" not in ignore and "data/" not in ignore
     assert _is_ignored(proj, ".wfc/runs/00000001/out.csv")
     assert _is_ignored(proj, ".wfc/workspace/samples/s1/s1.csv")
+    assert _is_ignored(proj, "notebooks/fixture-env.ipynb")
     assert not _is_ignored(proj, ".wfc/registry/methods/mod/filter/filter.py")
     head = _head(proj)
     init_test_project(proj)

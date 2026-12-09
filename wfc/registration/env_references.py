@@ -10,6 +10,7 @@ with the image it recorded (:func:`version_fingerprints_recording_env`), and
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from axiom_annotations import task
@@ -22,6 +23,58 @@ from ..persistence import project_root as get_project_root
 from .method_version import newest_entry, read_version_list
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class RebuildReferences:
+    """What a rebuild (``register-env --force``) of an env touches.
+
+    Attributes:
+        dependants: The methods whose newest version uses the env, to
+            register again (best-effort: a failed read is none).
+        recording: Every version recording the env, with the image it
+            recorded.
+        recording_error: Why the version lists could not be read, or
+            ``None``; a rebuild that changes the interpreter then refuses
+            (fail closed).
+    """
+
+    dependants: list[str] = field(default_factory=list)
+    recording: list[tuple[str, str]] = field(default_factory=list)
+    recording_error: str | None = None
+
+
+@task(purpose="Read what a rebuild of an env touches, for every surface that "
+              "rebuilds one: the methods to register again (best-effort) and "
+              "every version recording the env with its image (fail closed: "
+              "an unreadable list is handed on as the error)",
+      inputs="an env name, the project root",
+      outputs="the RebuildReferences")
+def rebuild_references(env_name: str, root: Path | None = None) -> RebuildReferences:
+    """Read what a rebuild of *env_name* touches, as ``wfc register-env`` and the canvas hand it on.
+
+    No project (no root given and none resolves) reads as nothing recorded
+    and no error: the registration verb reports the missing project itself.
+
+    Args:
+        env_name: The bare env name.
+        root: The project root; defaults to the resolved project root.
+
+    Returns:
+        The dependants, the recording versions and the read error.
+    """
+    try:
+        dependants = methods_whose_newest_version_uses_env(env_name, root)
+    except Exception as exc:  # best-effort listing: a missing or new database
+        logger.debug("rebuild of %s lists no dependants: %s", env_name, exc)
+        dependants = []
+    try:
+        recording = version_fingerprints_recording_env(env_name, root)
+    except ValueError as exc:
+        return RebuildReferences(dependants, [], str(exc))
+    except RuntimeError:
+        return RebuildReferences(dependants)  # no project: the verb reports it
+    return RebuildReferences(dependants, recording)
 
 
 @task(purpose="List every version of every method that records an env, read "

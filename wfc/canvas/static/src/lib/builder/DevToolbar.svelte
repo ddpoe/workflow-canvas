@@ -3,7 +3,7 @@
   import { nodes, showFlash } from './stores.js';
   import { awaitAllCommitted, startInspector } from '../machines/root.js';
   import { openLockSummary } from './lockFlow.js';
-  import { loadPipeline, runPipeline, canvasPipelineId } from './pipeline.js';
+  import { loadIntoCanvas, runPipeline, canvasPipelineId } from './pipeline.js';
   import type { PipelineJSON } from '../shared/types.js';
   import { fetchDemoPipeline as fetchDevDemoPipeline, postResetDb, postRefresh } from './devApi.js';
 
@@ -65,11 +65,11 @@
   async function handleLoadDemo() {
     try {
       const pipeline = await fetchDemoPipeline();
-      loadPipeline(pipeline);
+      loadIntoCanvas(pipeline);
       canvasPipelineId.set(null);
       if (fitView) await fitView();
     } catch (err) {
-      showFlash(`Load demo failed: ${String(err)}`, 'error', 4000);
+      showFlash(`Load demo failed: ${err instanceof Error ? err.message : String(err)}`, 'error', 4000);
     }
   }
 
@@ -78,7 +78,7 @@
       // Load demo pipeline if canvas is empty
       if (get(nodes).length === 0) {
         const pipeline = await fetchDemoPipeline();
-        loadPipeline(pipeline);
+        loadIntoCanvas(pipeline);
         canvasPipelineId.set(null);
         if (fitView) await fitView();
         // Small delay so SvelteFlow registers the nodes before run reads them
@@ -90,7 +90,7 @@
       await awaitAllCommitted();
       await runPipeline();
     } catch (err) {
-      showFlash(`Run demo failed: ${String(err)}`, 'error', 4000);
+      showFlash(`Run demo failed: ${err instanceof Error ? err.message : String(err)}`, 'error', 4000);
     }
   }
 
@@ -101,7 +101,7 @@
       resetLabel = 'Done!';
       setTimeout(() => { resetLabel = 'Reset DB'; }, 1000);
     } catch (err) {
-      showFlash(`Reset failed: ${String(err)}`, 'error', 4000);
+      showFlash(`Reset failed: ${err instanceof Error ? err.message : String(err)}`, 'error', 4000);
     }
   }
 
@@ -111,7 +111,7 @@
       refreshLabel = 'Done!';
       setTimeout(() => { refreshLabel = 'Refresh'; }, 1000);
     } catch (err) {
-      showFlash(`Refresh failed: ${String(err)}`, 'error', 4000);
+      showFlash(`Refresh failed: ${err instanceof Error ? err.message : String(err)}`, 'error', 4000);
     }
   }
 

@@ -1,4 +1,4 @@
-<!-- generated from pm_mvp::docs/consumer/tutorials/registering-an-environment @ 450b76513707; do not edit -->
+<!-- generated from pm_mvp::docs/consumer/tutorials/registering-an-environment @ 45008a61968e; do not edit -->
 
 # Register an Environment
 
@@ -10,7 +10,7 @@ This tutorial walks the flow end to end:
 
 ::::{div} wfc-steps
 
-1. **Build** an env with `wfc register-env`.
+1. **Build** an env with `wfc register-env`, or from the canvas's Registry tab.
 2. **Reference it** from a method's `method.yaml` under `env:`.
 3. **Work inside it** with `wfc jupyter`, `wfc shell` and `wfc exec`.
 
@@ -107,6 +107,8 @@ The words `conda`, `pixi` and `byo` name build backends only. A method refers to
 
 The canvas shows an env's installed packages: open the **Registry** tab, choose **Envs**, and expand an env. The list shows envs that registered methods use; conda, pixi and uv envs list their packages, and `byo` envs have no package list.
 
+You can also register an env from the canvas. On the **Registry** tab's **Envs** list, **+ Register env** opens a dialog with the same four sources and options. It checks them before building and shows the build as it runs; see [Browse and Register in the Registry](../how-to/browse-the-registry.md#an-environment).
+
 ### R and bash environments
 
 Methods can be R or bash scripts. Build the env as usual and set `--interpreter`, since the recorded default is Python:
@@ -189,11 +191,11 @@ Each step of that method then runs with the host's GPUs available. The host need
 
 To work inside an env while you develop a method, start a container of its image with your project mounted at `/work`, the same way pipeline steps run:
 
-- **`wfc jupyter <env>`** starts Jupyter Lab in the container. Open the URL with its token that Jupyter prints. The env must include `jupyterlab`.
+- **`wfc jupyter <env>`** starts Jupyter Lab in the container, prints a starting line and, once JupyterLab answers, one banner with the link, and opens the link in your browser (not with `--no-open`); it runs until Ctrl+C. The env must include `jupyterlab`. Your notebooks are kept in the project's `notebooks/` folder.
 - **`wfc shell <env>`** opens an interactive shell.
 - **`wfc exec <env> <cmd...>`**, where `<env>` is the env's name and `<cmd...>` is the command and its arguments, runs one command and returns its output, so it works with pipes and redirects: `wfc exec myenv cat /work/notes.txt > notes.txt`.
 
-Each command starts a fresh container. Anything you install, or write outside `/work`, is gone when it exits.
+Each command starts a fresh container. Anything you install, or write outside `/work` and the notebook folder, is gone when it exits.
 
 
 ## Checking Docker

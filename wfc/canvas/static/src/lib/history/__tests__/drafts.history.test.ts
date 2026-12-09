@@ -100,7 +100,7 @@ describe('Pipelines: DRAFT rows and the cleared line', () => {
     expect(row.draftSteps.map(d => d.draftString)).toEqual(
       [draft.draftString, downOk.draftString, downFailed.draftString]);
 
-    const { container } = render(PipelineRow, { props: { row, currentCanvasPipelineId: null } });
+    const { container } = render(PipelineRow, { props: { row } });
     expect(container.querySelector('[data-testid="draft-mode-pill"]')?.textContent).toBe('draft mode');
     const rows = Array.from(container.querySelectorAll('[data-testid="draft-row"]'));
     expect(rows.map(r => r.querySelector('[data-testid="draft-pill"]')!.textContent))
@@ -128,7 +128,7 @@ describe('Pipelines: DRAFT rows and the cleared line', () => {
     })]);
     expandedPipelineIds.set(new Set(['p1']));
     const { container } = render(PipelineRow, {
-      props: { row: get(pipelineRuns)[0], currentCanvasPipelineId: null },
+      props: { row: get(pipelineRuns)[0] },
     });
     expect(container.querySelectorAll('[data-testid="cleared-line"]')).toHaveLength(1);
     expect(container.querySelector('[data-testid="cleared-line"]')?.textContent).toContain(text);

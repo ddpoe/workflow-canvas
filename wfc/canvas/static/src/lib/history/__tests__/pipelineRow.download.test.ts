@@ -33,7 +33,7 @@ describe('a History pipeline row', () => {
       clicked.push(this);
     });
     const { container, getByTestId } = render(PipelineRow, {
-      props: { row: ROW, currentCanvasPipelineId: null },
+      props: { row: ROW },
     });
     await fireEvent.click(container.querySelector('button.kebab')!);
     const item = getByTestId('pipeline-menu-download');

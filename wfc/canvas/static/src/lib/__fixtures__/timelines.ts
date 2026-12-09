@@ -884,7 +884,8 @@ export const behaviorCatalog: Record<string, BehaviorRow> = {
     routeOptions: {
       validateResponse: {
         status: 200,
-        body: { valid: false, errors: ['Pipeline has no nodes'] },
+        body: { valid: false, errors: ['Pipeline has no nodes'],
+          refusals: [{ nodeId: null, message: 'Pipeline has no nodes' }] },
       },
     },
     skipVitest: true,

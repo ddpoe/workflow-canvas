@@ -195,8 +195,8 @@ describe('EnvsSubTab packages panel — refused package list', () => {
         return {
           ok: false,
           status: 409,
-          json: async () => ({ detail }),
-          text: async () => JSON.stringify({ detail }),
+          json: async () => ({ kind: 'conflict', message: detail, reasons: [], hint: null }),
+          text: async () => JSON.stringify({ kind: 'conflict', message: detail, reasons: [], hint: null }),
         } as unknown as Response;
       }
       return jsonResponse({
@@ -219,7 +219,8 @@ describe('EnvsSubTab packages panel — refused package list', () => {
 
     await fireEvent.click(await findByTestId('env-row'));
 
-    await findByText(`HTTP 409: ${detail}`);
+    // A refusal shows as it was written, with no status in front.
+    await findByText(detail);
   });
 });
 

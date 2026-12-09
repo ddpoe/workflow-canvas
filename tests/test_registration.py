@@ -191,6 +191,37 @@ def test_an_env_is_used_by_the_methods_whose_newest_version_records_it(tmp_proje
     assert methods_whose_newest_version_uses_env("fixture-env") == ["env_mod/first"]
 
 
+@workflow(purpose="A rebuild of an env reads, in one Registration call, the methods "
+                  "to register again (best-effort) and every version recording the "
+                  "env with its image; an unreadable version list is handed on as "
+                  "the error (fail closed) while the dependants still list")
+def test_a_rebuild_reads_its_dependants_and_recording_versions(tmp_project):
+    from wfc import layout
+    from wfc.registration import rebuild_references
+
+    init_project(tmp_project)
+    register_module(name="env_mod", contracts=[])
+    for name in ("first", "second"):
+        src = tmp_project / "workspace" / name
+        src.mkdir(parents=True)
+        (src / f"{name}.py").write_text("def main():\n    return 1\n")
+        (src / "method.yaml").write_text(
+            "inputs:\n  table:\n    type: .csv\nenv: fixture-env\n")
+        register_method(method_dir=src, module_name="env_mod", assume_yes=True)
+
+    read = rebuild_references("fixture-env", tmp_project)
+    assert read.dependants == ["env_mod/first", "env_mod/second"]
+    assert [label for label, _image in read.recording] == [
+        "env_mod/first v1", "env_mod/second v1"]
+    assert read.recording_error is None
+
+    layout.method_versions_path(tmp_project, "env_mod", "second").write_text(
+        "not json", encoding="utf-8")
+    read = rebuild_references("fixture-env", tmp_project)
+    assert read.dependants == ["env_mod/first"]
+    assert read.recording == [] and "env_mod/second" in read.recording_error
+
+
 # ============================================================================
 # Test: Register all L2 method scripts (flat + nested)
 # ============================================================================

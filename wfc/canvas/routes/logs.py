@@ -1,19 +1,35 @@
-"""Log route: a run's stdout and stderr as a server-sent event stream."""
+"""Log routes: a run's stdout and stderr, as a one-shot tail or a server-sent event stream.
+
+The file reads and the stream's frames are ``wfc.canvas.log_reader``'s, shared
+with the env build log routes; this module reads the run's row and runs the
+live stream's loop.
+"""
 
 from __future__ import annotations
 
 import asyncio
-import json
-import os
 from pathlib import Path
-from typing import Any
 
-from fastapi import APIRouter, Header, HTTPException
+from fastapi import APIRouter, Header, Query
 from fastapi.responses import StreamingResponse
 from sqlmodel import select
 
 from ... import layout
 from ...persistence import Run, get_session
+from ..log_reader import (
+    LogState,
+    ended_run_frames,
+    log_event_id,
+    log_map_terminal_status,
+    log_resume_offsets,
+    log_sse,
+    log_tail,
+    new_line_frames,
+    snapshot_frames,
+    terminal_frame,
+)
+from ..models import RunLogsTail
+from ..refusals import refuse
 from ..state import _server_project_root
 
 router = APIRouter()
@@ -28,76 +44,81 @@ _LOG_LIVE_POLL_SECONDS = 0.2
 _LOG_LIVE_MAX_WALL_SECONDS = 60 * 60
 
 
-def _log_tail_lines(path: Path, n: int, end: int | None = None) -> list[str]:
-    """Return the last ``n`` newline-separated lines from ``path`` via seek-from-end.
-
-    Reads backward in 8 KiB chunks; never slurps the full file.
-
-    Args:
-        path: The log file.
-        n: The most lines to return.
-        end: Read only the file's first ``end`` bytes (the size the caller
-            took), or the whole file when None.
-    """
-    if not path.exists() or n <= 0:
-        return []
-    chunk_size = 8192
-    buf = bytearray()
-    newlines = 0
-    with path.open("rb") as f:
-        f.seek(0, os.SEEK_END)
-        pos = f.tell() if end is None else min(f.tell(), end)
-        while pos > 0 and newlines <= n:
-            read = min(chunk_size, pos)
-            pos -= read
-            f.seek(pos)
-            chunk = f.read(read)
-            newlines += chunk.count(b"\n")
-            buf[:0] = chunk
-    text = bytes(buf).decode("utf-8", errors="replace")
-    return text.splitlines()[-n:]
-
-
-def _log_read_full_lines(path: Path) -> list[str]:
-    if not path.exists():
-        return []
-    return path.read_text(encoding="utf-8", errors="replace").splitlines()
-
-
-def _log_map_terminal_status(db_status: str) -> str:
-    return "success" if db_status == "completed" else db_status
-
-
-def _log_sse(payload: dict[str, Any], event_id: str | None = None) -> str:
-    prefix = f"id: {event_id}\n" if event_id is not None else ""
-    return f"{prefix}data: {json.dumps(payload)}\n\n"
-
-
-def _log_event_id(stdout_offset: int, stderr_offset: int) -> str:
-    """The SSE id naming how far a live stream has read: ``<stdout>-<stderr>`` bytes."""
-    return f"{stdout_offset}-{stderr_offset}"
-
-
-def _log_resume_offsets(last_event_id: str | None) -> tuple[int, int] | None:
-    """The stdout and stderr byte offsets a reconnect's ``Last-Event-ID`` names.
-
-    Args:
-        last_event_id: The header's value, as the browser sent it.
+def _read_run_state(rid: int) -> LogState | None:
+    """Read run ``rid``'s status and error from the database (blocking).
 
     Returns:
-        ``(stdout_offset, stderr_offset)``, or None when the header is absent
-        or is not an id this route wrote.
+        The run's state, or None when no run has that id.
     """
-    if not last_event_id:
+    with get_session() as session:
+        row = session.exec(select(Run).where(Run.id == rid)).first()
+    if row is None:
         return None
-    parts = last_event_id.strip().split("-")
-    if len(parts) != 2 or not all(p.isdigit() for p in parts):
-        return None
-    return int(parts[0]), int(parts[1])
+    return LogState(row.status or "unknown", row.error_message, row.error_traceback)
 
 
-def _log_file_size(path: Path) -> int:
-    return path.stat().st_size if path.exists() else 0
+def _run_id_or_404(run_id: str) -> int:
+    """The integer id ``run_id`` names, or the routes' 404 refusal."""
+    try:
+        return int(run_id)
+    except (TypeError, ValueError) as exc:
+        raise refuse(404, "not_found", f"Run not found: {run_id}") from exc
+
+
+def _open_run(run_id: str) -> tuple[int, LogState, Path, Path]:
+    """Read a run's state and find its two log files (blocking).
+
+    Args:
+        run_id: The id from the request path.
+
+    Returns:
+        ``(rid, state, stdout_path, stderr_path)``.
+
+    Raises:
+        HTTPException: The 404 refusal when no run has that id.
+    """
+    rid = _run_id_or_404(run_id)
+    state = _read_run_state(rid)
+    if state is None:
+        raise refuse(404, "not_found", f"Run not found: {run_id}")
+    run_dir = layout.run_archive_dir(_server_project_root(), rid)
+    return rid, state, run_dir / "stdout.log", run_dir / "stderr.log"
+
+
+def _poll_frames(rid: int, stdout_path: Path, stderr_path: Path, stdout_offset: int,
+                 stderr_offset: int) -> tuple[LogState | None, list[str], int, int]:
+    """One poll of a live run: its state, then the lines written past the offsets (blocking).
+
+    The state is read before the files, so a run seen ended has had every
+    line it wrote read.
+
+    Returns:
+        ``(state, frames, stdout_offset, stderr_offset)``: one event per new
+        non-empty line, each id naming the offsets read through it.
+    """
+    state = _read_run_state(rid)
+    frames, stdout_offset, stderr_offset = new_line_frames(
+        stdout_path, stderr_path, stdout_offset, stderr_offset)
+    return state, frames, stdout_offset, stderr_offset
+
+
+@router.get("/api/wfc/run/{run_id}/logs", response_model=RunLogsTail)
+def run_logs_tail(run_id: str, tail: int = Query(200, ge=0)) -> RunLogsTail:
+    """A run's status and the last ``tail`` lines of its stdout and stderr, read once.
+
+    ``truncated`` is True when either log holds lines before those returned.
+    The status is the stream's: ``success`` for a completed run.
+    """
+    _rid, state, stdout_path, stderr_path = _open_run(run_id)
+    stdout, stdout_cut = log_tail(stdout_path, tail)
+    stderr, stderr_cut = log_tail(stderr_path, tail)
+    return RunLogsTail(
+        status=log_map_terminal_status(state.status),
+        stdout=stdout,
+        stderr=stderr,
+        truncated=stdout_cut or stderr_cut,
+        error_message=state.error_message,
+    )
 
 
 @router.get("/api/wfc/run/{run_id}/stream-logs")
@@ -122,53 +143,19 @@ async def stream_run_logs(run_id: str, full: int = 0, tail: int = 500,
       while the connection was down gets only the bytes after the offsets,
       then its `terminal` event. An absent or malformed id gets the
       snapshot, as a first connection does.
+
+    Every database and file read runs in a worker thread, so a stream never
+    holds the event loop while it waits on the disk or the database.
     """
-    try:
-        rid = int(run_id)
-    except (TypeError, ValueError) as exc:
-        raise HTTPException(status_code=404, detail=f"Run not found: {run_id}") from exc
-
-    with get_session() as session:
-        row = session.exec(select(Run).where(Run.id == rid)).first()
-    if row is None:
-        raise HTTPException(status_code=404, detail=f"Run not found: {run_id}")
-
-    status = row.status or "unknown"
-    error_message = row.error_message
-    error_traceback = row.error_traceback
-
-    run_dir = layout.run_archive_dir(_server_project_root(), rid)
-    stdout_path = run_dir / "stdout.log"
-    stderr_path = run_dir / "stderr.log"
-
-    is_terminal = status in _LOG_TERMINAL_STATUSES
-    resume = _log_resume_offsets(last_event_id)
+    rid, state, stdout_path, stderr_path = await asyncio.to_thread(_open_run, run_id)
+    resume = log_resume_offsets(last_event_id)
 
     async def stream():
-        if is_terminal and resume is None:
-            out_lines = (
-                _log_read_full_lines(stdout_path)
-                if full
-                else _log_tail_lines(stdout_path, tail)
-            )
-            for line in out_lines:
-                yield _log_sse({"type": "stdout", "data": line})
-            err_lines = (
-                _log_read_full_lines(stderr_path)
-                if full
-                else _log_tail_lines(stderr_path, tail)
-            )
-            for line in err_lines:
-                yield _log_sse({"type": "stderr", "data": line})
-            terminal_payload: dict[str, Any] = {
-                "type": "terminal",
-                "status": _log_map_terminal_status(status),
-            }
-            if error_message is not None:
-                terminal_payload["error_message"] = error_message
-            if error_traceback is not None:
-                terminal_payload["error_traceback"] = error_traceback
-            yield _log_sse(terminal_payload)
+        if state.status in _LOG_TERMINAL_STATUSES and resume is None:
+            frames = await asyncio.to_thread(
+                ended_run_frames, stdout_path, stderr_path, full, tail, state)
+            for frame in frames:
+                yield frame
             return
 
         if resume is not None:
@@ -177,65 +164,29 @@ async def stream_run_logs(run_id: str, full: int = 0, tail: int = 500,
             # even while the step prints nothing. A run that ended meanwhile
             # gets the rest of its bytes from the loop, then its terminal.
             stdout_offset, stderr_offset = resume
-            yield f"id: {_log_event_id(stdout_offset, stderr_offset)}\n\n"
+            yield f"id: {log_event_id(stdout_offset, stderr_offset)}\n\n"
         else:
             # Live run: emit a tail snapshot up to the sizes taken now, mark
             # its end with an id, then the bytes written after it.
-            stdout_offset = _log_file_size(stdout_path)
-            stderr_offset = _log_file_size(stderr_path)
-            for line in _log_tail_lines(stdout_path, tail, end=stdout_offset):
-                yield _log_sse({"type": "stdout", "data": line})
-            for line in _log_tail_lines(stderr_path, tail, end=stderr_offset):
-                yield _log_sse({"type": "stderr", "data": line})
-            yield f"id: {_log_event_id(stdout_offset, stderr_offset)}\n\n"
+            frames, stdout_offset, stderr_offset = await asyncio.to_thread(
+                snapshot_frames, stdout_path, stderr_path, tail)
+            for frame in frames:
+                yield frame
 
         elapsed = 0.0
         while True:
-            with get_session() as session:
-                cur = session.exec(select(Run).where(Run.id == rid)).first()
-            cur_status = cur.status if cur is not None else "unknown"
-
-            for path, kind in (
-                (stdout_path, "stdout"),
-                (stderr_path, "stderr"),
-            ):
-                if not path.exists():
-                    continue
-                size = path.stat().st_size
-                offset = stdout_offset if kind == "stdout" else stderr_offset
-                if size <= offset:
-                    continue
-                with path.open("rb") as f:
-                    f.seek(offset)
-                    chunk = f.read(size - offset)
-                # One event per line, its id the offsets through that line.
-                for raw in chunk.splitlines(keepends=True):
-                    offset += len(raw)
-                    if kind == "stdout":
-                        stdout_offset = offset
-                    else:
-                        stderr_offset = offset
-                    line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
-                    if line:
-                        yield _log_sse({"type": kind, "data": line},
-                                       _log_event_id(stdout_offset, stderr_offset))
-
-            if cur_status != "running":
-                payload: dict[str, Any] = {
-                    "type": "terminal",
-                    "status": _log_map_terminal_status(cur_status),
-                }
-                if cur is not None and cur.error_message is not None:
-                    payload["error_message"] = cur.error_message
-                if cur is not None and cur.error_traceback is not None:
-                    payload["error_traceback"] = cur.error_traceback
-                yield _log_sse(payload)
+            cur, frames, stdout_offset, stderr_offset = await asyncio.to_thread(
+                _poll_frames, rid, stdout_path, stderr_path, stdout_offset, stderr_offset)
+            for frame in frames:
+                yield frame
+            if cur is None or cur.status != "running":
+                yield terminal_frame(cur)
                 return
 
             await asyncio.sleep(_LOG_LIVE_POLL_SECONDS)
             elapsed += _LOG_LIVE_POLL_SECONDS
             if elapsed >= _LOG_LIVE_MAX_WALL_SECONDS:
-                yield _log_sse({"type": "terminal", "status": cur_status})
+                yield log_sse({"type": "terminal", "status": cur.status})
                 return
 
     return StreamingResponse(stream(), media_type="text/event-stream")

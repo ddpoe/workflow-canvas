@@ -15,6 +15,7 @@
  */
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { ARTIFACTS, LONG_CSV_NAME, openRunArtifacts, setupArtifactRun } from './fixtures/artifact-run';
+import { imageInfoFor } from '../../src/lib/__fixtures__/route-replay';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -148,9 +149,9 @@ test('the table, JSON, text, PDF and too-large bodies render', async ({ page }) 
   await expect(page.getByTestId('viewer-fullscreen')).toBeVisible();
 
   await page.getByRole('button', { name: 'Show whole_slide_scan.tif' }).click();
-  await expect(page.getByTestId('viewer-too-large'))
-    .toHaveText('Too large to preview (40000 x 38400). To view it, set [previews] memory_mb to at least 11750 '
-      + 'in wf-canvas.toml, or download it.');
+  // The server's refusal and hint, as image-info sent them.
+  const sent = imageInfoFor(ARTIFACTS.images!['whole_slide_scan.tif'], 'view').refused as string;
+  await expect(page.getByTestId('viewer-too-large')).toHaveText(sent);
   // Nothing to zoom: the zoom, 1:1, Fit and Full screen controls are gone (the PDF had Full screen).
   const viewer = page.getByTestId('artifact-viewer');
   await expect(viewer.getByTestId('viewer-zoom')).toHaveCount(0);

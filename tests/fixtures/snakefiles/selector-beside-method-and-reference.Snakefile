@@ -67,14 +67,14 @@ rule all:
 SAMPLE_HASHES = {'s1': 'cccccccccccccccccccccccccccccccc', 's2': 'dddddddddddddddddddddddddddddddd'}
 
 rule restore_sample:
-    output: ".wfc/workspace/samples/{sample}/.sample_ready"
+    output: ".wfc/runs/pipelines/pin-selector-beside-method-and-reference/samples/{sample}/.sample_ready"
     params:
         hash_arg=lambda wildcards: ("--hash " + SAMPLE_HASHES[wildcards.sample]) if SAMPLE_HASHES.get(wildcards.sample) else ""
     shell:
         "{sys.executable} -m wfc restore-sample --name {wildcards.sample} {params.hash_arg}"
 
 rule segment:
-    input: ".wfc/workspace/samples/{sample}/.sample_ready"
+    input: ".wfc/runs/pipelines/pin-selector-beside-method-and-reference/samples/{sample}/.sample_ready"
     output: ".wfc/runs/sentinels/pin-selector-beside-method-and-reference/segment/{sample}/{variant}/.complete"
     params:
         variant="{variant}",
@@ -85,7 +85,7 @@ rule segment:
 rule quantify:
     input:
         data_0=".wfc/runs/sentinels/pin-selector-beside-method-and-reference/segment/{sample}/{variant}/.complete",
-        sample_ready=".wfc/workspace/samples/{sample}/.sample_ready"
+        sample_ready=".wfc/runs/pipelines/pin-selector-beside-method-and-reference/samples/{sample}/.sample_ready"
     output: ".wfc/runs/sentinels/pin-selector-beside-method-and-reference/quantify/{sample}/{variant}/.complete"
     params:
         variant="{variant}",

@@ -26,6 +26,7 @@ from axiom_annotations import AutoStep, Step, workflow
 from ..contracts import DRAFT_PIN, SampleInputError, one_step_document
 from ..graph import validate_structure
 from ..persistence import CANCEL_REASON_USER, require_project_root
+from ..storage import end_pipeline_samples
 from .draft import (
     end_running_draft_steps,
     pipeline_draft_steps,
@@ -176,9 +177,10 @@ def try_image(document: dict[str, Any], root: Path) -> str | None:
 @workflow(purpose="Run wfc try's draft step as a one-node pipeline: build and "
                   "enrich its document, refuse it through the draft preflight "
                   "and the launch's bind check, freeze both forms through the launch's "
-                  "freeze, write its pipeline_runs row, restore the sample, run "
-                  "the draft step; then end any running draft step and store "
-                  "the outcome, or remove the row when no step ran",
+                  "freeze, write its pipeline_runs row, restore the sample "
+                  "holding its view, run the draft step; then end any running "
+                  "draft step, store the outcome or remove the row when no "
+                  "step ran, and release the sample as a pipeline's end does",
           inputs="the try (module, method, folder, params, sample, parent "
                  "entries), the project root",
           outputs="TryOutcome: the pipeline id, the return code, a refusal",
@@ -256,11 +258,15 @@ def run_try(request: TryRequest, root: Path, *,
     try:
         口 = Step(step_num=6, name="Restore the sample",
                  purpose="Only when the sample feeds an input; a sample that "
-                         "cannot be read refuses the try before its step")
+                         "cannot be read refuses the try before its step. The "
+                         "restore records the try's pipeline as holding the "
+                         "sample's view, so another pipeline's end keeps it "
+                         "while the try's step reads it")
         if _feeds_the_sample(sparse):
             from ..storage import restore_sample
             try:
-                restore_sample(request.sample, project_root=root)
+                restore_sample(request.sample, project_root=root,
+                               pipeline_id=pipeline_id)
             except (Exception, SystemExit) as exc:  # noqa: BLE001 - named for the user
                 return TryOutcome(
                     pipeline_id=pipeline_id, returncode=1,
@@ -278,14 +284,20 @@ def run_try(request: TryRequest, root: Path, *,
                   "cancel_reason": CANCEL_REASON_USER}
         raise
     finally:
-        口 = AutoStep(step_num=8, name="End the try's running draft steps")
-        end_running_draft_steps(pipeline_id, root=root, **ending)
+        try:
+            口 = AutoStep(step_num=8, name="End the try's running draft steps")
+            end_running_draft_steps(pipeline_id, root=root, **ending)
 
-        口 = Step(step_num=9, name="Settle the pipeline row",
-                 purpose="Store the outcome through the status helper after the "
-                         "last step write; a try that ran no step removes its "
-                         "row, as a refused launch does")
-        if pipeline_draft_steps(pipeline_id, root):
-            store_pipeline_outcome(root, pipeline_id)
-        else:
-            discard_pipeline_launch(pipeline_id)
+            口 = Step(step_num=9, name="Settle the pipeline row",
+                     purpose="Store the outcome through the status helper after the "
+                             "last step write; a try that ran no step removes its "
+                             "row, as a refused launch does")
+            if pipeline_draft_steps(pipeline_id, root):
+                store_pipeline_outcome(root, pipeline_id)
+            else:
+                discard_pipeline_launch(pipeline_id)
+        finally:
+            # As a pipeline's end, on every ending, a failed settle included:
+            # release the try's hold and remove the view no other pipeline holds.
+            口 = AutoStep(step_num=10, name="Release the try's sample")
+            end_pipeline_samples(root, pipeline_id)

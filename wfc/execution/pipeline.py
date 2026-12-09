@@ -29,6 +29,8 @@ from __future__ import annotations
 
 import json
 import sys
+import time
+from dataclasses import dataclass
 from pathlib import Path
 
 from axiom_annotations import AutoStep, Step, task, workflow
@@ -43,7 +45,8 @@ from ..orchestration import ENGINE_STATE_DIR_NAME as ENGINE_STATE_DIR_NAME
 from ..orchestration.engine import invoke_engine
 from ..persistence import get_session, require_project_root
 from ..registration.sample_health import preflight_sample_content
-from .composer import load_pipeline_from_document
+from ..storage.lock_file import process_identity
+from .composer import LoadedPipeline, load_pipeline_from_document
 from .lifecycle import (
     PushWorker,
     finish_failed,
@@ -54,13 +57,20 @@ from .lifecycle import (
     stop_push_worker,
 )
 from .node_env import preflight_pipeline_envs
-from .pipeline_outcome import discard_pipeline_launch, store_pipeline_outcome
+from .pipeline_outcome import (
+    CANCELLED_BEFORE_LAUNCH_REASON,
+    discard_pipeline_launch,
+    refuse_recorded_launch,
+    store_pipeline_outcome,
+)
 from .pipeline_record import (
     ENTRY_POINT_CLI,
     PipelineRecordError,
     cancel_requested,
+    read_pipeline_record,
     record_engine,
     remove_pipeline_record,
+    wait_for_pipeline_record,
     write_pipeline_record,
 )
 from .prepare import (
@@ -70,11 +80,22 @@ from .prepare import (
     read_pipeline_document,
     unpinned_resolutions,
 )
-from .recovery import close_out_lock, engine_start, release_idle_engine_lock
+from .recovery import (
+    KillOutcome,
+    close_out_lock,
+    engine_start,
+    kill_process_tree,
+    release_idle_engine_lock,
+)
 from .validation import draft_node_notices
 
 #: The longest a value is shown in the declared-defaults line before it is cut.
 _DEFAULT_VALUE_WIDTH = 60
+
+#: How many times the engine's identity is written into the pipeline record
+#: before the engine is stopped for want of it, and the wait between tries.
+_ENGINE_RECORD_TRIES = 3
+_ENGINE_RECORD_RETRY_SECONDS = 0.1
 
 
 class BindsNotVisibleError(RuntimeError):
@@ -220,178 +241,131 @@ def _defaults_line(entry: FilledDefaults) -> str:
             + ", ".join(shown))
 
 
+#: Seconds a detached pipeline's process waits for the record the process
+#: that started it writes just after starting it.
+_RESERVATION_WAIT_SECONDS = 10.0
+
+
+def _on_record_before_launch(project_root: str | None, pipeline_id: str | None,
+                             wait: bool = False) -> bool:
+    """Whether a pipeline was put on record before its launch got to it.
+
+    ``run-pipeline --detach`` does that for the process it starts
+    (``reserve_pipeline_record``), just after starting it; a fresh launch has
+    no record yet.
+
+    Args:
+        project_root: The root the launch was given, or None.
+        pipeline_id: The id the launch was given, or None.
+        wait: Whether the record is expected (the detached process): it is
+            waited for, a few seconds at most, rather than missed.
+
+    Returns:
+        True when both are given and the pipeline has a record now.
+    """
+    if project_root is None or pipeline_id is None:
+        return False
+    if wait:
+        return wait_for_pipeline_record(project_root, pipeline_id,
+                                        _RESERVATION_WAIT_SECONDS) is not None
+    try:
+        return read_pipeline_record(project_root, pipeline_id) is not None
+    except PipelineRecordError:
+        return False
+
+
+def _end_reserved_launch(project_root: str, pipeline_id: str, reason: str, *,
+                         cancelled: bool = False) -> None:
+    """End a pipeline on record before its launch that never launched.
+
+    Its launch's checks refused it, or a cancel was asked first. Best-effort:
+    a failure is printed, and the caller raises all the same.
+
+    Args:
+        project_root: The project root.
+        pipeline_id: The pipeline.
+        reason: Why it ended.
+        cancelled: Whether a cancel ended it.
+    """
+    try:
+        refuse_recorded_launch(project_root, pipeline_id, reason, cancelled=cancelled)
+    except Exception as exc:  # noqa: BLE001 - the caller's error is what is raised
+        print(f"[run_pipeline] could not record that pipeline {pipeline_id} "
+              f"ended before its launch: {exc}", file=sys.stderr)
+
+
+def _stop_if_cancelled_before_launch(project_root: str, pipeline_id: str) -> None:
+    """End a pipeline on record whose cancel was asked before its launch.
+
+    Read before the checks and again after them, so a cancelled detached
+    pipeline pulls no image and starts no engine.
+
+    Args:
+        project_root: The project root.
+        pipeline_id: The pipeline, on record.
+
+    Raises:
+        RuntimeError: The record's cancel flag is set: the pipeline was
+            stored ``cancelled`` and its record removed; nothing started.
+    """
+    if not cancel_requested(project_root, pipeline_id):
+        return
+    _end_reserved_launch(project_root, pipeline_id, CANCELLED_BEFORE_LAUNCH_REASON,
+                         cancelled=True)
+    raise RuntimeError(f"Pipeline {pipeline_id} was cancelled before its launch: "
+                       f"nothing was started.")
+
+
+@dataclass(frozen=True)
+class CheckedLaunch:
+    """A pipeline document every pre-launch check passed.
+
+    Attributes:
+        project_root: The process's project root, as the launch uses it.
+        document: The document as read (variables and ``{$var}`` refs intact).
+        substituted: The prepared document the steps run.
+        loaded: The loaded pipeline and its sample hashes.
+    """
+
+    project_root: str
+    document: dict
+    substituted: dict
+    loaded: LoadedPipeline
+
+
 @workflow(
-    purpose="Run a pipeline document end to end: substitute and load, refuse "
-            "a git tree that cannot be run from, refuse "
-            "samples whose content is unreachable, make every env runnable, "
-            "check the binds a step's container sees, prepare the launch, "
-            "start the push worker, hand the pipeline to the engine (first "
-            "releasing an engine lock nothing holds), close the run, and "
-            "release the lock the engine left; on an interrupt, stop the "
-            "pipeline's containers instead of closing it",
-    inputs="Pipeline JSON path, project root, cores, the launch switches, the "
-           "canvas's callbacks",
-    outputs="Completed pipeline; all run rows written to DB. Raises on failure",
-    critical="An interrupt (Ctrl-C, SystemExit) propagates unchanged and "
-             "leaves the pipeline record for the recovery; its container "
-             "stop is bounded and best-effort, always by the project's label "
-             "as well as the pipeline's",
+    purpose="Every check a pipeline passes before it is launched, launching "
+            "nothing: read, prepare and load the document, refuse a git tree "
+            "that cannot be run from, refuse samples whose content is "
+            "unreachable, make every env runnable, run the draft preflight "
+            "and check the binds a step's container sees",
+    inputs="Pipeline JSON path, project root, the pipeline id when one is fixed",
+    outputs="CheckedLaunch; raises the refusal of the first check that fails",
+    critical="Writes no run row, no record and no frozen document; run_pipeline "
+             "calls it first, and `run-pipeline --detach` calls it in the "
+             "terminal's process before it detaches",
 )
-def run_pipeline(
+def check_launch(
     pipeline_path: str,
     project_root: str | None = None,
-    cores: int = 4,
-    snakefile_path: str | None = None,
     pipeline_id: str | None = None,
-    capture_output: bool = False,
-    archive: bool = True,
-    keep_going: bool = False,
-    process_registry=None,
-    is_cancelled=None,
-    archive_progress_fn=None,
-    entry_point: str = ENTRY_POINT_CLI,
-) -> None:
-    """Run a pipeline JSON: load it, run the engine over it, close the run.
+) -> CheckedLaunch:
+    """Run every pre-launch check of a pipeline document, launching nothing.
 
-    This is the single entry-point the GUI (or any caller) uses to execute a
-    pipeline.  It handles Snakefile generation and the Snakemake invocation
-    internally -- callers never need to touch snakemake directly.
-
-    After successful pipeline completion, an archive pass hashes and caches
-    all un-archived outputs (deferred archiving).  Controlled by the
-    ``archive`` parameter (default: True).
+    The checks ``run_pipeline`` makes before it prepares the launch, in the
+    same order and with the same refusals (see ``run_pipeline``'s Raises,
+    every one but ``PipelineRecordError`` and the engine's failure). The
+    lines naming unpinned nodes, draft nodes and filled defaults print here.
 
     Args:
         pipeline_path: Path to the pipeline JSON file.
-        project_root: Root of the wfc project (git repo with method commits).
-            Defaults to the process's project root; when given it must
-            be that root (any spelling that resolves to it).
-        cores: Number of Snakemake cores (default: 4).
-        snakefile_path: Where to write the generated Snakefile.  Defaults to
-            the pipeline's log directory
-            (``<project_root>/.wfc/runs/pipelines/<pipeline_id>/Snakefile``).
-        pipeline_id: Optional caller-provided pipeline ID.  When provided,
-            this ID is used instead of generating a new UUID.  This ensures
-            the canvas server and run_pipeline share the same ID for status
-            tracking.  When omitted (CLI usage), a new UUID is generated.
-        capture_output: When True, redirect stdout/stderr to log files in the
-            pipeline log directory (used by the canvas server for log capture).
-            When False (default, CLI usage), leave stdout/stderr connected to
-            the terminal.
-        archive: When True (default), run the deferred archive pass after
-            successful pipeline completion.  When False, leave outputs
-            un-archived (content_hash=NULL).
-        keep_going: When True, pass ``--keep-going`` to Snakemake so a
-            failure in one job doesn't cancel jobs that have no dependency
-            on the failed one.  Useful for fan-out pipelines where each
-            sample is independent: one bad sample still lets the others
-            complete.  Default False (Snakemake's default fail-fast).
-        process_registry: Optional callback handed the live engine process
-            (the canvas server's cancel handle).
-        is_cancelled: Optional probe the endings consult; when it answers
-            True the cancel handler owns row state.
-        archive_progress_fn: Optional callback forwarded to
-            ``archive_outputs`` during the end-of-run archive pass, called
-            per file with (run_id, output_name, status) -- see
-            ``wfc.storage.archive_outputs``.  Lets an in-process caller
-            (the canvas server) observe auto-archive progress.  When None
-            (default, CLI usage), progress is only printed.
-        entry_point: What started the pipeline, kept in its pipeline
-            record: ``cli`` (default; the ``run-pipeline`` verb and any
-            headless caller) or ``canvas``.
-
-    While it runs the pipeline, from the launch until its end steps are
-    done, the pipeline has a record in its run dir naming this process as
-    its owner, the engine once it starts, and a cancel flag another process
-    may set; the flag counts as a cancel exactly as ``is_cancelled``
-    answering True does. The record is removed on every ending except an
-    interrupt (``KeyboardInterrupt``, ``SystemExit``): that leaves it in
-    place, so once this process is gone the recovery judges the pipeline
-    dead and its close-out writes the rows the end steps did not. The
-    removal takes the close-out lock, which a cancel holds from before it
-    kills the engine until it has cancelled the running rows: while a
-    cancel is under way the removal waits for it, so the record and its
-    cancel request are there for as long as a row of the pipeline is still
-    running. When a cancel was requested, the pipeline summary is printed
-    under the same lock, so it counts the rows as the cancel left them.
-
-    The engine keeps a lock in the project while it works, and an engine
-    that is stopped may leave it behind. Before the engine is started, a
-    lock found in the project is released when no engine is running there;
-    one that may still be in use is left alone, one line says who is
-    running, and the engine is started all the same. After the record is
-    removed, still under the close-out lock, a lock this pipeline's engine
-    left is released in the same way. An interrupt skips that: the
-    recovery's close-out releases it.
-
-    An interrupt also asks Environments to stop every container carrying
-    this project's label and the pipeline's label: Docker does not stop a
-    step container when its client goes. The stop is bounded and
-    best-effort; one that cannot finish prints one line, naming no Docker
-    command, and the interrupt goes on unchanged. A container the engine
-    starts after the stop is a leftover for ``wfc prune-envs``.
-
-    Before the launch is prepared, the bind check starts one short container
-    from the image of the first step the launch dispatches, with a step's
-    binds, and refuses the launch when the project or the cache comes up
-    empty inside it (``BindsNotVisibleError``, below).
-
-    The push worker started for the pipeline is not left running on any
-    ending: one no ending drained (an engine or an archive pass that raised)
-    is drained on the way out, and every one gets a few seconds to finish
-    its last tick.
+        project_root: Root of the wfc project; defaults to the process's
+            project root, and when given must be that root.
+        pipeline_id: The pipeline's id when it is already fixed (the draft
+            preflight reads it); None otherwise.
 
     Returns:
-        Nothing.  Returning is the statement that every scheduled job ran
-        to completion.
-
-    Raises:
-        RuntimeError: The engine exited non-zero.  The message names the
-            engine, the exit code and the log directory, and carries the
-            captured stderr when output was captured.
-        PipelineRecordError: The pipeline record could not be written.
-            Raised after ``prepare_launch`` and before the engine starts, so
-            no run row was written.  (A ``RuntimeError``.)
-        PipelineDocumentError: The preparation or the load refuses the
-            document: the file is missing or is not a JSON object, a
-            variable is undeclared, ``param_sets`` is not a mapping, a
-            method is not registered, the validator refuses it
-            (``PipelineRefusedError``) or Graph's load does; the message
-            names the node and the field where it has one. Raised before
-            ``prepare_launch``, so no run row was written.  (A
-            ``ValueError``.)
-        GitNotReadyError: The git readiness check fails for the project:
-            git is not installed, the project is not a repository, it has
-            no commit, tracked files have uncommitted changes (untracked
-            files do not block), or ``git status`` itself failed. Raised
-            once the document is loaded and
-            before the sample, env and draft preflights, so no run row,
-            pipeline entry or frozen document was written and no image was
-            pulled; the message is the check's own message and fix hint.
-            (A ``RuntimeError``.)
-        UnreachableSampleError: One or more of the pipeline's samples name
-            content that is in neither the local cache nor the archive.
-            Raised before ``prepare_launch``, so no run row was written;
-            the message names every offender and its re-registration
-            command.  (A ``ValueError``.)
-        EnvNotRunnableError: An image the nodes run is not on this machine
-            and cannot be pulled and checked (never pushed, the pull failed,
-            or the pulled content renders another env fingerprint), or
-            Docker does not answer.  Raised before ``prepare_launch``, so no
-            run row was written; the message names the version, the env and
-            the commands that recreate it.  (A ``RuntimeError``.)
-        BindsNotVisibleError: The bind check's container, started from the
-            image of the first step the launch dispatches with a step's
-            binds, saw the project or the cache empty. Raised before
-            ``prepare_launch``, so no run row or frozen document was written;
-            the message names the bind and points to ``wfc doctor``. A check
-            that cannot run prints one note and the launch goes on.  (A
-            ``RuntimeError``.)
-        DatabaseUnreachableError: The composer could not reach the project
-            database; nothing was launched.
-        ProjectMismatchError: ``project_root`` is not the process's
-            project root; the message names both. Nothing was read or
-            written.  (A ``RuntimeError``.)
+        The checked document, ready for ``prepare_launch``.
     """
     # One project per process: a root that is not the process's project
     # (whose database every read and write below uses) is refused.
@@ -491,17 +465,239 @@ def run_pipeline(
     口 = AutoStep(step_num=5, name="Check the binds a step's container sees")
     refuse_unseen_binds(_project_root, _first_image)
 
-    口 = AutoStep(step_num=6, name="Prepare the launch")
+    return CheckedLaunch(project_root=_project_root, document=_document,
+                         substituted=_substituted, loaded=loaded)
+
+
+@workflow(
+    purpose="Run a pipeline document end to end: substitute and load, refuse "
+            "a git tree that cannot be run from, refuse "
+            "samples whose content is unreachable, make every env runnable, "
+            "check the binds a step's container sees, prepare the launch, "
+            "start the push worker, hand the pipeline to the engine (first "
+            "releasing an engine lock nothing holds), close the run, and "
+            "release the lock the engine left; on an interrupt, stop the "
+            "pipeline's containers instead of closing it. A pipeline put on "
+            "record before its launch (`run-pipeline --detach`) ends "
+            "cancelled before its checks, or after them, when a cancel was "
+            "asked first; failed with the reason kept when its checks refuse "
+            "it; and an engine started after its cancel is stopped",
+    inputs="Pipeline JSON path, project root, cores, the launch switches, the "
+           "canvas's callbacks, whether the pipeline is put on record for this "
+           "process",
+    outputs="Completed pipeline; all run rows written to DB. Raises on failure",
+    critical="An interrupt (Ctrl-C, SystemExit) propagates unchanged and "
+             "leaves the pipeline record for the recovery; its container "
+             "stop is bounded and best-effort, always by the project's label "
+             "as well as the pipeline's. A cancelled detached pipeline pulls "
+             "no image and starts no engine when its cancel came first",
+)
+def run_pipeline(
+    pipeline_path: str,
+    project_root: str | None = None,
+    cores: int = 4,
+    snakefile_path: str | None = None,
+    pipeline_id: str | None = None,
+    capture_output: bool = False,
+    archive: bool = True,
+    keep_going: bool = False,
+    process_registry=None,
+    is_cancelled=None,
+    archive_progress_fn=None,
+    entry_point: str = ENTRY_POINT_CLI,
+    reserved: bool = False,
+) -> None:
+    """Run a pipeline JSON: load it, run the engine over it, close the run.
+
+    This is the single entry-point the GUI (or any caller) uses to execute a
+    pipeline.  It handles Snakefile generation and the Snakemake invocation
+    internally -- callers never need to touch snakemake directly.
+
+    After successful pipeline completion, an archive pass hashes and caches
+    all un-archived outputs (deferred archiving).  Controlled by the
+    ``archive`` parameter (default: True).
+
+    Args:
+        pipeline_path: Path to the pipeline JSON file.
+        project_root: Root of the wfc project (git repo with method commits).
+            Defaults to the process's project root; when given it must
+            be that root (any spelling that resolves to it).
+        cores: Number of Snakemake cores (default: 4).
+        snakefile_path: Where to write the generated Snakefile.  Defaults to
+            the pipeline's log directory
+            (``<project_root>/.wfc/runs/pipelines/<pipeline_id>/Snakefile``).
+        pipeline_id: Optional caller-provided pipeline ID.  When provided,
+            this ID is used instead of generating a new UUID.  This ensures
+            the canvas server and run_pipeline share the same ID for status
+            tracking.  When omitted (CLI usage), a new UUID is generated.
+        capture_output: When True, redirect stdout/stderr to log files in the
+            pipeline log directory (used by the canvas server for log capture).
+            When False (default, CLI usage), leave stdout/stderr connected to
+            the terminal.
+        archive: When True (default), run the deferred archive pass after
+            successful pipeline completion.  When False, leave outputs
+            un-archived (content_hash=NULL).
+        keep_going: When True, pass ``--keep-going`` to Snakemake so a
+            failure in one job doesn't cancel jobs that have no dependency
+            on the failed one.  Useful for fan-out pipelines where each
+            sample is independent: one bad sample still lets the others
+            complete.  Default False (Snakemake's default fail-fast).
+        process_registry: Optional callback handed the live engine process
+            (the canvas server's cancel handle).
+        is_cancelled: Optional probe the endings consult; when it answers
+            True the cancel handler owns row state.
+        archive_progress_fn: Optional callback forwarded to
+            ``archive_outputs`` during the end-of-run archive pass, called
+            per file with (run_id, output_name, status) -- see
+            ``wfc.storage.archive_outputs``.  Lets an in-process caller
+            (the canvas server) observe auto-archive progress.  When None
+            (default, CLI usage), progress is only printed.
+        entry_point: What started the pipeline, kept in its pipeline
+            record: ``cli`` (default; the ``run-pipeline`` verb and any
+            headless caller) or ``canvas``.
+        reserved: Whether the process that started this one puts the
+            pipeline on record for it (``run-pipeline --detach``'s own
+            process): that record is waited for, a few seconds at most.
+
+    A pipeline on record before its launch is ended without launching when
+    its record's cancel flag is set before the checks or after them: stored
+    ``cancelled``, its record removed, ``RuntimeError`` raised. When its
+    checks refuse it, it is stored ``failed`` with the reason kept.
+
+    While it runs the pipeline, from the launch until its end steps are
+    done, the pipeline has a record in its run dir naming this process as
+    its owner, the engine once it starts, and a cancel flag another process
+    may set; the flag counts as a cancel exactly as ``is_cancelled``
+    answering True does. The record is removed on every ending except an
+    interrupt (``KeyboardInterrupt``, ``SystemExit``): that leaves it in
+    place, so once this process is gone the recovery judges the pipeline
+    dead and its close-out writes the rows the end steps did not. The
+    removal takes the close-out lock, which a cancel holds from before it
+    kills the engine until it has cancelled the running rows: while a
+    cancel is under way the removal waits for it, so the record and its
+    cancel request are there for as long as a row of the pipeline is still
+    running. When a cancel was requested, the pipeline summary is printed
+    under the same lock, so it counts the rows as the cancel left them.
+
+    The engine keeps a lock in the project while it works, and an engine
+    that is stopped may leave it behind. Before the engine is started, a
+    lock found in the project is released when no engine is running there;
+    one that may still be in use is left alone, one line says who is
+    running, and the engine is started all the same. After the record is
+    removed, still under the close-out lock, a lock this pipeline's engine
+    left is released in the same way. An interrupt skips that: the
+    recovery's close-out releases it.
+
+    An interrupt also asks Environments to stop every container carrying
+    this project's label and the pipeline's label: Docker does not stop a
+    step container when its client goes. The stop is bounded and
+    best-effort; one that cannot finish prints one line, naming no Docker
+    command, and the interrupt goes on unchanged. A container the engine
+    starts after the stop is a leftover for ``wfc prune-envs``.
+
+    Before the launch is prepared, the bind check starts one short container
+    from the image of the first step the launch dispatches, with a step's
+    binds, and refuses the launch when the project or the cache comes up
+    empty inside it (``BindsNotVisibleError``, below).
+
+    The push worker started for the pipeline is not left running on any
+    ending: one no ending drained (an engine or an archive pass that raised)
+    is drained on the way out, and every one gets a few seconds to finish
+    its last tick.
+
+    Returns:
+        Nothing.  Returning is the statement that every scheduled job ran
+        to completion.
+
+    Raises:
+        RuntimeError: The engine exited non-zero.  The message names the
+            engine, the exit code and the log directory, and carries the
+            captured stderr when output was captured.
+        PipelineRecordError: The pipeline record could not be written.
+            Raised after ``prepare_launch`` and before the engine starts, so
+            no run row was written; or, once the engine started, its
+            identity could not be written into the record after a few tries,
+            so the engine was stopped (no other process could have found it
+            to cancel it) and the pipeline closed as an engine failure, the
+            message naming the engine and whether the stop succeeded.  (A
+            ``RuntimeError``.)
+        PipelineDocumentError: The preparation or the load refuses the
+            document: the file is missing or is not a JSON object, a
+            variable is undeclared, ``param_sets`` is not a mapping, a
+            method is not registered, the validator refuses it
+            (``PipelineRefusedError``) or Graph's load does; the message
+            names the node and the field where it has one. Raised before
+            ``prepare_launch``, so no run row was written.  (A
+            ``ValueError``.)
+        GitNotReadyError: The git readiness check fails for the project:
+            git is not installed, the project is not a repository, it has
+            no commit, tracked files have uncommitted changes (untracked
+            files do not block), or ``git status`` itself failed. Raised
+            once the document is loaded and
+            before the sample, env and draft preflights, so no run row,
+            pipeline entry or frozen document was written and no image was
+            pulled; the message is the check's own message and fix hint.
+            (A ``RuntimeError``.)
+        UnreachableSampleError: One or more of the pipeline's samples name
+            content that is in neither the local cache nor the archive.
+            Raised before ``prepare_launch``, so no run row was written;
+            the message names every offender and its re-registration
+            command.  (A ``ValueError``.)
+        EnvNotRunnableError: An image the nodes run is not on this machine
+            and cannot be pulled and checked (never pushed, the pull failed,
+            or the pulled content renders another env fingerprint), or
+            Docker does not answer.  Raised before ``prepare_launch``, so no
+            run row was written; the message names the version, the env and
+            the commands that recreate it.  (A ``RuntimeError``.)
+        BindsNotVisibleError: The bind check's container, started from the
+            image of the first step the launch dispatches with a step's
+            binds, saw the project or the cache empty. Raised before
+            ``prepare_launch``, so no run row or frozen document was written;
+            the message names the bind and points to ``wfc doctor``. A check
+            that cannot run prints one note and the launch goes on.  (A
+            ``RuntimeError``.)
+        DatabaseUnreachableError: The composer could not reach the project
+            database; nothing was launched.
+        ProjectMismatchError: ``project_root`` is not the process's
+            project root; the message names both. Nothing was read or
+            written.  (A ``RuntimeError``.)
+    """
+    # A pipeline `run-pipeline --detach` put on record for this process (it
+    # writes the record just after starting it, so it is waited for): a
+    # cancel asked meanwhile ends it cancelled before any check or image
+    # pull, and again after them; a refusal at the checks ends it failed,
+    # with the reason kept, so the id it printed never dangles.
+    _reserved = _on_record_before_launch(project_root, pipeline_id, wait=reserved)
+    if _reserved:
+        _stop_if_cancelled_before_launch(str(project_root), str(pipeline_id))
+    try:
+        口 = AutoStep(step_num=1, name="Check the pipeline can launch")
+        _checked = check_launch(pipeline_path, project_root, pipeline_id)
+    except Exception as _refusal:
+        if _reserved:
+            _end_reserved_launch(str(project_root), str(pipeline_id),
+                                 str(_refusal) or _refusal.__class__.__name__)
+        raise
+    if _reserved:
+        _stop_if_cancelled_before_launch(str(project_root), str(pipeline_id))
+    _project_root = _checked.project_root
+    _document, _substituted = _checked.document, _checked.substituted
+    loaded = _checked.loaded
+
+    口 = AutoStep(step_num=2, name="Prepare the launch")
     _launch = prepare_launch(
         Path(_project_root), Path(pipeline_path), _document, _substituted, pipeline_id,
     )
 
-    口 = Step(step_num=7, name="Record the pipeline",
+    口 = Step(step_num=3, name="Record the pipeline",
              purpose="Write the pipeline record into the pipeline run dir: the "
                      "pipeline id, the entry point, this process as the owner "
                      "(pid and creation time), no engine yet, no cancel. When "
                      "the engine process starts, its pid and creation time go "
-                     "into the record before the caller's registry gets it; "
+                     "into the record before the caller's registry gets it "
+                     "(the write tried a few times; an engine still not on "
+                     "record is stopped and the pipeline refused with "
+                     "PipelineRecordError); "
                      "the endings read a cancel from the caller's probe or the "
                      "record's flag; the record is removed after the end "
                      "steps, under the close-out lock (so after a cancel "
@@ -521,14 +717,43 @@ def run_pipeline(
         raise PipelineRecordError(
             f"{_record_exc}; the pipeline was not started") from _record_exc
 
+    # The message of an engine that could not be put on record and was
+    # stopped for it; None while the record names the engine.
+    _unrecorded: list[str] = []
+
     def _on_engine_started(proc) -> None:
         # Name the engine in the record first, so a canceller in another
-        # process can find it, then hand it to the caller's registry.
-        try:
-            record_engine(_project_root, _launch.pipeline_id, int(proc.pid))
-        except Exception as _engine_exc:
-            print(f"[run_pipeline] could not record the engine process in the "
-                  f"pipeline record: {_engine_exc}", file=sys.stderr)
+        # process can find it, then hand it to the caller's registry. An
+        # engine no other process could find is not left running: the write
+        # is tried again, and an engine still unrecorded is stopped: the
+        # pipeline then ends refused (PipelineRecordError), as a failed first
+        # write of the record refuses it.
+        _engine_pid = int(proc.pid)
+        _last_exc: Exception | None = None
+        for _attempt in range(_ENGINE_RECORD_TRIES):
+            try:
+                record_engine(_project_root, _launch.pipeline_id, _engine_pid)
+                _last_exc = None
+                break
+            except Exception as _engine_exc:
+                _last_exc = _engine_exc
+                if _attempt + 1 < _ENGINE_RECORD_TRIES:
+                    time.sleep(_ENGINE_RECORD_RETRY_SECONDS)
+        if _last_exc is not None:
+            _killed = kill_process_tree(process_identity(_engine_pid))
+            _stopped = ("the pipeline was stopped" if _killed is not KillOutcome.REFUSED
+                        else f"stopping it failed, so the engine (pid {_engine_pid}) "
+                             f"may still be running")
+            _unrecorded.append(
+                f"could not record the engine (pid {_engine_pid}) in the pipeline "
+                f"record, so no other process could stop it: {_last_exc}; {_stopped}")
+            print(f"[run_pipeline] {_unrecorded[0]}", file=sys.stderr)
+        elif cancel_requested(_project_root, _launch.pipeline_id):
+            # A cancel from another process asked before the engine was on
+            # record found no engine to stop (a detached run cancelled as it
+            # starts): stop it now; the endings read the record's flag and
+            # walk with the user's reason.
+            kill_process_tree(process_identity(_engine_pid))
         if process_registry is not None:
             process_registry(proc)
 
@@ -541,7 +766,7 @@ def run_pipeline(
     _interrupted = False
     _push: PushWorker | None = None
     try:
-        口 = AutoStep(step_num=8, name="Start the push worker")
+        口 = AutoStep(step_num=4, name="Start the push worker")
         _push = start_push_worker(Path(_project_root))
 
         def _engine_start(_engine_file: Path):
@@ -550,7 +775,7 @@ def run_pipeline(
             # a lock something may still hold is left to the engine.
             return engine_start(_project_root, _launch.pipeline_id)
 
-        口 = AutoStep(step_num=9, name="Hand the pipeline to the engine")
+        口 = AutoStep(step_num=5, name="Hand the pipeline to the engine")
         outcome = invoke_engine(
             loaded.pipeline, _project_root,
             pipeline_id=_launch.pipeline_id, log_dir=_launch.log_dir,
@@ -560,7 +785,7 @@ def run_pipeline(
             start_guard=_engine_start,
         )
 
-        口 = Step(step_num=10, name="Close the run",
+        口 = Step(step_num=6, name="Close the run",
                  purpose="On a non-zero exit the failure sequence raises the "
                          "engine's message (once, with the outcome); otherwise the "
                          "success sequence writes the cancelled rows (both stamp "
@@ -574,6 +799,15 @@ def run_pipeline(
                  critical="finish_failed never returns, so finish_succeeded is "
                           "the success path only")
         try:
+            if outcome.exit_code != 0 and _unrecorded:
+                # The engine was stopped because it could not be put on
+                # record: the pipeline is refused, in that message.
+                outcome = outcome._replace(message=_unrecorded[0])
+                try:
+                    finish_failed(_launch.pipeline_id, _project_root, outcome, _push,
+                                  _cancelled, pipeline_doc_hash=_launch.pipeline_doc_hash)
+                except RuntimeError as _failed:
+                    raise PipelineRecordError(str(_failed)) from _failed
             if outcome.exit_code != 0:
                 finish_failed(_launch.pipeline_id, _project_root, outcome, _push,
                               _cancelled, pipeline_doc_hash=_launch.pipeline_doc_hash)
@@ -583,7 +817,7 @@ def run_pipeline(
                 pipeline_doc_hash=_launch.pipeline_doc_hash,
             )
         finally:
-            口 = Step(step_num=11, name="Print the pipeline summary",
+            口 = Step(step_num=7, name="Print the pipeline summary",
                      purpose="Count the pipeline's run rows and print the summary, "
                              "on both paths, after the pipeline-end walk has "
                              "written its failed and cancelled rows -- the same "
@@ -612,7 +846,7 @@ def run_pipeline(
             # project's and this pipeline's labels, then let the interrupt
             # through as it was.
             _labels = container_labels(_project_root, pipeline_id=_launch.pipeline_id)
-            口 = AutoStep(step_num=12, name="Stop the pipeline's containers")
+            口 = AutoStep(step_num=8, name="Stop the pipeline's containers")
             _stopped = stop_containers(_labels)
             if _stopped.error is not None:
                 print(f"[run_pipeline] pipeline {_launch.pipeline_id}'s containers "
@@ -627,14 +861,14 @@ def run_pipeline(
             # a running row and no record.
             try:
                 with close_out_lock(_project_root, _launch.pipeline_id):
-                    口 = AutoStep(step_num=13, name="Remove the pipeline record, "
+                    口 = AutoStep(step_num=9, name="Remove the pipeline record, "
                                                    "unless an interrupt cut the "
                                                    "end steps short, once no "
                                                    "cancel is under way")
                     remove_pipeline_record(_project_root, _launch.pipeline_id)
                     # A killed engine (a cancel) leaves its lock in the
                     # project. Best-effort: a failure is printed inside.
-                    口 = AutoStep(step_num=14, name="Remove the lock files "
+                    口 = AutoStep(step_num=10, name="Remove the lock files "
                                                    "that name only pipelines "
                                                    "on record here as gone")
                     release_idle_engine_lock(_project_root)
@@ -642,14 +876,14 @@ def run_pipeline(
                 print(f"[run_pipeline] could not remove the pipeline record: "
                       f"{_remove_exc}", file=sys.stderr)
             try:
-                口 = AutoStep(step_num=15, name="Store the pipeline's status and "
+                口 = AutoStep(step_num=11, name="Store the pipeline's status and "
                                                "end once the record is gone")
                 store_pipeline_outcome(_project_root, _launch.pipeline_id)
             except Exception as _store_exc:
                 print(f"[run_pipeline] could not store the pipeline's status: "
                       f"{_store_exc}", file=sys.stderr)
         if _push is not None:
-            口 = Step(step_num=16, name="Stop the push worker the endings did not",
+            口 = Step(step_num=12, name="Stop the push worker the endings did not",
                      purpose="On every ending, stop a push worker still "
                              "running: an engine or an archive pass that "
                              "raised reached no drain, so drain it here (not "

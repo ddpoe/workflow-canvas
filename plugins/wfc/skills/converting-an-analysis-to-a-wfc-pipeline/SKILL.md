@@ -31,7 +31,7 @@ Short, plain questions, one at a time, with a recommendation when you have one. 
 - Which environment (conda, pixi, uv, a container) do you run it in?
 - Where should the wfc project live?
 
-The answers decide what goes in. Settled steps that are rerun on new data are converted. Parts still changing daily stay notebooks for now: record them as "not yet, because …" and point to `wfc jupyter <env>`, which opens them in the env's container. Values someone changes become parameters; values that never change stay fixed in the code.
+The answers decide what goes in. Settled steps that are rerun on new data are converted. Parts still changing daily stay notebooks for now: record them as "not yet, because …" and point to `wfc jupyter <env> --notebook-dir <their folder>`, which opens them in the env's container (without `--notebook-dir` it opens the project's `notebooks/` folder). Values someone changes become parameters; values that never change stay fixed in the code.
 
 ## 2. Inventory
 
@@ -68,9 +68,9 @@ Propose the pipeline as text plus a simple diagram (boxes and arrows in text are
 
 **Where to split.** By what the steps do, not by file. Put the slow step alone, so it caches and changes downstream don't rerun it ("cosmetic changes to the figure should never re-run the statistics"). Split before a parameter the user will change late in the chain. Merge steps that read the same large input. Merge a step whose output nobody uses into its neighbour, once you've shown the merged result is identical. Never map one notebook to one method by default. Before restructuring, show the user the old layout next to the new one.
 
-**wfc limits to plan around** (0.8.1; the **using-wfc** skill lists its known issues and their workarounds):
+**wfc limits to plan around** (0.9.0b1; the **using-wfc** skill lists its known issues and their workarounds):
 
-- Notebooks become scripts. Method scripts are `.py`, `.R`/`.r` or `.sh`, and registration copies only scripts, `method.yaml` and declared `helpers:`. A config or data file beside a script must become an input or a sample.
+- Notebooks become scripts. Method scripts are `.py`, `.R`/`.r` or `.sh`; a user who wants to keep working in cells can write the `.py` as `# %%` cells, which VS Code (or JupyterLab with `jupytext`) opens as a notebook and `wfc try` runs as the script. Registration copies only scripts, `method.yaml` and declared `helpers:`. A config or data file beside a script must become an input or a sample.
 - A file in the method folder that isn't a script (a reference table, a config) works in a draft, which copies the whole folder, but isn't in the registered version unless `helpers:` lists it. Make it an input or a sample instead, so the data stays visible and versioned as data.
 - Many plates or batches: one sample each, on one input selector with `"fan_mode": "out"`. "Each plate, then combine across plates" in one pipeline is refused at load. While drafting, try the combining step with one `--parent-run-id` per plate on an input declared `multiple: true`. In the registered pipeline it becomes a second pipeline over the first one's runs (`run_reference` nodes, one per plate, into that input); as plates arrive, run the first pipeline for them, add a `run_reference` node for each new run and run the second again. One directory sample holding every plate is simpler, but each new plate then reruns every step for every plate, the slow one included; offer it only when the plates are analysed once, together, and say what it costs when new plates arrive over time.
 - Two per-sample selectors into one step are refused. Use one directory sample holding both inputs.

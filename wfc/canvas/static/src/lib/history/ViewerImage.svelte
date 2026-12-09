@@ -15,7 +15,7 @@
   import { onMount, tick } from 'svelte';
   import { artifactImageUrl, fetchImageInfo } from './historyApi.js';
   import type { ImageInfo, ImageSize } from './historyApi.js';
-  import { fitWithin, LARGE_SIDE, previewNote, tooLargeText } from './viewerFormat.js';
+  import { fitWithin, LARGE_SIDE, previewNote } from './viewerFormat.js';
 
   interface Props {
     runId: string;
@@ -54,7 +54,8 @@
   let pannable = $state(false);
 
   let src = $derived(artifactImageUrl(runId, path, size));
-  let refused = $derived(viewInfo?.refused ? viewInfo : null);
+  /** image-info's refusal for an image too large to preview: the server's message and hint, shown as sent. */
+  let refused = $derived(viewInfo?.refused || null);
 
   /** The 1:1 size: what `large` holds (the original when it fits 4096 px). */
   let oneToOneSize = $derived.by(() => {
@@ -206,7 +207,7 @@
 
 <div class="image-body">
   {#if refused}
-    <div class="img-msg" data-testid="viewer-too-large">{tooLargeText(refused)}</div>
+    <div class="img-msg" data-testid="viewer-too-large">{refused}</div>
   {:else if errored && infoDone}
     <div class="img-msg" data-testid="viewer-no-preview">No preview: download to view.</div>
   {:else}

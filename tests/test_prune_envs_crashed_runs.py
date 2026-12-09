@@ -45,12 +45,11 @@ from wfc.execution import RunLiveness, check_leftovers, run_liveness
 from wfc.execution.draft import DRAFT_STEP_PROCESS_KEY, read_draft_run, record_draft_step
 from wfc.execution.pipeline_record import (
     ENTRY_POINT_CLI,
-    ProcessIdentity,
-    process_identity,
     record_engine,
     write_pipeline_record,
 )
 from wfc.persistence import Run, get_session
+from wfc.storage.lock_file import ProcessIdentity, process_identity
 
 #: A Docker command named in a message (no message may name one).
 _DOCKER_COMMAND = re.compile(

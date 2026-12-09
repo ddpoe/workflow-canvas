@@ -1,4 +1,4 @@
-<!-- generated from pm_mvp::docs/consumer/how-to/wire-a-pipeline @ 72e3083e2b3e; do not edit -->
+<!-- generated from pm_mvp::docs/consumer/how-to/wire-a-pipeline @ b0968a9790da; do not edit -->
 
 # Wire a Pipeline
 
@@ -106,7 +106,7 @@ The same version in the Inspector's header, where you choose it.
 
 ## Remove, Undo, Clear
 
-Select a node and press Backspace, right-click it and choose **Delete Node**, or use the delete button on the node or in the Inspector. Hover over a connection to delete it. **Ctrl+Z** undoes and **Ctrl+Y** (or **Ctrl+Shift+Z**) redoes; the toolbar has matching buttons. **Clear** empties the canvas.
+Select a node and press Backspace, right-click it and choose **Delete Node**, or use the delete button on the node or in the Inspector. Hover over a connection to delete it. **Ctrl+Z** undoes and **Ctrl+Y** (or **Ctrl+Shift+Z**) redoes; the toolbar has matching buttons. **Clear** empties the canvas. **Tidy** lays out every node in pipeline order. Loading a pipeline (Import, Open in Canvas, Watch in Canvas, the demo, or an agent's drawing) and Tidy are one undo step each, so **Ctrl+Z** after a load brings back the canvas as it was, its name and variables included. Moving a node is not undone.
 
 
 ## Name, Save and Load a Pipeline

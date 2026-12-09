@@ -45,6 +45,35 @@ WFC_ENV_VARS = (
 
 
 # =============================================================================
+# The session vocabulary
+# =============================================================================
+#
+# The names a dev-loop session's container (``wfc jupyter``, ``wfc shell``,
+# ``wfc exec``) is given beside the method-facing ones, and that a step's
+# container never is. ``WFC_PROJECT_ROOT`` is the project root (the same
+# name Layout's root resolver reads, ``layout.ROOT_ENV_VAR``),
+# ``WFC_CACHE_DIR`` the DVC cache, both as container paths. ``WFC_SAMPLE_PATHS``
+# is an env-only session's samples as JSON ``{name: container path}``, set
+# only when it has any. ``WFC_READER_URL`` and ``WFC_READER_TOKEN`` are the
+# address of the session's read service (the launching wfc process's
+# loopback service the reader asks for rows) and the token it accepts; set
+# together, only when the session has a service, and never written to a
+# file. ``WFC_SESSION_RELAUNCH`` is the ``wfc`` command that starts the
+# session again, for the verb that ran, with host paths quoted for a shell:
+# set in every session, holding no address and no token, and never
+# translated as a path. They are documented in the CLI reference, not in the
+# method script contract.
+WFC_PROJECT_ROOT = "WFC_PROJECT_ROOT"
+WFC_CACHE_DIR = "WFC_CACHE_DIR"
+WFC_SAMPLE_PATHS = "WFC_SAMPLE_PATHS"
+WFC_READER_URL = "WFC_READER_URL"
+WFC_READER_TOKEN = "WFC_READER_TOKEN"
+WFC_SESSION_RELAUNCH = "WFC_SESSION_RELAUNCH"
+WFC_SESSION_VARS = (WFC_PROJECT_ROOT, WFC_CACHE_DIR, WFC_SAMPLE_PATHS,
+                    WFC_READER_URL, WFC_READER_TOKEN, WFC_SESSION_RELAUNCH)
+
+
+# =============================================================================
 # Param-type vocabulary
 # =============================================================================
 #

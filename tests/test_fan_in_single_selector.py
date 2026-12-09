@@ -84,10 +84,6 @@ def _write_pipeline(tmp_path: Path, pipeline_json: dict) -> Path:
 def _fan_in_scenario(**kwargs) -> Scenario:
     """A fan-in selector over three samples feeding one method's `sources` slot.
 
-    The `.sample_ready` sentinel the DVC restore rule leaves in each sample
-    directory is declared too: the runtime resolver walks the directory and
-    skips dotfiles, and with no dotfile present there is nothing to skip.
-
     Args:
         **kwargs: Any :class:`~tests.harness.Scenario` field to override.
 
@@ -100,7 +96,6 @@ def _fan_in_scenario(**kwargs) -> Scenario:
             node("merge", inputs=[wire("sel", target_slot="sources")]),
         ],
         samples=["s1", "s2", "s3"],
-        sample_ready_sentinel=True,
         **kwargs,
     )
 
@@ -243,7 +238,7 @@ def test_output_path_collapsed_uses_all_sentinel():
     assert "{sample}" in _output_path("merge2", step_map2, pipeline_id="pid")
 
 
-@workflow(purpose="_input_path on a collapsed root consumer returns a slot-keyed list of per-sample restore sentinels")
+@workflow(purpose="_input_path on a collapsed root consumer returns a slot-keyed list of the pipeline's per-sample restore markers")
 def test_input_path_collapsed_root_emits_sentinels(tmp_path):
     # Route through load_pipeline (not a hand-built StepDef) so the slot
     # name must really propagate: the selector->method link is filtered
@@ -264,9 +259,9 @@ def test_input_path_collapsed_root_emits_sentinels(tmp_path):
     assert isinstance(inp, dict)
     assert "sources" in inp
     assert inp["sources"] == [
-        ".wfc/workspace/samples/s1/.sample_ready",
-        ".wfc/workspace/samples/s2/.sample_ready",
-        ".wfc/workspace/samples/s3/.sample_ready",
+        ".wfc/runs/pipelines/pid/samples/s1/.sample_ready",
+        ".wfc/runs/pipelines/pid/samples/s2/.sample_ready",
+        ".wfc/runs/pipelines/pid/samples/s3/.sample_ready",
     ]
 
 
@@ -388,10 +383,10 @@ def test_end_to_end_fan_in_snakefile(tmp_path, wfc_root):
     assert "__all__" in rule_all or "variant=VARIANT_NAMES" in rule_all
     assert "sample=SAMPLES" not in rule_all
 
-    # Merge rule has the fan-in sentinel input list from _input_path.
+    # Merge rule has the fan-in marker input list from _input_path.
     merge_rule = snakefile.split("rule merge:")[1].split("\nrule ")[0]
-    assert ".wfc/workspace/samples/s1/.sample_ready" in merge_rule
-    assert ".wfc/workspace/samples/s3/.sample_ready" in merge_rule
+    assert ".wfc/runs/pipelines/fan-pid/samples/s1/.sample_ready" in merge_rule
+    assert ".wfc/runs/pipelines/fan-pid/samples/s3/.sample_ready" in merge_rule
 
     # Shell line on collapsed rules passes literal __all__, not {wildcards.sample}.
     assert "--sample __all__" in merge_rule
@@ -795,10 +790,8 @@ def test_run_step_subprocess_collapsed_fanin_end_to_end(
         step_num=1, name="Declare the fan-in scenario and build the project",
         purpose="A single fan-in selector (3 samples) feeding the `merge` "
                 "method via target_slot='sources'. Each sample's data file "
-                "carries 3 rows and the `.sample_ready` sentinel the real "
-                "restore rule leaves behind, so the runtime resolver's "
-                "dotfile skip is exercised and a merge of the whole bundle "
-                "is 9 rows. The env record is pinned to the session-built "
+                "carries 3 rows, so a merge of the whole bundle is 9 rows. "
+                "The env record is pinned to the session-built "
                 "image, so the methods run in real containers.",
     )
     scn = Scenario(
@@ -810,7 +803,6 @@ def test_run_step_subprocess_collapsed_fanin_end_to_end(
                  behavior=Behavior(concat_input="sources")),
         ],
         samples=["s1", "s2", "s3"],
-        sample_ready_sentinel=True,
         sample_content=THREE_ROW_SAMPLE_CSV,
         env_name=FIXTURE_ENV_NAME,
         image_digest=fixture_container_image,
@@ -960,7 +952,8 @@ def test_one_predicate_decides_who_carries_the_bundle():
     assert "--collapsed-sample" not in chain_rule, chain_rule
 
     assert _input_path("merge", step_map, "pipe-bundle") == {
-        "sources": [layout.sample_ready_sentinel_relpath(s) for s in ("a", "b", "c")]
+        "sources": [layout.pipeline_sample_ready_relpath("pipe-bundle", s)
+                    for s in ("a", "b", "c")]
     }
     chain_inputs = _input_path("filter", step_map, "pipe-bundle")
     assert "sample_ready" not in str(chain_inputs), chain_inputs

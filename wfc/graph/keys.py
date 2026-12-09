@@ -17,6 +17,8 @@ from typing import Any
 
 from axiom_annotations import task
 
+from ..contracts.refusal import refusal_about
+
 #: Top-level keys of a pipeline document.
 TOP_LEVEL_KEYS = frozenset({
     "name", "nodes", "links", "samples", "param_sets", "explicit_combos",
@@ -69,6 +71,6 @@ def document_key_refusals(document: Mapping[str, Any]) -> list[str]:
                 hint = (" (a node's code is its method version's; remove it)"
                         if key == "script" else
                         f" (a node takes {node_allowed})")
-                refusals.append(
-                    f"Node '{node.get('id')}': unknown key '{key}'{hint}")
+                refusals.append(refusal_about(node.get("id"),
+                                              f"unknown key '{key}'{hint}"))
     return refusals

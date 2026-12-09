@@ -93,10 +93,21 @@ first use, to push entries to the configured remote and pull them back.
   row that records anything but a bare file name
   (:class:`MalformedSampleRecordError`). Inside a pipeline the restore and
   the check before a step reads (:func:`check_sample`) record the pipeline
-  as holding the sample's view; the end of the pipeline removes the views
-  no other pipeline holds, with their readiness sentinels
-  (:func:`end_pipeline_samples`). :func:`remove_restored_view` removes one
-  sample's view (its read-only folder and its stamp), raising when it cannot.
+  as holding the sample's view, and the restore writes the pipeline's own
+  restore marker; the end of the pipeline removes the views no other
+  pipeline holds (:func:`end_pipeline_samples`). Every restore, check and
+  repair of a view holds the sample's lock (:func:`hold_sample`), so one
+  writes at a time; a removal is kept from a held view by the in-use records.
+  :func:`remove_restored_view` removes one sample's view (its read-only
+  folder and its stamp), raising when it cannot.
+- ``sample_copy``: a sample's read copy (:func:`sample_read_copy`), the
+  path a session, ``wfc cache pull --sample`` and the reader read
+  (``.wfc/runs/sample-copies/<hash>/<registered name>``): built from a
+  checked entry with the one view writer, read-only and stamped, by
+  registration and every restore; no pipeline's end removes it, a cache
+  prune removes it with its entry and ``wfc verify`` checks it.
+  :func:`pull_samples` (``wfc cache pull --sample``) builds every named sample's
+  copy, pulling an entry recorded pushed, before any path is given.
 
 - ``push_worker``: the first-push rule (:func:`first_push_status`) and the push
   worker, the ``push-lifecycle`` workflow.
@@ -107,6 +118,9 @@ first use, to push entries to the configured remote and pull them back.
 - ``replace``: rewrite a shared file whole while other processes may hold
   it open (:func:`replace_file`, :func:`write_file`); a replace, a read or
   a removal another handle refuses is tried again (:func:`retry_while_held`).
+- ``lock_file``: the one lock across processes (:func:`hold_lock_file`): a
+  file created exclusively naming its holder (:class:`ProcessIdentity`,
+  :func:`process_identity`), taken over only once that holder is gone.
 - ``verify``: the ``wfc verify`` body (:func:`verify_project`): re-hash
   every sample, pre-archive output, archived cache entry, checkout and blob,
   list each that is not what wfc recorded by kind (:class:`VerifyReport`),
@@ -166,6 +180,7 @@ from .integrity import (
     stat_fields,
     write_stamp,
 )
+from .lock_file import ProcessIdentity, hold_lock_file, process_identity
 from .prune import (
     cache_prune,
     prune_code_copies,
@@ -215,10 +230,12 @@ from .restore import (
     SampleCheck,
     check_sample,
     end_pipeline_samples,
+    hold_sample,
     remove_restored_view,
     restore_sample,
     sample_data_path,
 )
+from .sample_copy import UnknownSampleError, pull_samples, sample_read_copy
 from .sample_store import StoredSample, store_sample_bytes
 from .setup import (
     DvcNotConfiguredError,
@@ -231,6 +248,9 @@ from .transport import PushOutcome, has_remote_configured, pull, pull_cache, pus
 from .verify import VERIFY_KINDS, VerifyProblem, VerifyReport, verify_project
 
 __all__ = [
+    "ProcessIdentity",
+    "hold_lock_file",
+    "process_identity",
     "replace_file",
     "retry_while_held",
     "write_file",
@@ -306,6 +326,7 @@ __all__ = [
     "prune_run_archives",
     "pull",
     "pull_cache",
+    "pull_samples",
     "push",
     "referenced_run_ids",
     "unpushed_record_hashes",
@@ -320,6 +341,7 @@ __all__ = [
     "restore_sample",
     "check_sample",
     "end_pipeline_samples",
+    "hold_sample",
     "remove_restored_view",
     "SampleCheck",
     "SAMPLE_INTACT",
@@ -327,7 +349,9 @@ __all__ = [
     "SAMPLE_REPAIRED",
     "SAMPLE_UNCHECKED",
     "sample_data_path",
+    "sample_read_copy",
     "sample_repair",
+    "UnknownSampleError",
     "scan_dvc_cache_entries",
     "scan_run_archives",
     "store_env_content",

@@ -108,7 +108,7 @@ async function answerReplace(proceed: boolean): Promise<void> {
 describe('a load from History asks the canvas to fit the whole pipeline', () => {
   it('after Open in Canvas on a pipeline row', async () => {
     const { getByRole } = render(PipelineRow, {
-      props: { row: row('succeeded'), currentCanvasPipelineId: null },
+      props: { row: row('succeeded') },
     });
     await fireEvent.click(getByRole('button', { name: 'Open in Canvas ↗' }));
     await settled();
@@ -120,7 +120,7 @@ describe('a load from History asks the canvas to fit the whole pipeline', () => 
 
   it('after Watch in Canvas on a running pipeline\'s row', async () => {
     const { getByTestId } = render(PipelineRow, {
-      props: { row: row('running'), currentCanvasPipelineId: null },
+      props: { row: row('running') },
     });
     await fireEvent.click(getByTestId('pipeline-watch'));
     await settled();
@@ -144,9 +144,9 @@ describe('a load from History asks the canvas to fit the whole pipeline', () => 
 
 describe('a load from History that does not happen asks for no fit', () => {
   it('Open in Canvas whose document request fails', async () => {
-    fetchPipelineDocument.mockRejectedValueOnce(new Error('API error 500: boom'));
+    fetchPipelineDocument.mockRejectedValueOnce(new Error('HTTP 500: boom'));
     const { getByRole } = render(PipelineRow, {
-      props: { row: row('succeeded'), currentCanvasPipelineId: null },
+      props: { row: row('succeeded') },
     });
     await fireEvent.click(getByRole('button', { name: 'Open in Canvas ↗' }));
     await settled();
@@ -158,7 +158,7 @@ describe('a load from History that does not happen asks for no fit', () => {
   it('Watch in Canvas whose document request fails', async () => {
     fetchPipelineDocument.mockRejectedValueOnce(new Error('PIPELINE_DOCUMENT_NOT_FOUND'));
     const { getByTestId } = render(PipelineRow, {
-      props: { row: row('running'), currentCanvasPipelineId: null },
+      props: { row: row('running') },
     });
     await fireEvent.click(getByTestId('pipeline-watch'));
     await settled();
@@ -180,7 +180,7 @@ describe('a load from History that does not happen asks for no fit', () => {
   it('Open in Canvas declined at the replace question', async () => {
     canvasWithANode();
     const { getByRole } = render(PipelineRow, {
-      props: { row: row('succeeded'), currentCanvasPipelineId: null },
+      props: { row: row('succeeded') },
     });
     await fireEvent.click(getByRole('button', { name: 'Open in Canvas ↗' }));
     await answerReplace(false);

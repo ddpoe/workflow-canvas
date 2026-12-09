@@ -136,7 +136,7 @@ beforeEach(() => {
       return json({ ok: true, message: REMOVE_PLAN.message, plan: REMOVE_PLAN });
     }
     if (url.endsWith('/__demo__label/draft-run')) return json(RUN);
-    if (url.endsWith('/qc_report/draft-run')) return json({ detail: 'qc_report has no draft run yet.' }, 404);
+    if (url.endsWith('/qc_report/draft-run')) return json({ kind: 'refused', message: 'qc_report has no draft run yet.', reasons: [], hint: null }, 404);
     if (url.includes('/api/registry/drafts/') && url.endsWith('/detail')) {
       return json({ draft: LABEL, files: [{ name: 'label.py', language: 'python', content: 'print(1)' }], contract: LABEL.contract });
     }

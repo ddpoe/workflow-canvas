@@ -369,6 +369,20 @@ def test_run_method_and_run_pipeline_argument_rules(cli, tmp_project, monkeypatc
         assert named in result.stderr, (argv, result.stderr)
 
 
+@pytest.mark.usefixtures("quiet_update_check")
+def test_run_pipeline_json_without_detach_is_refused_naming_detach(cli, tmp_project,
+                                                                   monkeypatch, tmp_path):
+    """``--json`` only shapes a detached start's answer: without ``--detach`` it
+    is refused with one ERROR line naming ``--detach``, and nothing runs."""
+    docker_up_project(tmp_project, monkeypatch, node("fit", inputs=[wire(SELECTOR_ID)]))
+    path = write_document(tmp_path, "good", fit_document())
+    result, launches = launching(cli, "run-pipeline", "--pipeline", path, "--json")
+    assert result.returncode == 1 and launches == [], result.stderr
+    lines = error_lines(result.stderr)
+    assert len(lines) == 1 and "--detach" in lines[0], result.stderr
+    assert result.stdout == ""
+
+
 def test_an_unknown_verb_s_choices_leave_out_the_hidden_verbs(cli):
     """argparse's invalid-choice message lists the verbs `wfc --help` lists."""
     result = cli("no-such-verb")

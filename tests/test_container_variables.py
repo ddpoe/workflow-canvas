@@ -35,7 +35,9 @@ TARGET = ("m", "s1", "default")
 def _env_flags(argv: list[str]) -> dict[str, str]:
     """The ``-e NAME=VALUE`` flags of a ``docker run`` argv, by name."""
     pairs = [argv[i + 1] for i in range(len(argv) - 1) if argv[i] == "-e"]
-    return dict(pair.split("=", 1) for pair in pairs)
+    # A bare ``-e NAME`` (wfc jupyter's token) takes its value from the
+    # client's environment, not the argv.
+    return dict(pair.split("=", 1) for pair in pairs if "=" in pair)
 
 
 def _scenario(backend: str) -> Scenario:
@@ -93,6 +95,7 @@ def test_dev_loop_python_is_the_steps_interpreter(git_project, monkeypatch,
              purpose="Through the CLI, with the launch stubbed at its "
                      "subprocess call")
     from wfc.cli import cli_main
+    from wfc.contracts import WFC_SESSION_VARS
 
     launched: list[list[str]] = []
     stub_dev_loop_launch(monkeypatch, lambda argv: launched.append(list(argv)) or 0)
@@ -108,7 +111,10 @@ def test_dev_loop_python_is_the_steps_interpreter(git_project, monkeypatch,
         assert flags["PYTHONUNBUFFERED"] == "1"
         first = flags["PATH"].split(":", 1)[0]
         assert first == posixpath.dirname(step_python)
-        assert not any(name.startswith("WFC_") for name in flags)
+        # The session's own values only; no method-facing (step) name.
+        assert not any(name.startswith("WFC_") and name not in WFC_SESSION_VARS
+                       for name in flags)
+        assert flags["WFC_PROJECT_ROOT"] == "/work"
 
 
 def test_byo_env_keeps_its_own_path_and_paths_translate():
@@ -130,6 +136,78 @@ def test_byo_env_keeps_its_own_path_and_paths_translate():
     assert not json.loads(values["WFC_INPUT_PATHS"])["data"][0].startswith(root)
     # Host-side, nothing is translated.
     assert container_variables(step=step)["WFC_RUN_DIR"] == f"{root}/.wfc/runs/7"
+
+
+def test_session_variables_translate_through_the_table_and_a_step_gets_none(tmp_path):
+    """A session's project, cache and sample paths become container paths, an
+    outside folder's through its extra row; a step's variables hold none of them."""
+    from wfc import layout
+    from wfc.contracts import WFC_SESSION_VARS
+    from wfc.execution.container_vars import (
+        container_variables,
+        session_variables,
+        step_variables,
+    )
+
+    root = tmp_path / "proj"
+    cache = root / ".dvc" / "cache"
+    outside = tmp_path / "elsewhere"
+    mounts = layout.mount_table(root, cache,
+                                extra=(layout.Mount(outside, layout.NOTEBOOKS_MOUNT),))
+    copy = layout.sample_copy_path(root, "ab" * 16, "a.csv")
+    session = session_variables(project_root=str(root), cache_dir=str(cache),
+                                sample_paths={"a": str(copy), "b": str(outside / "b.csv")})
+    values = container_variables(session=session, mounts=mounts)
+    assert values["WFC_PROJECT_ROOT"] == "/work"
+    # The default cache lies under the project: the first row covering it wins.
+    assert values["WFC_CACHE_DIR"] == "/work/.dvc/cache"
+    assert json.loads(values["WFC_SAMPLE_PATHS"]) == {
+        "a": f"/work/.wfc/runs/sample-copies/{'ab' * 16}/a.csv",
+        "b": "/notebooks/b.csv",
+    }
+    assert not any(name.startswith("WFC_") and name not in WFC_SESSION_VARS
+                   for name in values)
+    # No samples: no WFC_SAMPLE_PATHS.
+    assert "WFC_SAMPLE_PATHS" not in session_variables(project_root=str(root),
+                                                       cache_dir=str(cache))
+    # A step's container: no session value.
+    step = step_variables(run_id=7, run_dir=str(root / "r"), sample="s", params={},
+                          node_id="n", pipeline_id="p", variant="default",
+                          slot_paths=None)
+    assert not set(WFC_SESSION_VARS) & set(container_variables(step=step, mounts=mounts))
+
+
+def test_a_session_with_a_read_service_carries_its_address_and_token(tmp_path):
+    """Given a read service, a session's variables carry its address and token
+    untranslated (they are not paths); without one, neither name is set, and a
+    step's container gets neither either way."""
+    from wfc import layout
+    from wfc.execution.container_vars import (
+        container_variables,
+        session_variables,
+        step_variables,
+    )
+
+    root = tmp_path / "proj"
+    cache = root / ".dvc" / "cache"
+    mounts = layout.mount_table(root, cache)
+    url = "http://host.docker.internal:54923"
+    session = session_variables(project_root=str(root), cache_dir=str(cache),
+                                reader_url=url, reader_token="t0k3n")
+    values = container_variables(session=session, mounts=mounts)
+    assert values["WFC_READER_URL"] == url
+    assert values["WFC_READER_TOKEN"] == "t0k3n"
+
+    plain = session_variables(project_root=str(root), cache_dir=str(cache))
+    assert not {"WFC_READER_URL", "WFC_READER_TOKEN"} & set(plain)
+    with pytest.raises(ValueError, match="together"):
+        session_variables(project_root=str(root), cache_dir=str(cache), reader_url=url)
+
+    step = step_variables(run_id=7, run_dir=str(root / "r"), sample="s", params={},
+                          node_id="n", pipeline_id="p", variant="default",
+                          slot_paths=None)
+    assert not {"WFC_READER_URL", "WFC_READER_TOKEN"} & set(
+        container_variables(step=step, mounts=mounts))
 
 
 @pytest.mark.parametrize("behavior, field", [

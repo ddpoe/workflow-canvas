@@ -213,10 +213,12 @@ def prune_dvc_cache(
     kept set is expanded through its manifest, so a file shared by a live
     directory survives the prune of another.  A removed entry takes its
     views with it, at the paths wfc made them: a pruned directory's checkout
-    under ``.wfc/runs/checkouts/`` with its stamp, and the restored view of
-    each sample whose row names the entry (its folder under
-    ``.wfc/workspace/samples/`` and its stamp), unless a pipeline holds that
-    sample (:func:`_remove_sample_views`). No cache object is chmodded.
+    under ``.wfc/runs/checkouts/`` with its stamp, a sample entry's read
+    copies under ``.wfc/runs/sample-copies/<hash>/`` with their stamps, and
+    the restored view of each sample whose row names the entry (its folder
+    under ``.wfc/workspace/samples/`` and its stamp), unless a pipeline
+    holds that sample (:func:`_remove_sample_views`). No cache object is
+    chmodded.
 
     Args:
         project_dir: Root directory of the wfc project.
@@ -269,6 +271,10 @@ def prune_dvc_cache(
         for md5 in deleted_dirs:
             layout.checkout_stamp(project_dir, md5).unlink(missing_ok=True)
             remove_view(layout.checkout_dir(project_dir, md5))
+        # A pruned sample entry's read copies (one per registered name, with
+        # their stamps) go with it; no pipeline holds a read copy.
+        for md5 in sorted(pruned):
+            remove_view(layout.sample_copy_dir(project_dir, md5))
         for path in to_delete:
             # Never chmod an object: a member hardlinked into a kept
             # directory's checkout shares its inode and read-only attribute.
@@ -287,7 +293,7 @@ def _remove_sample_views(project_dir: Path, pruned: set[str]) -> list[str]:
     """Remove the restored views of the samples whose cache entry a prune removes.
 
     A sample's view is its folder under ``.wfc/workspace/samples/`` (the
-    restored data and its readiness sentinel) with its stamp. Each is
+    restored data) with its stamp. Each is
     removed through :func:`~wfc.storage.in_use.remove_if_unheld`, so a
     pipeline holding the sample keeps it; the next restore of a sample whose
     view is gone pulls the entry again.
@@ -336,8 +342,9 @@ def views_a_cache_prune_removes(project_dir: Path, *,
 
     The same selection as :func:`prune_dvc_cache`: each restored sample's
     folder whose row names an entry the prune removes, unless a pipeline
-    holds that sample, and each removed directory entry's checkout. Nothing
-    is removed and no record is written.
+    holds that sample, each removed directory entry's checkout, and each
+    removed entry's sample read copies folder. Nothing is removed and no
+    record is written.
 
     Args:
         project_dir: Root directory of the wfc project.
@@ -358,6 +365,8 @@ def views_a_cache_prune_removes(project_dir: Path, *,
              if name not in held and layout.sample_dir(project_dir, name).exists()]
     views += [layout.checkout_dir(project_dir, md5) for md5 in sorted(pruned)
               if is_directory_hash(md5) and layout.checkout_dir(project_dir, md5).exists()]
+    views += [layout.sample_copy_dir(project_dir, md5) for md5 in sorted(pruned)
+              if layout.sample_copy_dir(project_dir, md5).exists()]
     return views
 
 
@@ -679,7 +688,8 @@ def cache_prune(
             print(f"  {p}")
         view_paths = views_a_cache_prune_removes(project_dir, env_hashes=env_hashes)
         if view_paths:
-            print(f"Views removed with them (restored samples, checkouts): "
+            print(f"Views removed with them (restored samples, sample copies, "
+                  f"checkouts): "
                   f"{len(view_paths)}")
             for p in view_paths:
                 print(f"  {p}")

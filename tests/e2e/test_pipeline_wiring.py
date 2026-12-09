@@ -316,8 +316,8 @@ def test_fan_in_selector_pipeline(pipeline_factory, register_fixture_methods):
         step_num=1,
         name="Register three samples from sources outside the project",
         purpose="Each sample contributes 3 rows; merge should produce 9. "
-                "Nothing is staged under .wfc/workspace/samples/ and no .sample_ready "
-                "sentinel is written by hand — the restore_sample rules the "
+                "Nothing is staged under .wfc/workspace/samples/ and no restore "
+                "marker is written by hand — the restore_sample rules the "
                 "collapsed root steps depend on are what materialize both, "
                 "which is the only way a user's project gets them.",
     )

@@ -244,7 +244,9 @@ export type PipelineJSON = {
 
 // ---------- Run state ----------
 
-export type RunStatus = 'idle' | 'pending' | 'running' | 'completed' | 'cached' | 'failed' | 'cancelled' | 'mixed';
+// `cleared`: a draft-mode step whose draft's results were cleared after its
+// pipeline ran (shown only for an ended pipeline opened on the canvas).
+export type RunStatus = 'idle' | 'pending' | 'running' | 'completed' | 'cached' | 'failed' | 'cancelled' | 'mixed' | 'cleared';
 
 export interface RunTally {
   running: number;
@@ -273,9 +275,38 @@ export interface PipelineError {
    * The lines under `message` when it is a header ("Validation errors:"):
    * the banner lists them as bullets. Absent for a single message.
    */
-  items?: string[];
+  items?: PipelineErrorItem[];
   hint?: string;
 }
+
+/**
+ * One piece of a refusal's words as the server hands them to the canvas:
+ * text, or a node the words name (`nodeId`), which the canvas shows by its
+ * label.
+ */
+export interface RefusalPart {
+  text?: string | null;
+  nodeId?: string | null;
+}
+
+/**
+ * A server refusal as the canvas shows it. `message` is the CLI's words;
+ * `messageParts` are the words after the node's label, every other node they
+ * name given as data; `otherNodeId` is a link refusal's other end.
+ */
+export interface RefusalLine {
+  message: string;
+  nodeId?: string | null;
+  otherNodeId?: string | null;
+  messageParts?: RefusalPart[];
+}
+
+/**
+ * One line of the banner's list: plain text, or a server refusal with the
+ * nodes it names. A line with a `nodeId` leads with that node's label, and a
+ * click on it selects the node.
+ */
+export type PipelineErrorItem = string | RefusalLine;
 
 export interface WorkflowRunState {
   jobId: string | null;
@@ -312,7 +343,7 @@ export type CanvasNodeData = {
    * (`nodeRefusals.ts`), shown on the node and in the Inspector until the
    * next one.
    */
-  refusals?: string[];
+  refusals?: RefusalLine[];
   inputs: SlotDef[];
   outputs: SlotDef[];
   params: ParamDef[];
@@ -320,6 +351,11 @@ export type CanvasNodeData = {
   runStatus: RunStatus;
   /** Per-sample fan-out tally when the status aggregates a mixed outcome. */
   runTally?: RunTally;
+  /**
+   * Why the draft's results were cleared, when `runStatus` is `cleared` and
+   * the record gives a reason: the node's run actor's, written by the bridge.
+   */
+  clearedReason?: string;
   expanded: boolean;
   datasource?: string;
   /**

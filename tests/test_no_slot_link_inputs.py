@@ -109,7 +109,11 @@ def test_a_no_slot_link_is_prepared_and_previewed_as_the_recorded_input(
     口 = Step(step_num=1, name="Register every corpus contract",
              purpose="One method per contract of the no-slot family, its "
                      "inputs declared in the contract's order")
-    build_project(_registering_scenario(entries[0]["contract_map"]),
+    # The family's entries share their contracts; an entry may carry one
+    # the others do not (a method with several outputs), so all are joined.
+    contracts = {key: contract for entry in entries
+                 for key, contract in entry["contract_map"].items()}
+    build_project(_registering_scenario(contracts),
                   root=tmp_project, monkeypatch=monkeypatch)
 
     for entry in entries:

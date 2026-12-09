@@ -67,7 +67,7 @@ rule all:
 SAMPLE_HASHES = {'s1': 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 's2': 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'}
 
 rule restore_sample:
-    output: ".wfc/workspace/samples/{sample}/.sample_ready"
+    output: ".wfc/runs/pipelines/pin-collapsed-fan-in/samples/{sample}/.sample_ready"
     params:
         hash_arg=lambda wildcards: ("--hash " + SAMPLE_HASHES[wildcards.sample]) if SAMPLE_HASHES.get(wildcards.sample) else ""
     shell:
@@ -75,9 +75,9 @@ rule restore_sample:
 
 rule merge:
     input:
-        sources_0=".wfc/workspace/samples/s1/.sample_ready",
-        sources_1=".wfc/workspace/samples/s2/.sample_ready",
-        sources_2=".wfc/workspace/samples/s3/.sample_ready"
+        sources_0=".wfc/runs/pipelines/pin-collapsed-fan-in/samples/s1/.sample_ready",
+        sources_1=".wfc/runs/pipelines/pin-collapsed-fan-in/samples/s2/.sample_ready",
+        sources_2=".wfc/runs/pipelines/pin-collapsed-fan-in/samples/s3/.sample_ready"
     output: ".wfc/runs/sentinels/pin-collapsed-fan-in/merge/__all__/{variant}/.complete"
     params:
         variant="{variant}",

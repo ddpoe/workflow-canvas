@@ -20,7 +20,8 @@ caller passes.
 
 ``reach_pipeline`` is how the status and cancel routes reach a pipeline that
 is not in the job table: through its record, keeping what the status route
-needs once the record is gone.
+needs once the record is gone, or, for an ended pipeline this server never
+reached, through its frozen document, read afresh at every call.
 """
 
 from __future__ import annotations
@@ -244,20 +245,29 @@ class ReachedPipeline:
 
 
 def reach_pipeline(project_root: Path | str, pipeline_id: str) -> ReachedPipeline | None:
-    """Reach a pipeline through its record, for the status and cancel routes.
+    """Reach a pipeline through its record or its frozen document.
 
-    The first time a pipeline is reached its step map (from the frozen
-    document) and its log directory are kept in the server's table of
-    reached pipelines, so the routes keep answering from its rows once its
-    record is gone, as they do for an ended in-memory job.
+    A pipeline with a record is live. The first time one is reached with a
+    readable frozen document, its step map (from that document) and its log
+    directory are kept in the server's table of reached pipelines, so the
+    routes keep answering from its rows once its record is gone, as they do
+    for an ended in-memory job. A recorded pipeline whose frozen document
+    cannot be read is answered live with no steps yet, and nothing is kept:
+    the next call reads the document again.
+
+    A pipeline with no record that this server never reached has ended (a
+    CLI pipeline nobody watched, or one that ended before a restart). It is
+    answered from its frozen document, not live, and is never kept: every
+    call reads the document again, so the table holds only pipelines this
+    server reached while they were recorded.
 
     Args:
         project_root: The served project's root.
         pipeline_id: The pipeline (the job id).
 
     Returns:
-        The pipeline as reached, or None when it has no record and was
-        never reached by this server.
+        The pipeline as reached, or None when it has no record, was never
+        reached by this server and has no readable frozen document.
     """
     try:
         record = read_pipeline_record(project_root, pipeline_id)
@@ -265,14 +275,16 @@ def reach_pipeline(project_root: Path | str, pipeline_id: str) -> ReachedPipelin
         print(f"[recovery] {exc}", file=sys.stderr)
         record = None
     entry = state._reached_pipelines.get(pipeline_id)
-    if record is None and entry is None:
-        return None
     if entry is None:
+        step_map = frozen_step_map(project_root, pipeline_id)
+        if step_map is None and record is None:
+            return None
         entry = {
-            "step_map": frozen_step_map(project_root, pipeline_id) or {},
+            "step_map": step_map or {},
             "log_dir": str(layout.pipeline_run_dir(Path(project_root), pipeline_id)),
         }
-        state._reached_pipelines[pipeline_id] = entry
+        if step_map is not None and record is not None:
+            state._reached_pipelines[pipeline_id] = entry
     return ReachedPipeline(
         pipeline_id=pipeline_id,
         step_map=dict(entry["step_map"]),

@@ -4,21 +4,31 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter
 from pydantic import BaseModel
 
 from ...execution import (
+    ENGINE_NOT_STOPPED_HINT,
+    KillOutcome,
     UnknownPipelineError,
     cancel_recorded_pipeline,
+    engine_not_stopped_message,
     is_pipeline_id,
     kill_process_tree,
     process_identity,
 )
-from ..models import PipelineInput, RunRefusalBody
+from ..models import PipelineInput, Refusal, RunRefusal
 from ..recovery import reach_pipeline
+from ..refusals import refuse
 from ..run_state import aggregate_pipeline_status
 from ..state import _active_jobs, _server_project_root
-from ..submission import DraftRunRefused, RunNotReady, SubmissionRefused, submit_pipeline
+from ..submission import (
+    DraftRunRefused,
+    PipelineIdRefused,
+    RunNotReady,
+    SubmissionRefused,
+    submit_pipeline,
+)
 
 router = APIRouter()
 
@@ -37,7 +47,14 @@ def _draft_steps_root():
 # ``runStatusToNodeState`` consumes the generated TS type, so any
 # rename/removal here surfaces as a TS compile error.
 class NodeRunState(BaseModel):
+    # ``pending`` / ``running`` while the pipeline is live; the recorded
+    # outcome once it has ended, or ``no_record`` (nothing recorded: the
+    # node never ran) or ``cleared`` (a draft step whose results were
+    # cleared since the run).
     status: str
+    # Why a ``cleared`` node's results were cleared, in Execution's words
+    # ("outputs deleted", "registered as v4", ...); None on any other node.
+    cleared_reason: str | None = None
     error: str | None = None
     error_run_id: str | None = None
     error_sample: str | None = None
@@ -87,21 +104,29 @@ class WorkflowStatusResponse(BaseModel):
     error: Any | None = None
 
 
-@router.post("/api/workflow/run", responses={409: {"model": RunRefusalBody}})
+@router.post("/api/workflow/run",
+             responses={400: {"model": Refusal}, 409: {"model": RunRefusal}})
 def run_workflow(pipeline: PipelineInput):
     """Submit a pipeline for execution via Snakemake.
+
+    A caller may choose the new pipeline's id (``pipeline_id``, in the form
+    the server mints; the canvas UI sends none). Repeating an id whose
+    pipeline was already launched in the project returns that pipeline with
+    ``existing: true`` and starts nothing, across a canvas restart; an id in
+    another form is a 400 of kind ``invalid_pipeline_id``.
 
     Enriches the PipelineJSON with script paths and slot_outputs from the DB,
     writes it to a temp file, and spawns a background thread running
     ``run_pipeline()``. Returns the pipeline_id as the job_id immediately.
 
     Before spawning the run thread it pre-flights Docker and git: a not-ready
-    environment is rejected with HTTP 409 carrying a kind-tagged
-    ``{kind, message, hint}`` payload (the same shape the frontend renders for
-    pre-run errors), so no orphan run is started.  Multiple pipelines may run
+    environment is refused with HTTP 409 of kind ``not_runnable_docker`` or
+    ``not_runnable_git`` (the refusal shape, ``refusals.refuse``), so no
+    orphan run is started.  Multiple pipelines may run
     concurrently — each gets its own pipeline_id-scoped workspace.
 
-    HTTP 400, with the refusal's text as its detail, answers a document the
+    HTTP 400, kind ``document_refused`` with the refusal's text as its
+    message, answers a document the
     preparation refuses: an empty pipeline, an undeclared variable, an
     unregistered method, or the validator's refusals. The validator reads
     each draft's ``method.yaml`` now, so a draft node that cannot run (no
@@ -109,8 +134,8 @@ def run_workflow(pipeline: PipelineInput):
     and a param or ``param_sets`` value its contract does not accept are
     400s too.
 
-    A draft node that passes the validator but cannot run is a 409 whose
-    detail is a ``draft_refused`` payload listing each refusal of
+    A draft node that passes the validator but cannot run is a 409 of kind
+    ``draft_refused`` whose ``refusals`` list each refusal of
     Execution's draft preflight (which reads each draft again, so no Update
     is needed): its Registration check fails, its draft run is still
     running, it has no selected script, its env cannot be made runnable, or
@@ -120,19 +145,31 @@ def run_workflow(pipeline: PipelineInput):
     try:
         submitted = submit_pipeline(pipeline, _server_project_root())
     except (RunNotReady, DraftRunRefused) as exc:
-        raise HTTPException(status_code=409, detail=exc.payload) from exc
+        payload = dict(exc.payload)
+        raise refuse(409, payload.pop("kind"), payload.pop("message"),
+                     hint=payload.pop("hint", None), **payload) from exc
+    except PipelineIdRefused as exc:
+        raise refuse(400, "invalid_pipeline_id", str(exc),
+                     hint="Send no pipeline_id to let the server mint one, or "
+                          "send a new version-4 UUID.") from exc
     except SubmissionRefused as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise refuse(400, "document_refused", str(exc)) from exc
 
+    if submitted.existing:
+        message = f"Pipeline {submitted.pipeline_id} was already submitted; nothing new started"
+    else:
+        message = f"Pipeline '{pipeline.name or 'unnamed'}' submitted ({len(pipeline.nodes)} nodes)"
     return {
         "status": "submitted",
         "job_id": submitted.pipeline_id,
-        "message": f"Pipeline '{pipeline.name or 'unnamed'}' submitted ({len(pipeline.nodes)} nodes)",
+        "existing": submitted.existing,
+        "message": message,
         "step_map": submitted.step_map,
     }
 
 
-@router.post("/api/workflow/cancel/{job_id}")
+@router.post("/api/workflow/cancel/{job_id}",
+             responses={404: {"model": Refusal}, 409: {"model": Refusal}})
 def cancel_workflow(job_id: str):
     """Cancel a running pipeline, in this server's job table or reached by its record.
 
@@ -147,14 +184,17 @@ def cancel_workflow(job_id: str):
     before its record was written) has that process's tree killed here.
 
     Idempotent: a pipeline whose engine has already exited answers 200 with
-    ``noop: true``. An id with neither a job nor a record nor a running row,
-    or one that is not a pipeline id, answers 404.
+    ``noop: true``. An id with neither a job nor a record nor a running row
+    (an ended pipeline among them, frozen document or not), or one that is
+    not a pipeline id, answers 404 and changes nothing. An engine whose kill is
+    refused (access denied, say) answers 409 of kind ``engine_not_stopped``:
+    nothing was cancelled, and the record keeps the cancel request.
     """
     project_root = _server_project_root()
     job_info = _active_jobs.get(job_id)
     if job_info is None and not is_pipeline_id(job_id):
         # Not a pipeline id: it never forms a record path.
-        raise HTTPException(status_code=404, detail=f"Unknown job: {job_id}")
+        raise refuse(404, "not_found", f"Unknown job: {job_id}")
     if job_info is not None:
         # Before the cancel, so the run thread's exception handler suppresses
         # its orphan-failure flip (which would otherwise race the cancel and
@@ -169,13 +209,18 @@ def cancel_workflow(job_id: str):
         outcome = cancel_recorded_pipeline(project_root, job_id)
     except UnknownPipelineError as exc:
         if job_info is None:
-            raise HTTPException(status_code=404, detail=f"Unknown job: {job_id}") from exc
+            raise refuse(404, "not_found", f"Unknown job: {job_id}") from exc
         outcome = None
 
+    refused = bool(outcome is not None and outcome.kill_refused)
     killed = bool(outcome is not None and outcome.engine_killed)
     proc = job_info.get("proc") if job_info is not None else None
-    if not killed and proc is not None and proc.poll() is None:
-        killed = kill_process_tree(process_identity(proc.pid))
+    if not (killed or refused) and proc is not None and proc.poll() is None:
+        kill = kill_process_tree(process_identity(proc.pid))
+        killed, refused = kill is KillOutcome.KILLED, kill is KillOutcome.REFUSED
+    if refused:
+        raise refuse(409, "engine_not_stopped", engine_not_stopped_message(job_id),
+                     hint=ENGINE_NOT_STOPPED_HINT)
     return {"status": "cancelled", "job_id": job_id, "noop": not killed}
 
 
@@ -186,29 +231,31 @@ def get_workflow_status(job_id: str):
     Queries the ``runs`` table by ``pipeline_id`` and derives overall status.
     A job in this server's table reports its run thread's liveness, its
     step map, its recorded error and its log. Any other pipeline is reached
-    through its record (one another process runs, a CLI pipeline among
-    them, or one this server ran before a restart): its step map comes from
-    its frozen document, its log from its run directory, and the record's
-    presence stands for the thread's liveness. Once reached, it is answered
-    from its rows after its record is gone too.
+    through ``reach_pipeline``: by its record (one another process runs, a
+    CLI pipeline among them, or one this server ran before a restart), or,
+    once it has ended, by its frozen document alone (one this server never
+    reached). Its step map comes from its frozen document, its log from its
+    run directory, and the record's presence stands for the thread's
+    liveness. ``thread_alive`` false means the pipeline has ended and the
+    answer is its recorded last run.
 
     Args:
         job_id: The pipeline_id returned by the run endpoint.
 
     Returns:
         JSON with ``job_id``, ``overall_status``, ``node_states``, ``thread_alive``,
-        ``log``, and ``error`` fields. 404 for an id with neither a job nor
-        a record that this server has not reached, and for one that is not
-        a pipeline id.
+        ``log``, and ``error`` fields. 404 for an id with no job, no record,
+        no reached entry and no readable frozen document, and for one that
+        is not a pipeline id.
     """
     job_info = _active_jobs.get(job_id)
     if job_info is None:
         if not is_pipeline_id(job_id):
             # Not a pipeline id: it never forms a record path.
-            raise HTTPException(status_code=404, detail=f"Unknown job: {job_id}")
+            raise refuse(404, "not_found", f"Unknown job: {job_id}")
         reached = reach_pipeline(_server_project_root(), job_id)
         if reached is None:
-            raise HTTPException(status_code=404, detail=f"Unknown job: {job_id}")
+            raise refuse(404, "not_found", f"Unknown job: {job_id}")
         status = aggregate_pipeline_status(
             job_id, reached.step_map, reached.live, None, reached.log_dir,
             reached.cancel_requested, _server_project_root(),

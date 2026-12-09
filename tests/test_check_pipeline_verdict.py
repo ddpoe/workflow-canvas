@@ -54,13 +54,11 @@ def _unwired_document() -> dict:
     }
 
 
-# The validator words two of case 7's document refusals differently from the
+# The validator words one of case 7's document refusals differently from the
 # loader that refusal_kinds() quotes: it names an unregistered method as
-# "Unknown method", and it reports the dangling link as a second edge into
-# fit's ``data`` slot rather than as an unknown source node.
+# "Unknown method".
 _VALIDATOR_WORDS = {
     "unregistered method": ["Unknown method", f"{M}.", "'missing'"],
-    "Graph refusal": ["Input slot 'data' on node 'fit' has 2 incoming edges"],
 }
 
 
@@ -106,7 +104,8 @@ def _register_project(tmp_project, monkeypatch):
 @workflow(purpose="Case 6: for a refused document the catalogs exercise, "
                   "check-pipeline --json and canvas Validate give one verdict: "
                   "not valid, the same errors in the same order, each also an "
-                  "ERROR: line on check-pipeline's stderr")
+                  "ERROR: line on check-pipeline's stderr; each error comes "
+                  "with the node it is about as data, the same at both doors")
 def test_check_pipeline_gives_canvas_validates_verdict(kind, cli, tmp_project,
                                                        monkeypatch, tmp_path):
     口 = Step(step_num=1, name="Register fit and pair",
@@ -133,6 +132,26 @@ def test_check_pipeline_gives_canvas_validates_verdict(kind, cli, tmp_project,
     assert checked["valid"] is False
     assert checked["errors"] == canvas["errors"]
     assert error_lines(result.stderr) == [f"ERROR: {e}" for e in canvas["errors"]]
+
+    口 = Step(step_num=4, name="Each error names its node as data",
+             purpose="One refusal entry per error, its words unchanged; an "
+                     "error naming a node of the document carries that node's "
+                     "id, and check-pipeline --json carries the same entries")
+    assert [r["message"] for r in canvas["refusals"]] == canvas["errors"]
+    assert checked["refusals"] == canvas["refusals"]
+    ids = [str(n["id"]) for n in document["nodes"]]
+    for refusal in canvas["refusals"]:
+        named = [i for i in ids if f"'{i}'" in refusal["message"]]
+        if named:
+            assert refusal["nodeId"] in named, refusal
+        if refusal["nodeId"] is None:
+            continue
+        # The canvas words name no node by its id: each node they name is
+        # data, the canvas shows its label.
+        texts = [p["text"] for p in refusal["messageParts"] if p["text"] is not None]
+        assert texts, refusal
+        assert not [i for i in ids for t in texts if f"'{i}'" in t], refusal
+        assert refusal["otherNodeId"] in (None, *ids), refusal
 
 
 def _link(source: str, target: str, key: str | None, slot: str = "data") -> dict:
@@ -227,3 +246,81 @@ def test_a_document_check_pipeline_passes_runs(cli, tmp_project, monkeypatch, tm
     result, launches = launching(cli, "run-pipeline", "--pipeline", path)
     assert result.returncode == 0, result.stderr
     assert len(launches) == 1
+
+
+@pytest.mark.usefixtures("quiet_update_check")
+@workflow(purpose="A link from a node the document does not hold is refused "
+                  "naming both ends, about the end that is a node: the same "
+                  "words at canvas Validate, check-pipeline and run-pipeline, "
+                  "and nothing launched")
+def test_a_link_from_an_unknown_node_is_refused_naming_both_ends(
+        cli, tmp_project, monkeypatch, tmp_path):
+    project = _register_project(tmp_project, monkeypatch)
+    document, _ = refusal_kinds()["Graph refusal"]
+    document["nodes"][1]["params"] = {"count": 2}
+    expected =("Node 'fit': the link from 'nowhere' comes from no node of the "
+                "pipeline ('nowhere' is not a node). Remove the link, or add the "
+                "node 'nowhere'.")
+
+    canvas = canvas_client(project.root, monkeypatch).post(
+        "/api/workflow/validate", json=document).json()
+    assert canvas["errors"] == [expected], canvas
+    assert canvas["refusals"] == [{
+        "message": expected, "nodeId": "fit", "otherNodeId": None,
+        "messageParts": [{"text": expected.removeprefix("Node 'fit': "),
+                          "nodeId": None}]}]
+
+    path = write_document(tmp_path, "dangling", document)
+    checked = cli("check-pipeline", "--pipeline", path, "--json")
+    assert json.loads(checked.stdout)["errors"] == [expected]
+    result, launches = launching(cli, "run-pipeline", "--pipeline", path)
+    assert result.returncode != 0 and not launches
+    assert expected in result.stderr, result.stderr
+
+
+@workflow(purpose="Case 13: Validate with predict_cache predicts each target's "
+                  "cache status for a document that passes, and nothing for a "
+                  "refused one; without it the verdict carries no prediction")
+def test_validate_predicts_the_cache_only_for_a_passing_document(tmp_project,
+                                                                monkeypatch):
+    project = _register_project(tmp_project, monkeypatch)
+    client = canvas_client(project.root, monkeypatch)
+    good = fit_document()
+    good["nodes"][1]["params"] = {"count": 2}
+
+    passing = client.post("/api/workflow/validate?predict_cache=true", json=good)
+    assert passing.status_code == 200, passing.text
+    verdict = passing.json()
+    assert verdict["valid"] is True
+    rows = verdict["cachePrediction"]["rows"]
+    assert [(r["node_id"], r["sample"]) for r in rows] == [("fit", "S1")]
+    assert rows[0]["status"] == "new_step_changed", rows
+    assert rows[0]["cache_key"]
+
+    plain = client.post("/api/workflow/validate", json=good).json()
+    assert plain["valid"] is True and plain["cachePrediction"] is None
+
+    refused = client.post("/api/workflow/validate?predict_cache=true",
+                          json=undeclared_slot_document()).json()
+    assert refused["valid"] is False and refused["cachePrediction"] is None
+
+
+def test_validate_answers_503_with_a_kind_when_the_database_is_unreachable(
+        tmp_project, monkeypatch):
+    """An unreachable database is not a verdict: a 503 naming its kind."""
+    from wfc.persistence import reset_engine
+
+    project = _register_project(tmp_project, monkeypatch)
+    client = canvas_client(project.root, monkeypatch)
+    monkeypatch.setenv("DATABASE_URL",
+                       f"sqlite:///{tmp_project.as_posix()}/no-such-dir/x.db")
+    reset_engine()
+    try:
+        resp = client.post("/api/workflow/validate", json=fit_document())
+    finally:
+        reset_engine()
+    assert resp.status_code == 503, resp.text
+    body = resp.json()
+    assert body["kind"] == "database_unreachable"
+    assert body["message"].startswith("The project database is unreachable")
+    assert body["reasons"] == [] and body["hint"]

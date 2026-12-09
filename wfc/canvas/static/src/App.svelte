@@ -21,6 +21,9 @@
   import LockSummary from './lib/builder/LockSummary.svelte';
   import PipelineErrorBanner from './lib/builder/PipelineErrorBanner.svelte';
   import GraftToast from './lib/shared/GraftToast.svelte';
+  import StillRunningNotice from './lib/builder/StillRunningNotice.svelte';
+  import AgentDrawBar from './lib/builder/AgentDrawBar.svelte';
+  import { startAgentSession } from './lib/builder/agentSession.js';
   import { confirmDialogState, graftToastState, centerOnNodeRequest, fitPipelineRequest, tabRequest } from './lib/shared/uiState.js';
   import { nodes, edges, selectedNodeId, nextNodeId, deleteNodes, loadSamples, runState, setPipelineError, flashToast, dismissFlash, showFlash, modules as modulesStore } from './lib/builder/stores.js';
   // Side-effect import — starts the singleton pipelineRunActor and (in
@@ -95,9 +98,10 @@
     try {
       const json = await fetchDemoPipelineDocument();
       if (json === null) return; // no demo scaffolded — inert
-      const { loadPipeline } = await import('./lib/builder/pipeline.js');
+      const { loadIntoCanvas } = await import('./lib/builder/pipeline.js');
       await waitForModules(10_000);
-      loadPipeline(json);
+      // One undo step, like every load: Ctrl+Z gives back the empty canvas.
+      loadIntoCanvas(json);
     } catch { /* inert on any failure — normal canvas boot continues */ }
   }
   if (_pipelineKey === 'demo') loadDemoPipeline();
@@ -306,6 +310,8 @@
   const SMALLEST_ZOOM = 0.25;
 
   $effect(() => { initKeyboardShortcuts(); });
+  // This tab sends the server its Builder and takes an agent's draws.
+  $effect(() => startAgentSession());
 
   // Centering bridge. RunDetailPanel's [Jump to node] action publishes
   // a node id to `centerOnNodeRequest`; we subscribe here (where the
@@ -441,11 +447,12 @@
       variant={$confirmDialogState.variant}
       currentName={$confirmDialogState.currentName}
       targetName={$confirmDialogState.targetName}
-      runningPipelineLabel={$confirmDialogState.runningPipelineLabel}
       onCancel={() => $confirmDialogState!.resolve(false)}
       onConfirm={() => $confirmDialogState!.resolve(true)}
     />
   {/if}
+  <StillRunningNotice />
+  <AgentDrawBar />
   <LockSummary />
   {#if $graftToastState}
     <GraftToast

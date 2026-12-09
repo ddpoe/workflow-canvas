@@ -299,10 +299,21 @@ const PIPELINE = {
   ],
   samples: SAMPLES,
 };
-// Validate's refusal after filter_data's method.yaml renamed its input.
-const REFUSAL = `Node '${NODE_FILTER}': the link from 'node_2' names input 'data', which ${MODULE}.filter_data's `
+// Validate's refusal after filter_data's method.yaml renamed its input
+// (`link_slot_errors`, wfc/graph/validation.py), as the route sends it: the
+// words after the opening that names the node in parts, the link's other end
+// (normalize, node_2) a node of its own.
+const REFUSAL_TAIL = ` names input 'data', which ${MODULE}.filter_data's `
   + "draft does not declare (its inputs: 'scores'). Link a declared input, or declare 'data' in the "
   + "method's method.yaml.";
+const REFUSAL = `Node '${NODE_FILTER}': the link from 'node_2'${REFUSAL_TAIL}`;
+const REFUSAL_ENTRY = {
+  nodeId: NODE_FILTER, otherNodeId: 'node_2', message: REFUSAL,
+  messageParts: [{ text: 'the link from ', nodeId: null }, { text: null, nodeId: 'node_2' },
+                 { text: REFUSAL_TAIL, nodeId: null }],
+};
+// The words as the canvas shows them: the other end by its label.
+const REFUSAL_WORDS = `the link from normalize${REFUSAL_TAIL}`;
 
 interface Doc { nodes: { id: string; type?: string }[]; samples: string[] }
 
@@ -358,7 +369,7 @@ async function routes(page: Page, server: Server): Promise<void> {
     }
     if (url === `/api/registry/drafts/${MODULE}/filter_data/draft-run`) return route.fulfill(json(DRAFT_RUN));
     if (url === `/api/registry/drafts/${MODULE}/plot_scores/draft-run`) {
-      return route.fulfill(json({ detail: `${MODULE}.plot_scores has no draft run: it has not run, or its outputs were deleted.` }, 404));
+      return route.fulfill(json({ kind: 'not_found', message: `${MODULE}.plot_scores has no draft run: it has not run, or its outputs were deleted.`, reasons: [], hint: null }, 404));
     }
     if (url === '/api/registry/modules') return route.fulfill(json({ modules: REG_MODULES }));
     if (url === '/api/registry/methods') return route.fulfill(json({ methods: REG_METHODS }));
@@ -571,19 +582,21 @@ test('the Builder\'s draft screens: the palette\'s Drafts, draft mode, a refused
   await shotPage(page, 'canvas-draft-mode.png');
 
   // 7. Validate refuses filter_data: its input `data` is no longer declared by the draft.
-  server.validate = { valid: false, errors: [REFUSAL], draftRefusals: [] };
+  server.validate = { valid: false, errors: [REFUSAL], refusals: [REFUSAL_ENTRY], draftRefusals: [] };
   await page.getByRole('button', { name: 'Validate' }).click();
   const refused = node(NODE_FILTER).locator('.node-footer').getByTestId('node-refused');
   await expect(refused).toHaveText('⚠ refused · 1 issue');
-  await expect(refused).toHaveAttribute('title', REFUSAL);
+  await expect(refused).toHaveAttribute('title', REFUSAL_WORDS);
   await expect.poll(() => node(NODE_FILTER).evaluate(el => (el as HTMLElement).style.getPropertyValue('--dash-color')))
     .toBe('var(--status-failed)');
-  await expect(page.getByTestId('inspector-refusals').locator('li')).toHaveText([REFUSAL]);
+  await expect(page.getByTestId('inspector-refusals').locator('li')).toHaveText([REFUSAL_WORDS]);
+  await expect(page.getByTestId('inspector-refusals').locator('.refusal-mention')).toHaveText(['normalize']);
   // The fix may be in the pipeline or in the method's files (this one offers
   // both), so the hint points at both instead of only "here".
   await expect(page.getByTestId('inspector-refusals').locator('.refusal-hint')).toHaveText(
     'Fix it in the pipeline, or in the method\'s files if the message says so, then Validate or Run again.');
-  await expect(page.getByTestId('pipeline-error-banner').locator('li')).toHaveText([REFUSAL]);
+  // The banner's line: filter_data's label as a button, then the same words.
+  await expect(page.getByTestId('pipeline-error-banner').locator('li')).toHaveText([`filter_data ${REFUSAL_WORDS}`]);
   await expect(page.getByTestId('pipeline-error-banner').locator('.pe-hint')).toHaveText(
     'Fix each issue in the pipeline, or in the method\'s files if it says so, then click Validate again.');
   // The footer's hover text is the browser's own tooltip, which a screenshot

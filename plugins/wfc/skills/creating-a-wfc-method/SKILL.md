@@ -32,7 +32,7 @@ If the env the user names lacks something the script needs, say so now; the env 
 
 **When you register an env.** Say how long it takes before starting: a conda env from Windows or macOS takes a few minutes when it is small (about 5 minutes) and longer when it is large, most of it solving the env again for Linux and building its image (in 0.8.0b2 and earlier, 30 to 60 minutes). Start it in the background and write the method folder meanwhile. A small uv env takes about a minute: run that one in the foreground. Use the env the user already has, and never modify it: they use it for other things. When it lacks `wfc-client`, make a copy with `wfc-client` added and register the copy under a project-specific name (`<project>-<env>`); for conda, build the copy from the packages the env asked for, pinned to their installed versions (`conda env export -n <env> --from-history`, `conda list -n <env>`), not with `conda create --clone`, whose copy wfc refuses on Windows and macOS. Only for a new env, recommend pixi (wfc reads `pixi.lock` directly and skips the solve when it includes `linux-64`), or for Python-only work a uv project (**using-wfc**, "Setting up a project", has the commands that make one). While it builds, follow `wfc register-env`'s own output; when it prints phase lines, a heartbeat line means it is still working. After an interrupted registration (a restart, Ctrl-C, a killed shell), run `wfc list-envs`; when its footer reports leftovers and `wfc prune-envs --help` works (it doesn't exist in 0.8.0b2), suggest `wfc prune-envs`, which lists what it would remove and asks first; pass `--yes` only after the user says yes. Never give the user raw Docker commands.
 
-The **using-wfc** skill lists 0.8.1's known issues (`--dry-run` of an installed env, envs named alike in two projects, steps that read several runs through references, and others) with their workarounds; check it when something fails in a way this skill doesn't explain.
+The **using-wfc** skill lists 0.9.0b1's known issues (`--dry-run` of an installed env, envs named alike in two projects, steps that read several runs through references, and others) with their workarounds; check it when something fails in a way this skill doesn't explain.
 
 ## 2. Write the method folder, then show it
 
@@ -76,6 +76,8 @@ def filter_data(ctx):
 if __name__ == "__main__":
     wfc.run()
 ```
+
+A user who works in notebooks can keep the script as `# %%` cells: the one `.py` file opens as a notebook in VS Code, or in JupyterLab when the env has `jupytext`, and it is still the script `wfc try` runs. `wfc jupyter --method <folder> --module <module> --sample <sample>` opens the folder with the step's inputs and parameters set.
 
 The env needs `wfc-client` installed. For R or bash, follow the docs page `reference/method-script-contract.html` (and `how-to/write-an-r-method.html`), which passes inputs and parameters in environment variables.
 

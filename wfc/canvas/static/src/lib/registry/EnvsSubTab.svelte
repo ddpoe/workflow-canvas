@@ -2,9 +2,14 @@
   import { fetchEnvs, fetchEnvPackages } from './api.js';
   import type { EnvRegistry, EnvRow, PackagesResponse, RegistryState } from './api.js';
   import { kindColor } from '../shared/slotColor.js';
-  import EnvCliPointer from './EnvCliPointer.svelte';
-
-  let { visible = true, filter = '' }: { visible?: boolean; filter?: string } = $props();
+  let { visible = true, filter = '', reload = 0, onRegister = undefined }: {
+    visible?: boolean;
+    filter?: string;
+    /** Bumped when an env was registered: the list reloads. */
+    reload?: number;
+    /** Opens the env dialog, from the empty tab's button. */
+    onRegister?: () => void;
+  } = $props();
 
   let envs = $state<EnvRow[]>([]);
   let loadError = $state<string | null>(null);
@@ -30,6 +35,7 @@
   }
 
   $effect(() => {
+    void reload;
     if (visible) void refresh();
   });
 
@@ -153,7 +159,9 @@
     <div class="empty">Loading…</div>
   {:else if filteredEnvs.length === 0}
     <div class="empty">No envs registered.
-      {#if filter.trim() === ''}<div class="pointer-inline"><EnvCliPointer /></div>{/if}</div>
+      {#if filter.trim() === '' && onRegister}<div class="pointer-inline">
+        <button type="button" class="register-btn" data-testid="envs-empty-register" onclick={onRegister}>Register an env…</button>
+      </div>{/if}</div>
   {:else}
     <div class="body">
       <table class="reg-table">
@@ -354,6 +362,10 @@
 
   .empty-pkgs { font-size: 11.5px; }
   .pointer-inline { margin-top: 16px; }
+  .register-btn {
+    background: var(--accent); border: 1px solid var(--accent); color: white; font-size: 12.5px;
+    padding: 5px 12px; border-radius: 4px; cursor: pointer;
+  }
 
   .pkg-list {
     display: flex;

@@ -5,14 +5,15 @@
   import { undo, redo } from './undo.js';
   import {
     exportPipeline,
-    loadPipeline,
+    loadIntoCanvas,
+    tidyCanvas,
     confirmReplaceIfDirty,
-    checkRunningBlock,
     canvasPipelineId,
   } from './pipeline.js';
+  import { fitPipelineRequest } from '../shared/uiState.js';
   import { dispatchUserStop } from '../machines/root.js';
   import { requestRun, blockedReasons } from './lockFlow.js';
-  import { validatePipeline } from '../machines/services.js';
+  import { validatePipeline, verdictItems } from '../machines/services.js';
   import ArchiveBadge from './ArchiveBadge.svelte';
   import VersionLabel from '../about/VersionLabel.svelte';
   import { refreshDrafts } from './drafts.js';
@@ -54,16 +55,12 @@
       if (!file) return;
       const text = await file.text();
       const pipeline: PipelineJSON = JSON.parse(text);
-      // The Toolbar JSON upload goes through the same running-block +
-      // dirty-confirm gates as the History tab's reload actions: block
-      // first, then confirm dirty. The block reads the canvas-level
-      // pipelineId, so an upload cannot replace a canvas whose pipeline
-      // is still running.
-      if (await checkRunningBlock(get(canvasPipelineId))) return;
+      // The Toolbar JSON upload asks before replacing a canvas with nodes,
+      // as the History tab's loads do, and is one undo step. A canvas whose
+      // pipeline is still running may be replaced: the notice says so.
       const targetName = pipeline.name || file.name;
       if (!(await confirmReplaceIfDirty(targetName))) return;
-      pushState();
-      loadPipeline(pipeline);
+      loadIntoCanvas(pipeline);
       // Uploaded JSON is treated as a fresh canvas — the file format
       // (PipelineJSON in shared/types.ts) carries no pipeline_id field,
       // and even when the upload happens to be the same shape as a
@@ -84,18 +81,19 @@
     try {
       const result = await validatePipeline(pipeline);
       // A refusal naming a node shows on it and in the Inspector.
-      showRefusals(refusalsByNode(result.errors ?? [], result.draftRefusals ?? []));
+      showRefusals(refusalsByNode(result.refusals ?? []));
       if (result.valid) {
         // Clear any stale error banner; confirm via transient toast so the
         // user gets feedback without a blocking modal.
         setPipelineError(null);
         showFlash('Workflow is valid!', 'success');
       } else {
-        // `errors` already holds each draft refusal's message.
+        // One line per refusal, each carrying the node it names: the
+        // banner shows that node's label and selects it on a click.
         setPipelineError({
           kind: 'not_found',
           message: 'Validation errors:',
-          items: result.errors ?? [],
+          items: verdictItems(result),
           hint: "Fix each issue in the pipeline, or in the method's files if it says so, then click Validate again.",
         });
       }
@@ -114,9 +112,14 @@
     edges.set([]);
     clearRunState();
     // Clear the canvas-level pipelineId — a cleared canvas has no
-    // submitted-pipeline identity, so the running-block gate
-    // should not fire on subsequent imports until a new submit happens.
+    // submitted-pipeline identity, so a later load names no pipeline as
+    // still running until a new submit happens.
     canvasPipelineId.set(null);
+  }
+
+  /** Lay out every node by depth, as one undo step, and bring it into view. */
+  function doTidy() {
+    if (tidyCanvas()) fitPipelineRequest.set(true);
   }
 
   /**
@@ -153,6 +156,8 @@
       <button class="btn btn-run" onclick={doRun} disabled={runDisabled || runBlocked}
         title={runBlocked ? ['Blocked:', ...$blockedReasons].join('\n') : ''}>&#9654; Run{#if hasDraft} <small class="draft-mode-note">· draft mode</small>{/if}</button>
     {/if}
+    <button class="btn btn-muted" onclick={doTidy} disabled={$nodes.length === 0}
+      title="Lay out every node in pipeline order (Ctrl+Z undoes it)">Tidy</button>
     <button class="btn btn-muted" onclick={doClear}>Clear</button>
     <button class="btn btn-muted" onclick={undo} title="Undo (Ctrl+Z)">&#8630;</button>
     <button class="btn btn-muted" onclick={redo} title="Redo (Ctrl+Y)">&#8631;</button>
@@ -226,6 +231,7 @@
     cursor: pointer;
   }
   .btn:hover { background: var(--border); }
+  .btn-muted:disabled { color: var(--text-muted); cursor: not-allowed; background: var(--bg-header); }
   .btn-run { background: var(--status-ok); color: white; font-weight: 600; padding: 6px 12px; }
   .btn-run:disabled { background: #2e2e32; color: var(--text-muted); cursor: not-allowed; }
   .btn-stop { background: var(--status-failed); color: white; font-weight: 600; }

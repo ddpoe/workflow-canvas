@@ -180,12 +180,13 @@ class TestCLIRoutesThroughProjectRoot:
     def test_restore_sample_creates_sentinel_under_project_root(
         self, tmp_path, monkeypatch
     ):
-        """After a successful restore, wfc.storage.restore_sample must touch
-        ``<project_root>/.wfc/workspace/samples/<name>/.sample_ready`` so the Snakemake
-        rule's declared output appears. The parent directory must be created
-        if missing (init doesn't materialize .wfc/workspace/samples/<name>/ eagerly).
+        """After a successful restore in a pipeline, wfc.storage.restore_sample
+        must touch the pipeline's own restore marker
+        (``<project_root>/.wfc/runs/pipelines/<id>/samples/<name>/.sample_ready``)
+        so the Snakemake rule's declared output appears. The parent directory
+        must be created if missing.
 
-        Writing the sentinel here, from the resolved project root, keeps it
+        Writing the marker here, from the resolved project root, keeps it
         independent of the shell rule's cwd, which Windows UNC cmd.exe
         rewrites."""
         from wfc.persistence import Sample, get_session
@@ -205,8 +206,10 @@ class TestCLIRoutesThroughProjectRoot:
             session.commit()
 
         from wfc import layout
-        expected_sentinel = layout.sample_ready_sentinel(proj, "sample_sentinel")
-        foreign_sentinel = layout.sample_ready_sentinel(foreign, "sample_sentinel")
+        expected_sentinel = layout.pipeline_sample_ready_marker(
+            proj, "pipe-x", "sample_sentinel")
+        foreign_sentinel = layout.pipeline_sample_ready_marker(
+            foreign, "pipe-x", "sample_sentinel")
         assert not expected_sentinel.exists()
         assert not expected_sentinel.parent.exists(), (
             "parent dir must not pre-exist — restore_sample is required to mkparents"
@@ -214,7 +217,7 @@ class TestCLIRoutesThroughProjectRoot:
 
         stub_cache_writers(monkeypatch,
                            restore_from_cache=lambda *a, **k: True)
-        restore_sample(name="sample_sentinel")
+        restore_sample(name="sample_sentinel", pipeline_id="pipe-x")
 
         assert expected_sentinel.exists(), (
             f"sentinel not created at expected path {expected_sentinel}"

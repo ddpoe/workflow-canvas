@@ -176,6 +176,49 @@ def test_text_and_json_previews_announce_every_cut(
         assert reason in body["reason"]
 
 
+KB = 1024
+#: 100 rows of ~1 KB under a header: ~100 KB, past a 64 KB read.
+WIDE_ROWS = b"id,blob\n" + b"".join(b"%d," % i + b"y" * 1000 + b"\n" for i in range(100))
+#: Valid JSON of ~100 KB: parsed whole by default, past a 64 KB cap.
+JSON_MID = json.dumps([{"k": i, "v": "x" * 40} for i in range(2000)]).encode()
+
+
+@pytest.mark.parametrize(
+    "name, content, kind, reason",
+    [
+        pytest.param("mid.log", TEXT_BIG, "text", "showing the first 64 KB of 1.2 MB",
+                     id="text"),
+        pytest.param("mid.json", JSON_MID, "text", "JSON over 64 KB is shown as text",
+                     id="json"),
+        pytest.param("wide.csv", WIDE_ROWS, "table", "only the rows in the first 64 KB",
+                     id="table"),
+    ],
+)
+@workflow(purpose="A caller's maxBytes lowers the preview's byte caps (the view tool's "
+                  "64 KB): text and JSON come back cut to it, a table reads no more of "
+                  "the file, and each says what it cut; with no maxBytes the caps hold")
+def test_max_bytes_caps_every_preview_and_says_so(canvas_client, preview_run, name,
+                                                   content, kind, reason):
+    assert len(content) > 64 * KB
+    run_id = preview_run({name: content})
+
+    capped = _preview(canvas_client, run_id, name, maxBytes=64 * KB)
+    whole = _preview(canvas_client, run_id, name)
+
+    assert capped["kind"] == kind
+    assert capped["truncated"] is True
+    assert reason in capped["reason"]
+    assert 0 < capped["shown_bytes"] <= 64 * KB
+    if kind == "text":
+        assert capped["text"] == content[:capped["shown_bytes"]].decode()
+    else:
+        assert 0 < len(capped["table"]["rows"]) < len(whole["table"]["rows"])
+    assert whole["shown_bytes"] > 64 * KB
+    resp = canvas_client.get(f"/api/wfc/run/{run_id}/preview/out/{name}",
+                             params={"maxBytes": 0})
+    assert resp.status_code == 422 and resp.json()["kind"] == "invalid_request", resp.text
+
+
 @workflow(purpose="A file no preview answers for (an image, a download-only file) is "
                   "refused with a reason")
 def test_preview_refuses_a_kind_it_does_not_answer_for(canvas_client, preview_run):
@@ -184,7 +227,7 @@ def test_preview_refuses_a_kind_it_does_not_answer_for(canvas_client, preview_ru
     for name in ("plot.tif", "cells.parquet"):
         resp = canvas_client.get(f"/api/wfc/run/{run_id}/preview/out/{name}")
         assert resp.status_code == 415, resp.text
-        assert name in resp.json()["detail"]
+        assert name in resp.json()["message"]
 
 
 @pytest.mark.parametrize(
@@ -208,11 +251,11 @@ def test_the_artifact_routes_refuse_an_invalid_config_with_its_fix(
                   "image/out/rows.csv", "image-info/out/rows.csv"):
         resp = canvas_client.get(f"/api/wfc/run/{run_id}/{route}")
         assert resp.status_code == 409, (route, resp.text)
-        assert named in resp.json()["detail"], route
+        assert named in resp.json()["message"], route
     for route in ("export-artifacts", "preview-artifacts"):
         resp = canvas_client.post(f"/api/wfc/{route}", json={"run_ids": [run_id]})
         assert resp.status_code == 409, (route, resp.text)
-        assert named in resp.json()["detail"], route
+        assert named in resp.json()["message"], route
 
 
 class _CountingStream(io.BytesIO):

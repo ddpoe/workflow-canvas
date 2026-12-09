@@ -38,6 +38,7 @@ from wfc.execution import (
     cancel_recorded_pipeline,
     close_out_pipeline,
     judge_liveness,
+    KillOutcome,
     kill_process_tree,
     pipeline_status,
     probe_process,
@@ -46,11 +47,11 @@ from wfc.execution import (
 from wfc.execution.pipeline_record import (
     ENTRY_POINT_CANVAS,
     ENTRY_POINT_CLI,
-    ProcessIdentity,
-    process_identity,
+    PipelineRecordError,
     record_engine,
     write_pipeline_record,
 )
+from wfc.storage.lock_file import ProcessIdentity, process_identity
 from wfc.persistence import InUseRecord, Run, get_session
 
 A, G, R, U = (ProcessState.ALIVE, ProcessState.GONE, ProcessState.REUSED,
@@ -156,14 +157,14 @@ def test_a_process_tree_is_killed_only_when_its_identity_matches(processes):
     live = processes()
     identity = process_identity(live.pid)
 
-    assert kill_process_tree(ProcessIdentity(live.pid, identity.created - 1000)) is False
+    assert kill_process_tree(ProcessIdentity(live.pid, identity.created - 1000)) is KillOutcome.NOT_RUNNING
     assert live.poll() is None, "a reused pid is never killed"
-    assert kill_process_tree(None) is False
+    assert kill_process_tree(None) is KillOutcome.NOT_RUNNING
 
-    assert kill_process_tree(identity) is True
+    assert kill_process_tree(identity) is KillOutcome.KILLED
     assert live.wait(timeout=10) is not None
     wait_until_gone(live.pid)
-    assert kill_process_tree(identity) is False
+    assert kill_process_tree(identity) is KillOutcome.NOT_RUNNING
 
 
 # --------------------------------------------------------------------------
@@ -378,6 +379,72 @@ def test_a_cancel_with_the_owner_alive_leaves_the_walk_to_the_owner(git_project,
     assert read_pipeline_record(project.root, pid) is None
 
 
+@workflow(purpose="An engine whose identity cannot be written into the pipeline "
+                  "record, even after the write is tried again, is stopped and "
+                  "the pipeline refused with PipelineRecordError naming why: "
+                  "no engine is left running where a cancel from another "
+                  "process could not find it")
+def test_an_engine_that_cannot_be_put_on_record_is_stopped_and_the_pipeline_refused(
+        git_project, monkeypatch, processes):
+    from wfc.execution import run_pipeline
+
+    pid = "recover-engine-unrecorded"
+    project = build_project(_chain(pid), root=git_project, monkeypatch=monkeypatch)
+    engine = processes()
+
+    gen_patch, popen_patch = mocked_snakemake(1)
+    proc = popen_patch.kwargs["return_value"]
+    proc.pid = engine.pid
+    # The engine runs until something stops it; a wait that times out fails
+    # the test with the engine still running.
+    proc.wait.side_effect = lambda *a, **k: (engine.wait(timeout=10), 1)[1]
+    refused = fakes.refuse_engine_record(monkeypatch)
+    fakes.stub_docker_image_inspect(monkeypatch, _IMAGE_PRESENT)
+    with gen_patch, popen_patch, pytest.raises(PipelineRecordError) as raised:
+        run_pipeline(pipeline_path=str(project.pipeline_json),
+                     project_root=str(project.root), pipeline_id=pid)
+
+    assert len(refused) == 3, "the write was tried three times"
+    assert engine.poll() is not None, "the engine was stopped"
+    assert f"could not record the engine (pid {engine.pid})" in str(raised.value)
+    assert "the pipeline was stopped" in str(raised.value)
+    assert {r.status for r in _rows(pid)} <= {"cancelled", "failed"}
+    assert read_pipeline_record(project.root, pid) is None
+
+
+@workflow(purpose="An engine whose first write onto the pipeline record fails "
+                  "and whose second lands runs on, named in the record, and "
+                  "the pipeline ends as its engine does")
+def test_an_engine_put_on_record_at_the_second_try_runs_on(git_project, monkeypatch,
+                                                           processes):
+    from wfc.execution import run_pipeline
+
+    pid = "recover-engine-recorded-late"
+    project = build_project(_chain(pid), root=git_project, monkeypatch=monkeypatch)
+    engine = processes()
+    seen = {}
+
+    def look_while_the_engine_runs():
+        seen["alive"] = engine.poll() is None
+        seen["record"] = read_pipeline_record(project.root, pid)
+        return 1
+
+    gen_patch, popen_patch = mocked_snakemake(1)
+    proc = popen_patch.kwargs["return_value"]
+    proc.pid = engine.pid
+    proc.wait.side_effect = lambda *a, **k: look_while_the_engine_runs()
+    refused = fakes.refuse_engine_record(monkeypatch, times=1)
+    fakes.stub_docker_image_inspect(monkeypatch, _IMAGE_PRESENT)
+    with gen_patch, popen_patch, pytest.raises(RuntimeError) as raised:
+        run_pipeline(pipeline_path=str(project.pipeline_json),
+                     project_root=str(project.root), pipeline_id=pid)
+
+    assert len(refused) == 1
+    assert not isinstance(raised.value, PipelineRecordError)
+    assert seen["alive"], "the engine was left running"
+    assert seen["record"].engine == process_identity(engine.pid)
+
+
 @workflow(purpose="Cancelling a pipeline whose owner is gone kills its engine, "
                   "cancels its running row for the user, then walks with user, "
                   "releases and removes the record itself; a second cancel is "
@@ -559,7 +626,7 @@ def test_a_lock_file_left_by_a_gone_process_is_taken_over(tmp_path, processes):
     import json
     import os
 
-    from wfc.execution.pipeline_record import hold_lock_file
+    from wfc.storage.lock_file import hold_lock_file
 
     lock = tmp_path / "close-out.lock"
     lock.write_text(json.dumps(_ended(processes).to_json()), encoding="utf-8")
@@ -573,7 +640,7 @@ def test_a_release_refused_while_a_waiter_reads_the_lock_still_removes_it(
         tmp_path, monkeypatch):
     """Windows refuses to remove a file a waiter has open (WinError 32); the
     release retries, so the lock never stays behind naming a holder that left."""
-    from wfc.execution.pipeline_record import hold_lock_file
+    from wfc.storage.lock_file import hold_lock_file
 
     lock = tmp_path / "close-out.lock"
     refused = fakes.refuse_path_unlink_once(monkeypatch, lock)
@@ -590,7 +657,7 @@ def test_a_stale_lock_is_removed_by_one_waiter_and_never_once_retaken(
     import json
     import os
 
-    from wfc.execution.pipeline_record import _take_over_stale_lock, _this_process
+    from wfc.storage.lock_file import _take_over_stale_lock, _this_process
 
     lock = tmp_path / "close-out.lock"
     guard = tmp_path / "close-out.lock.takeover"
@@ -625,7 +692,7 @@ def test_a_waiter_behind_another_waiters_takeover_sleeps_until_it_leaves(
     import json
     import threading
 
-    from wfc.execution.pipeline_record import _LOCK_POLL_SECONDS, hold_lock_file
+    from wfc.storage.lock_file import _LOCK_POLL_SECONDS, hold_lock_file
 
     lock = tmp_path / "close-out.lock"
     guard = tmp_path / "close-out.lock.takeover"
@@ -662,7 +729,7 @@ def test_a_stale_takeover_is_claimed_before_removal_and_a_fresh_one_is_kept(
     import json
     import os
 
-    from wfc.execution.pipeline_record import (
+    from wfc.storage.lock_file import (
         _UNNAMED_LOCK_STALE_SECONDS,
         _take_over_stale_lock,
         _this_process,

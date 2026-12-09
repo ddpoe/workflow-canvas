@@ -15,7 +15,7 @@ import pytest
 
 from tests.fixtures.fakes import (
     always_busy_socket,
-    fake_subprocess_run,
+    stub_dev_loop_launch,
     stub_docker_image_inspect,
 )
 
@@ -77,32 +77,26 @@ def test_jupyter_port_autopicks_when_default_occupied(tmp_project, monkeypatch):
 
         captured_argv: list[list[str]] = []
 
-        class _FakeResult:
-            returncode = 0
-
-        def _fake_run(argv, check=False):  # noqa: ARG001
-            captured_argv.append(list(argv))
-            return _FakeResult()
-
         # The daemon holds the image, so the run-time rule runs it as it is
-        # and the only subprocess left is the docker run launch.
+        # and the only launch left is JupyterLab's docker run.
         stub_docker_image_inspect(monkeypatch, f"sha256:{VALID_DIGEST}")
-        fake_subprocess_run(monkeypatch, _fake_run)
+        stub_dev_loop_launch(monkeypatch, lambda argv: captured_argv.append(list(argv)) or 0)
         from wfc.environments import dev_loop
-        rc = dev_loop.jupyter("image-io")
+        rc = dev_loop.jupyter("image-io", open_browser=False)
 
         assert rc == 0
-        assert captured_argv, "subprocess.run was not invoked"
+        assert captured_argv, "the launch was not invoked"
         argv = captured_argv[0]
 
-        # The -p flag must be present and map <resolved>:8888.
+        # The -p flag must be present and map 127.0.0.1:<resolved>:8888.
         assert "-p" in argv, f"missing -p flag in argv: {argv}"
         p_idx = argv.index("-p")
         mapping = argv[p_idx + 1]
-        assert mapping.endswith(":8888"), (
-            f"port mapping must forward to container 8888, got {mapping}"
+        address, host_port, container_port = mapping.split(":")
+        assert (address, container_port) == ("127.0.0.1", "8888"), (
+            f"port mapping must publish on 127.0.0.1 and forward to 8888, got {mapping}"
         )
-        resolved = int(mapping.split(":")[0])
+        resolved = int(host_port)
 
         # The resolved host port must NOT be 8888 (occupied) and MUST NOT
         # be 8000 (hard-skipped). It must fall in the autopick range.

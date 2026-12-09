@@ -1,4 +1,4 @@
-<!-- generated from pm_mvp::docs/consumer/reference/cli-cache-export @ a656f5007f95; do not edit -->
+<!-- generated from pm_mvp::docs/consumer/reference/cli-cache-export @ 92ab4830710b; do not edit -->
 
 # Cache and Export Commands
 
@@ -48,6 +48,23 @@ Push everything the archive does not hold yet (outputs, samples, environments an
    :func: build_parser
    :prog: wfc
    :path: cache push
+   :nodescription:
+   :noepilog:
+   :nodefault:
+```
+
+### wfc cache pull
+
+`wfc cache pull --sample NAME [--sample NAME ...]` or `wfc cache pull --run RUN [--slot SLOT]`. Bring samples or a run's outputs here from the archive and print their paths. An entry only in the archive is pulled; one already here is used as it is. Every requested entry is made local before any path is printed: an entry that cannot be (it was never pushed, or it changed and was never pushed) is refused with the reason, and nothing is printed on stdout.
+
+stdout carries only paths: one line for one entry, and a `name<TAB>path` line each for several `--sample` or for `--run` without `--slot`. A sample's path is its read copy. `--run` takes a run id or a draft string and answers what `wfc export --run RUN --slot SLOT --path` answers. The paths are read-only; for a run's output, `wfc export --dest` makes a writable copy. A note saying so goes to stderr.
+
+```{eval-rst}
+.. argparse::
+   :module: wfc.cli
+   :func: build_parser
+   :prog: wfc
+   :path: cache pull
    :nodescription:
    :noepilog:
    :nodefault:

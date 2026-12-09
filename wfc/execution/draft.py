@@ -15,7 +15,7 @@ draft".
 
 ``draft-run.json``::
 
-    {"module": "<draft's module>", "method": "<draft's method>",
+    {"format": 1, "module": "<draft's module>", "method": "<draft's method>",
      "pipeline_id": "<pipeline>", "pipeline_name": "<name>" | null,
      "started_at": "<ISO 8601 UTC>", "folder": "<method folder>",
      "snapshot": {"<path>": [<size>, <mtime_ns>]},
@@ -29,6 +29,14 @@ draft".
 
 A draft run from another pipeline replaces the stored one: the record and
 every result folder go before the new run's first step is written.
+
+wfc-client's reader reads this file too, from a notebook on the host or in
+a session (``wfc_client.reader``), and refuses a ``format`` it does not
+know. A change to the record's shape bumps :data:`DRAFT_RUN_FORMAT`; a new
+record is written with it, and an existing record keeps the one it has. A
+record with no ``format`` (written before the field) is format 1. Every
+write replaces the file whole (:func:`_write_record`), so a reader finds
+the old record or the new one.
 
 A step's ``process`` names the process that ran it (``wfc try`` itself, or a
 pipeline's run-step process) by Execution's :class:`ProcessIdentity`, written
@@ -45,7 +53,6 @@ import json
 import os
 import shutil
 import sys
-import time
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -58,8 +65,8 @@ from axiom_annotations import AutoStep, Step, task, workflow
 from .. import layout
 from ..persistence import project_root as get_project_root
 from ..storage import retry_while_held, write_file
+from ..storage.lock_file import ProcessIdentity, hold_lock_file, process_identity
 from .composer import PipelineDocumentError
-from .pipeline_record import ProcessIdentity, process_identity
 
 #: Where every draft string starts.
 DRAFT_REF_PREFIX = "draft:"
@@ -67,8 +74,9 @@ DRAFT_REF_PREFIX = "draft:"
 DRAFT_REF_FORM = "draft:<module>.<method>/<node>@<sample>"
 #: The pin a pipeline node runs its method's draft under.
 _DRAFT_PIN = "draft"
-#: Seconds a writer waits for the store's lock before taking a stale one.
-_LOCK_STALE_SECONDS = 30.0
+#: The shape of ``draft-run.json`` a new record is written in; wfc-client
+#: refuses a format it does not know.
+DRAFT_RUN_FORMAT = 1
 
 
 class DraftRefError(ValueError):
@@ -154,27 +162,13 @@ def _now() -> str:
 def _store_lock(path: Path):
     """Hold the draft run's lock file (one writer at a time, across processes).
 
-    On Windows, creating the lock while its last holder is still removing it
-    is refused with ``PermissionError``; that is a held lock too, waited out
-    like one that exists.
+    Storage's lock file, beside the record: a writer waits while the holder
+    it names lives, and takes it over once that holder is gone.
     """
     lock = path.with_name(path.name + ".lock")
     lock.parent.mkdir(parents=True, exist_ok=True)
-    started = time.monotonic()
-    while True:
-        try:
-            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            break
-        except (FileExistsError, PermissionError):
-            if time.monotonic() - started > _LOCK_STALE_SECONDS:
-                retry_while_held(lambda: lock.unlink(missing_ok=True))
-                started = time.monotonic()
-            time.sleep(0.02)
-    try:
+    with hold_lock_file(lock):
         yield
-    finally:
-        os.close(fd)
-        retry_while_held(lambda: lock.unlink(missing_ok=True))
 
 
 def _read_record(path: Path, *, strict: bool = False) -> dict | None:
@@ -496,6 +490,72 @@ def end_running_draft_steps(pipeline_id: str, *, status: str, message: str,
     return ended
 
 
+@task(purpose="Write a cancelled entry, with the walk's reason, for each "
+              "draft-mode step a pipeline never reached, into its owning "
+              "draft's draft-run.json, only when that draft's stored draft run "
+              "is this pipeline's",
+      inputs="pipeline id; each unreached step's owning draft and its fields "
+             "(node, sample, variant, module, method, version, params, cancel "
+             "reason, error message)",
+      outputs="the number of entries written",
+      critical="Another pipeline's draft run (or none) is never written to; a "
+               "step that already has an entry (running, ended) is left as it "
+               "is, so a second close-out writes nothing more")
+def cancel_unreached_draft_steps(
+        pipeline_id: str,
+        unreached: Iterable[tuple[tuple[str, str], Mapping[str, Any]]], *,
+        root: Path | str | None = None) -> int:
+    """Record the draft-mode steps a pipeline never reached as cancelled.
+
+    Each entry has the shape :func:`run_draft_step` writes, never started
+    (``started_at`` and ``process`` null), finished now.
+
+    Args:
+        pipeline_id: The pipeline that ended.
+        unreached: ``((owning module, owning method), fields)`` per step;
+            ``fields`` holds ``node_id``, ``sample``, ``variant``, ``module``,
+            ``method``, ``version``, ``params``, ``cancel_reason`` and
+            ``error_message``.
+        root: The project root; the resolved one when omitted.
+
+    Returns:
+        How many entries were written.
+    """
+    root = Path(root) if root is not None else get_project_root()
+    by_owner: dict[tuple[str, str], list[Mapping[str, Any]]] = {}
+    for owner, fields in unreached:
+        by_owner.setdefault(owner, []).append(fields)
+    written = 0
+    for (module, method), steps in by_owner.items():
+        path = layout.draft_run_path(root, module, method)
+        with _store_lock(path):
+            record = _read_record(path, strict=True)
+            if record is None or record.get("pipeline_id") != pipeline_id:
+                continue
+            stored = record.setdefault("steps", {})
+            finished = _now()
+            changed = False
+            for fields in steps:
+                node_id, sample = str(fields["node_id"]), str(fields["sample"])
+                if sample in (stored.get(node_id) or {}):
+                    continue
+                stored.setdefault(node_id, {})[sample] = {
+                    "node_id": node_id, "sample": sample,
+                    "variant": fields.get("variant"), "module": fields.get("module"),
+                    "method": fields.get("method"), "version": fields.get("version"),
+                    "params": dict(fields.get("params") or {}), "inputs": [],
+                    "status": "cancelled", "error_message": fields.get("error_message"),
+                    "cancel_reason": fields.get("cancel_reason"),
+                    "started_at": None, "finished_at": finished, "outputs": {},
+                    "metrics": {}, "size": 0, DRAFT_STEP_PROCESS_KEY: None,
+                }
+                changed = True
+                written += 1
+            if changed:
+                _write_record(path, record)
+    return written
+
+
 class DraftInProgressError(DraftRefError):
     """A draft's draft run is still in progress in another pipeline (d-12)."""
 
@@ -671,6 +731,7 @@ def record_draft_step(module: str, method: str, *, pipeline_id: str,
             _clear_results(module, method, root)
             pointer = read_draft(module, method, root)
             record = {
+                "format": DRAFT_RUN_FORMAT,
                 "module": module, "method": method, "pipeline_id": pipeline_id,
                 "pipeline_name": pipeline_name, "started_at": _now(),
                 "folder": str(pointer.folder) if pointer else None,
@@ -1348,15 +1409,16 @@ def _draft_refusals(node_id: str, module: str, method: str, reread: Any, root: P
         progress, no selected script, an env that is
         not registered or cannot be made runnable.
     """
+    from ..contracts.refusal import refusal_about
     from ..environments import EnvNotRunnableError, ensure_runnable
     from ..registration import snapshot_selected_script
     from .node_env import resolve_node_env
 
     qualified = qualified_draft(module, method)
-    head = f"node '{node_id}'"
 
     def invalid(text: str, reasons: tuple[str, ...] = ()) -> DraftNodeRefusal:
-        return DraftNodeRefusal(node_id, qualified, DRAFT_INVALID, f"{head}: {text}",
+        return DraftNodeRefusal(node_id, qualified, DRAFT_INVALID,
+                                refusal_about(node_id, text, noun="node"),
                                 reasons or (text,))
 
     found: list[DraftNodeRefusal] = []
@@ -1369,7 +1431,7 @@ def _draft_refusals(node_id: str, module: str, method: str, reread: Any, root: P
     if busy is not None:
         record = read_draft_run(module, method, root) or {}
         found.append(DraftNodeRefusal(
-            node_id, qualified, DRAFT_IN_USE, f"{head}: {busy}",
+            node_id, qualified, DRAFT_IN_USE, refusal_about(node_id, busy, noun="node"),
             pipeline_id=str(record.get("pipeline_id") or "") or None,
             pipeline_name=record.get("pipeline_name")))
     if not reread.check.ok:
@@ -1434,6 +1496,7 @@ def preflight_drafts(document: dict, root: Path | str | None = None, *,
     Raises:
         DraftLaunchRefusedError: Every reason any draft cannot run.
     """
+    from ..contracts.refusal import refusal_about
     from ..graph import (
         is_draft_node,
         link_slot_errors,
@@ -1467,8 +1530,9 @@ def preflight_drafts(document: dict, root: Path | str | None = None, *,
             except (DraftNotFoundError, DraftRefusedError, ValueError) as exc:
                 why = str(exc)
         if why is not None:
-            refusals.append(DraftNodeRefusal(node_id, qualified, DRAFT_INVALID,
-                                             f"node '{node_id}': {why}", (why,)))
+            refusals.append(DraftNodeRefusal(
+                node_id, qualified, DRAFT_INVALID,
+                refusal_about(node_id, why, noun="node"), (why,)))
             continue
         口 = Step(step_num=1.2, name="The check, the run in progress and the env",
                  purpose="Any ✗ refuses naming the check; a declared helper "

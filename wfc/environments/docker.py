@@ -33,6 +33,8 @@ Functions:
 - :func:`repo_digest` — the ``RepoDigests`` entry for one repository: the
   registry digest a byo registration records for an image outside
   ``local/``.
+- :func:`bridge_gateway` — the default bridge network's gateway address,
+  where a session's read service listens on Linux.
 - :func:`pull` — ``docker pull <ref>``. Only used on the BYO branch when
   the image is not already present in the local daemon.
 - :func:`local_image_ref` — the first of several references the daemon holds.
@@ -345,8 +347,17 @@ def build(dockerfile_dir: str | Path, tag: str | None,
           labels: dict[str, str] | None = None, *,
           sink: Callable[[str], None] | None = None,
           target: str | None = None,
-          output_dir: str | Path | None = None) -> None:
+          output_dir: str | Path | None = None,
+          stop: threading.Event | None = None,
+          spinner: bool | None = None) -> None:
     """Run ``docker build -t <tag> <dockerfile_dir>`` with BuildKit on.
+
+    *stop* is a Ctrl-C from another thread (the canvas's cancel): once it is
+    set, the client is ended as a Ctrl-C ends it (the interrupt to its group,
+    the bounded wait, then the tree) and :class:`BuildInterruptedError` is
+    raised. *spinner* ``False`` keeps the spinner and the closing line off
+    even on a terminal (under the server, or with ``--verbose``); ``None``
+    shows them on a terminal only.
 
     Each of *labels* becomes a ``--label key=value`` flag, so the image
     carries it without the Dockerfile changing. A label is image metadata:
@@ -411,6 +422,10 @@ def build(dockerfile_dir: str | Path, tag: str | None,
         target: The stage to build, for a build to *output_dir*.
         output_dir: The host directory the *target* stage's files are
             written into; no image is made.
+        stop: Set from another thread to end the build as a Ctrl-C does
+            (above); :class:`BuildInterruptedError` is raised.
+        spinner: ``False`` keeps the spinner and the closing line off;
+            ``None`` shows them on a terminal only (above).
 
     Raises:
         ValueError: If the call asks for neither an image (*tag* alone) nor
@@ -481,7 +496,7 @@ def build(dockerfile_dir: str | Path, tag: str | None,
 
     # Single in-place spinner line on a TTY ("building environment — step
     # 3/7 (1m 12s)"); complete silence otherwise (CI / piped logs).
-    show_spinner = sys.stderr.isatty()
+    show_spinner = spinner is not False and sys.stderr.isatty()
     frames = "|/-\\"
     start = time.monotonic()
     frame = 0
@@ -489,6 +504,9 @@ def build(dockerfile_dir: str | Path, tag: str | None,
     try:
         reader.start()
         while proc.poll() is None:
+            if stop is not None and stop.is_set():
+                # A stop from another thread ends the build as Ctrl-C does.
+                raise KeyboardInterrupt
             if show_spinner:
                 step = latest_step[0]
                 step_txt = f" — step {step[0]}/{step[1]}" if step else ""
@@ -628,6 +646,38 @@ def docker_server_version() -> str | None:
     if proc.returncode != 0 or not version:
         return None
     return version
+
+
+@task(purpose="Ask Docker the gateway address of its default bridge network: "
+              "the host address a Linux container reaches; None when docker is "
+              "missing, the daemon does not answer, or it names no IPv4 gateway")
+def bridge_gateway() -> str | None:
+    """Return the default bridge network's IPv4 gateway, or ``None``.
+
+    Runs ``docker network inspect bridge`` for each IPAM config's gateway,
+    bounded by :data:`DOCKER_QUERY_TIMEOUT_S`, and returns the first IPv4
+    one. Never raises: no answer means a session has no host address.
+
+    Returns:
+        The gateway address (e.g. ``"172.17.0.1"``), or ``None``.
+    """
+    import ipaddress
+
+    try:
+        proc = _run_docker(["network", "inspect", "bridge", "--format",
+                            "{{range .IPAM.Config}}{{.Gateway}} {{end}}"],
+                           timeout=DOCKER_QUERY_TIMEOUT_S)
+    except (DockerTimeoutError, OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    for word in (proc.stdout or "").split():
+        try:
+            if ipaddress.ip_address(word).version == 4:
+                return word
+        except ValueError:
+            continue
+    return None
 
 
 def _inspect_failure(ref: str, proc: subprocess.CompletedProcess[str]) -> RuntimeError:

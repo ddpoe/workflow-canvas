@@ -27,7 +27,7 @@ import type { PipelineSummary, WfcRun } from '../historyApi';
 function mkSummary(
   s: Pick<PipelineSummary, 'pipelineId' | 'status'> & Partial<PipelineSummary>,
 ): PipelineSummary {
-  return { draftMode: false, draftStepCount: 0, draftSteps: [], drafts: [], ...s };
+  return { draftMode: false, done: 0, draftStepCount: 0, draftSteps: [], drafts: [], ...s };
 }
 
 function mkRun(partial: Partial<WfcRun>): WfcRun {

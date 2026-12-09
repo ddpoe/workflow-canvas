@@ -516,6 +516,81 @@ def _docker_start_hint() -> str:
     return "Start the Docker daemon (e.g. `sudo systemctl start docker`), then try again."
 
 
+#: How every surface opens a refusal for a run-requirement that is not ready.
+NOT_READY_OPENING = "This project isn't ready to run"
+
+#: Where every not-ready refusal points for the whole picture.
+DOCTOR_POINTER = "Run `wfc doctor` to see all run-readiness checks."
+
+
+def not_ready_message(check: CheckResult) -> str:
+    """The sentence a refusal of a not-ready run-requirement opens with.
+
+    One wording on every surface: the terminal (``wfc register-env``,
+    ``run-pipeline``), the run route, and the env builds the canvas starts.
+
+    Args:
+        check: A failing :class:`CheckResult` (``docker`` or ``git``).
+
+    Returns:
+        ``This project isn't ready to run — <what the probe found>``.
+    """
+    return f"{NOT_READY_OPENING} — {check.message}"
+
+
+def not_ready_hint(check: CheckResult) -> str:
+    """What to do about a not-ready run-requirement: its fix, then ``wfc doctor``.
+
+    Args:
+        check: A failing :class:`CheckResult`.
+
+    Returns:
+        The probe's fix (when it has one) and :data:`DOCTOR_POINTER`, as one
+        line.
+    """
+    return " ".join(part for part in (check.fix_hint, DOCTOR_POINTER) if part)
+
+
+def not_ready_text(check: CheckResult, *, one_line: bool = False) -> str:
+    """The whole refusal of a not-ready run-requirement, as a surface prints it.
+
+    Args:
+        check: A failing :class:`CheckResult`.
+        one_line: Join the parts with spaces (a refusal message a dialog or an
+            agent reads) instead of the terminal's three lines.
+
+    Returns:
+        :func:`not_ready_message`, the probe's fix and :data:`DOCTOR_POINTER`:
+        on the terminal one per line, the fix indented.
+    """
+    if one_line:
+        return f"{not_ready_message(check)} {not_ready_hint(check)}"
+    lines = [not_ready_message(check)]
+    if check.fix_hint:
+        lines.append(f"  {check.fix_hint}")
+    lines.append(DOCTOR_POINTER)
+    return "\n".join(lines)
+
+
+def docker_not_ready(*, one_line: bool = False) -> str | None:
+    """Ask Docker whether it is ready; say why not, in the one wording.
+
+    The gate ``wfc register-env``, ``run-pipeline`` and the canvas's env
+    builds ask before any Docker work.
+
+    Args:
+        one_line: As :func:`not_ready_text`.
+
+    Returns:
+        :func:`not_ready_text` of a failing :func:`check_docker`, or ``None``
+        when Docker is ready.
+    """
+    check = check_docker()
+    if check.status != "fail":
+        return None
+    return not_ready_text(check, one_line=one_line)
+
+
 # =============================================================================
 # Env images: the registry, the versions that cannot run, the container's
 # binds, the leftovers
@@ -1202,12 +1277,60 @@ def check_leftovers(project_dir: Path | str | None = None) -> CheckResult:
     return CheckResult(name="leftovers", status="ok", message=message + ".")
 
 
+def check_sessions(project_dir: Path | str | None = None) -> CheckResult:
+    """Report the project's sessions whose wfc command has ended.
+
+    ``wfc doctor``'s sessions row, from Environments' listing
+    (:func:`wfc.environments.list_sessions`). A disconnected session is a
+    ``warn`` giving their number and naming ``wfc sessions`` and
+    ``wfc close-sessions --disconnected``; connected sessions never warn;
+    none disconnected is ``ok``; sessions that cannot be listed are ``ok``
+    and say they were not checked. Never ``fail``.
+
+    Args:
+        project_dir: Root directory of the wfc project.  Defaults to the
+            resolved project root (see :func:`default_project_dir`).
+
+    Returns:
+        A :class:`CheckResult` named ``"sessions"``.
+    """
+    proj = Path(project_dir).resolve() if project_dir is not None else default_project_dir()
+    from ..environments import ContainerQueryError, list_sessions
+    from ..persistence import read_config
+
+    try:
+        read_config(proj)
+    except FileNotFoundError:
+        return _no_project("sessions")
+    except ValueError:
+        pass
+    try:
+        sessions = list_sessions(proj)
+    except ContainerQueryError as exc:
+        return CheckResult(name="sessions", status="ok",
+                           message=f"Sessions not checked: {str(exc).rstrip('.')}.")
+    count = sum(1 for s in sessions if s.disconnected)
+    if not count:
+        return CheckResult(name="sessions", status="ok", message="No session is disconnected.")
+    if count == 1:
+        message = "1 session disconnected (its wfc command has ended)."
+        them = "it"
+    else:
+        message = f"{count} sessions disconnected (their wfc commands have ended)."
+        them = "them"
+    return CheckResult(
+        name="sessions", status="warn", message=message,
+        fix_hint=f"Run `wfc sessions` to see {them} and `wfc close-sessions "
+                 f"--disconnected` to close {them}.")
+
+
 def env_image_checks(project_dir: Path | str | None = None) -> list[CheckResult]:
-    """Run the registry, runnable-versions, container-bind and leftovers rows, in order.
+    """Run the registry, runnable-versions, container-bind, leftovers and sessions rows, in order.
 
     Not part of :func:`run_all_checks`: ``wfc doctor`` prints these after it.
-    The registry, versions and leftovers rows only warn; the bind row fails
-    when a step's container would see the project or the cache empty.
+    The registry, versions, leftovers and sessions rows only warn; the bind
+    row fails when a step's container would see the project or the cache
+    empty.
 
     Args:
         project_dir: Root directory of the wfc project.  Defaults to the
@@ -1215,10 +1338,11 @@ def env_image_checks(project_dir: Path | str | None = None) -> list[CheckResult]
 
     Returns:
         ``[check_registry(...), check_runnable_versions(...),
-        check_container_binds(...), check_leftovers(...)]``.
+        check_container_binds(...), check_leftovers(...), check_sessions(...)]``.
     """
     return [check_registry(project_dir), check_runnable_versions(project_dir),
-            check_container_binds(project_dir), check_leftovers(project_dir)]
+            check_container_binds(project_dir), check_leftovers(project_dir),
+            check_sessions(project_dir)]
 
 
 # =============================================================================
@@ -1635,7 +1759,8 @@ def check_views(project_dir: Path | str | None = None) -> CheckResult:
     if not copies:
         tiers = ", ".join(f"{p.target}: {p.tier}" for p in probes)
         return CheckResult(name="views", status="ok",
-                           message=f"Restored samples and checkouts are links to the "
+                           message=f"Restored samples, sample read copies and "
+                                   f"checkouts are links to the "
                                    f"cache ({tiers}).")
     where = "; ".join(f"{p.target} ({p.directory}): {p.reason}" for p in copies)
     return CheckResult(

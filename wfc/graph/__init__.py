@@ -61,6 +61,8 @@ from .validation import (
     link_slot_errors,
     link_target_slot,
     nameless_link_errors,
+    unnamed_output_errors,
+    unnamed_output_refusal,
     unwired_input_errors,
     validate_structure,
 )
@@ -71,6 +73,8 @@ __all__ = [
     "link_inputs",
     "link_name_errors",
     "link_slot_errors",
+    "unnamed_output_errors",
+    "unnamed_output_refusal",
     "links_named_by_slot",
     "link_target_slot",
     "unwired_input_errors",

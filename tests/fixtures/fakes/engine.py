@@ -20,6 +20,14 @@ from axiom_annotations import task
 
 from ._entry import fake
 
+#: The pid the faked engine process reports: one no process can have on any
+#: system (Linux pids stay below 2**22, macOS's below 100000, and a Windows
+#: pid is a multiple of 4). A bare MagicMock's pid reads as 1 -- init on
+#: Linux, launchd on macOS -- so cancelling a faked engine would terminate
+#: pid 1's whole tree: every process the user may signal, the CI runner's
+#: own included.
+NO_SUCH_PID = 2**22 + 7
+
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from tests.harness.observe import TargetRun
 
@@ -200,6 +208,7 @@ def mocked_snakemake(returncode: int):
         ``(generate_snakefile_patch, popen_patch)``, to be entered together.
     """
     fake_proc = MagicMock()
+    fake_proc.pid = NO_SUCH_PID
     fake_proc.wait.return_value = returncode
     fake_proc.returncode = returncode
     return (
@@ -240,6 +249,7 @@ def fake_engine_process(*, returncode: int = 0, launch=None,
         mock whose ``call_args`` carries the launch's argv and kwargs.
     """
     proc = MagicMock()
+    proc.pid = NO_SUCH_PID
     proc.wait.return_value = returncode
     proc.returncode = returncode
     real_popen = _sp.Popen
@@ -307,9 +317,10 @@ def _engine_lock_folder(root: Path | str) -> Path:
               "relative to the project root with forward slashes, in the "
               "platform's line ends; for a pipeline of wfc's, the sentinel "
               "path of each of its targets (Layout's run_sentinel_relpath, "
-              "which carries the pipeline's id) and each sample's restore "
-              "marker, which carries none; for any other workflow, the paths "
-              "the test gives",
+              "which carries the pipeline's id) and the pipeline's own "
+              "restore marker for each sample (Layout's "
+              "pipeline_sample_ready_relpath), which is not a target's "
+              "sentinel; for any other workflow, the paths the test gives",
     not_proven="that the engine writes these files, or these paths into them",
     backed_by="pm_mvp::tests.integration.test_run_after_cancel::"
               "test_a_run_after_a_cancelled_pipeline_starts_and_completes",
@@ -347,7 +358,8 @@ def leave_engine_lock(root: Path | str, pipeline_id: str | None = None, *,
     else:
         sentinels = [layout.run_sentinel_relpath(pipeline_id, n, s, "default")
                      for n in nodes for s in samples]
-        markers = [layout.sample_ready_sentinel_relpath(s) for s in samples]
+        markers = [layout.pipeline_sample_ready_relpath(pipeline_id, s)
+                   for s in samples]
         reads = sentinels + markers
         writes = sentinels + (markers if restores else [])
     folder = _engine_lock_folder(root)
@@ -918,6 +930,57 @@ def deny_process_kill(monkeypatch) -> None:
 
     monkeypatch.setattr(psutil.Process, "terminate", _denied)
     monkeypatch.setattr(psutil.Process, "kill", _denied)
+
+
+@fake(
+    boundary="pathlib.Path.write_text of the pipeline record's temporary file, "
+             "for a record that names an engine -- the write that puts a "
+             "started engine's identity on record",
+    preserves="everything else: the record's first write (no engine yet), "
+              "its lock, the read before the write, the temporary file's "
+              "clean-up and the PipelineRecordError the store raises; every "
+              "other file's real write; what the record held before stays on "
+              "disk",
+    not_proven="that a real refusal raises exactly the PermissionError the "
+               "replacement raises",
+    backed_by="undrivable: the record's first write must land and a later "
+              "write of the same file in the same directory fail, which no "
+              "permission change produces the same way on every platform",
+)
+def refuse_engine_record(monkeypatch, *, times: int | None = None) -> list[str]:
+    """Refuse the pipeline record's writes that put an engine on record.
+
+    Args:
+        monkeypatch: An active ``pytest.MonkeyPatch``.
+        times: How many such writes are refused before the rest land; None
+            refuses every one.
+
+    Returns:
+        The paths of the refused writes, filled as they are refused.
+    """
+    import json as _json
+    import pathlib
+
+    from wfc import layout
+
+    real = pathlib.Path.write_text
+    refused: list[str] = []
+    prefix = f"{layout.PIPELINE_RECORD_FILENAME}."
+
+    def write_text(self, data, *args, **kwargs):
+        if (self.name.startswith(prefix) and self.name.endswith(".tmp")
+                and (times is None or len(refused) < times)):
+            try:
+                engine = _json.loads(data).get("engine")
+            except (ValueError, AttributeError):
+                engine = None
+            if engine is not None:
+                refused.append(str(self))
+                raise PermissionError(13, "Permission denied", str(self))
+        return real(self, data, *args, **kwargs)
+
+    monkeypatch.setattr(pathlib.Path, "write_text", write_text)
+    return refused
 
 
 @fake(

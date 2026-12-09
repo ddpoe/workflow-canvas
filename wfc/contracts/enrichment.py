@@ -28,6 +28,7 @@ from typing import Any
 from axiom_annotations import Step, task
 
 from .param_check import filled_params, normalized_params
+from .refusal import refusal_about
 from .slots import output_slot_filename, validate_output_slot_type
 
 #: Node types that carry no method and pass through without enrichment.
@@ -56,14 +57,33 @@ class MethodNotFoundError(ValueError):
         self.node_id = node_id
         self.qualified = qualified
         self.module, _, self.method = qualified.partition(".")
-        super().__init__(
-            f"Node '{node_id}': method '{qualified}' is not registered, so wfc "
-            f"cannot say what the node runs. Register it with `wfc "
-            f"register-method`, or name a registered module and method."
-        )
+        super().__init__(refusal_about(
+            node_id,
+            f"method '{qualified}' is not registered, so wfc cannot say what "
+            f"the node runs. Register it with `wfc register-method`, or name a "
+            f"registered module and method."))
 
 
 def version_refusal(node: Mapping[str, Any], entry: Mapping[str, Any]) -> str | None:
+    """Why a method node cannot run the version it names, as a refusal about the node.
+
+    ``_version_refusal_words``, with the node's id beside the words.
+
+    Args:
+        node: The method node (``id``, ``module``, ``method``, ``version``).
+        entry: The node's method's contract-map entry.
+
+    Returns:
+        The ``Refusal``, or ``None`` when the node can run.
+    """
+    rest = _version_refusal_words(node, entry)
+    if rest is None:
+        return None
+    qualified = f"{node.get('module') or ''}.{node.get('method') or ''}"
+    return refusal_about(node.get("id"), rest, method=qualified)
+
+
+def _version_refusal_words(node: Mapping[str, Any], entry: Mapping[str, Any]) -> str | None:
     """Why a method node cannot run the version it names, by its contract-map entry.
 
     The one wording of a version refusal, which enrichment raises and the
@@ -85,15 +105,14 @@ def version_refusal(node: Mapping[str, Any], entry: Mapping[str, Any]) -> str | 
         entry: The node's method's contract-map entry.
 
     Returns:
-        The refusal naming the node and its ``module.method``, or ``None``
-        when the node can run.
+        The refusal's words after its opening ``Node '<id>' (<module.method>): ``
+        (``version_refusal`` adds it), or ``None`` when the node can run.
     """
     qualified = f"{node.get('module') or ''}.{node.get('method') or ''}"
-    head = f"Node '{node.get('id')}' ({qualified})"
     pin = node.get("version") or None
     if pin is None:
         if entry.get("draft_only"):
-            return (f"{head}: {qualified} is a DRAFT method with no registered "
+            return (f"{qualified} is a DRAFT method with no registered "
                     f"version, so the node has no version to run. Pick DRAFT as "
                     f"the node's version to run the draft, or register the draft "
                     f"(Register in the Registry's Drafts group) to run v1.")
@@ -101,12 +120,12 @@ def version_refusal(node: Mapping[str, Any], entry: Mapping[str, Any]) -> str | 
     chosen = version_entry(entry, pin)
     if pin == DRAFT_PIN:
         if chosen is None:
-            return (f"{head}: the node runs its method's draft, but {qualified} "
+            return (f"the node runs its method's draft, but {qualified} "
                     f"has no draft. Add one (\"+ Draft from folder…\" in the "
                     f"Registry, or `wfc try`), or pick a registered version.")
         return None
     if chosen is None:
-        return f"{head}: pinned version {pin} is not a version of the method"
+        return f"pinned version {pin} is not a version of the method"
     return None
 
 
@@ -166,8 +185,9 @@ def resolve_node_version(
     chosen = version_entry(entry, pin)
     if chosen is None:
         # version_refusal refuses such a pin above; this keeps the contract typed.
-        raise ValueError(f"Node '{node.get('id')}' ({qualified}): pinned version "
-                         f"{pin} is not a version of the method")
+        raise ValueError(refusal_about(
+            node.get("id"), f"pinned version {pin} is not a version of the method",
+            method=qualified))
     return (pin or entry.get("version")), chosen
 
 

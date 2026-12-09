@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import os
-from pathlib import Path
-
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter
 from pydantic import BaseModel
 
+from ... import layout
 from .. import state
+from ..refusals import NoProjectError, refuse
 from ..state import _require_provider, _server_project_root
 from ..wfc_provider import WfcProvider
 
@@ -24,27 +23,6 @@ class WfcConfig(BaseModel):
 # =============================================================================
 
 
-def _names_served_project(requested: str, served: Path) -> bool:
-    """True when ``requested`` names the project this server serves.
-
-    Compared as resolved paths, case-folded where the platform folds case, so
-    a relative spelling, a trailing separator or a different case on Windows
-    still names the served project.
-
-    Args:
-        requested: The project path a caller named, in any spelling.
-        served: The served project's root.
-
-    Returns:
-        Whether both paths resolve to the same directory.
-    """
-    try:
-        resolved = Path(requested).resolve()
-    except (OSError, RuntimeError):
-        return False
-    return os.path.normcase(str(resolved)) == os.path.normcase(str(served.resolve()))
-
-
 @router.post("/api/wfc/load")
 def load_wfc_data(config: WfcConfig):
     """Reload the history provider for the project this canvas serves.
@@ -55,10 +33,10 @@ def load_wfc_data(config: WfcConfig):
     serving its project, and the message says to start a canvas in the other.
     """
     served = _server_project_root()
-    if not _names_served_project(config.project_root, served):
-        raise HTTPException(
-            status_code=409,
-            detail=(
+    if not layout.same_path(config.project_root, served):
+        raise refuse(
+            409, "conflict",
+            (
                 f"This canvas serves the project at {served}. To work with "
                 f"{config.project_root}, start a canvas there (run `wfc canvas` "
                 f"from inside that project)."
@@ -75,9 +53,9 @@ def load_wfc_data(config: WfcConfig):
             "runs": len(state._wfc_provider.get_all_runs()),
         }
     except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise refuse(404, "not_found", str(exc)) from exc
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        raise refuse(500, "load_failed", str(exc)) from exc
 
 
 @router.post("/api/wfc/refresh")
@@ -93,7 +71,7 @@ def refresh_wfc_data():
             "runs": len(prov.get_all_runs()),
         }
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        raise refuse(500, "load_failed", str(exc)) from exc
 
 
 # =============================================================================
@@ -101,12 +79,38 @@ def refresh_wfc_data():
 # =============================================================================
 
 
-@router.get("/api/wfc/status")
+class WfcStatus(BaseModel):
+    """Whether a project is loaded, and the project this canvas serves."""
+
+    loaded: bool
+    #: The loaded provider's project; None when none is loaded.
+    path: str | None
+    #: The project the server serves; None when none resolves. wfc-mcp
+    #: reads it to tell whose canvas answered.
+    projectRoot: str | None
+    #: The loaded project's module count; absent when none is loaded.
+    modules: int | None = None
+    #: The loaded project's run count; absent when none is loaded.
+    runs: int | None = None
+
+
+@router.get("/api/wfc/status", response_model=WfcStatus,
+            response_model_exclude_unset=True)
 def get_wfc_status():
+    """Whether a project is loaded, and the project this canvas serves.
+
+    ``projectRoot`` is the server's project (None when none resolves), so a
+    caller that found the canvas by its address can tell whose it is.
+    """
+    try:
+        project_root: str | None = str(state._server_project_root())
+    except NoProjectError:
+        project_root = None
     if state._wfc_provider is None:
-        return {"loaded": False, "path": None}
+        return {"loaded": False, "path": None, "projectRoot": project_root}
     return {
         "loaded": True,
+        "projectRoot": project_root,
         "path": str(state._wfc_provider.project_root),
         "modules": len(state._wfc_provider.get_modules()),
         "runs": len(state._wfc_provider.get_all_runs()),

@@ -58,6 +58,10 @@ _BASE = Version(INSTALLED)
 NEWER = f"{_BASE.major}.{_BASE.minor}.{_BASE.micro + 1}"
 #: A release older than the installed one.
 OLDER = "0.0.1"
+#: An older install that would be offered the installed version: a stable
+#: install is never offered a pre-release, so it is one itself when the
+#: installed wfc is a pre-release.
+UPGRADED_FROM = "0.0.1b1" if _BASE.is_prerelease else OLDER
 LINE = f"A newer wfc is out: {NEWER} — wfc doctor for details\n"
 #: Noon on the user's own clock, and noon the day after.
 NOON = datetime(2026, 11, 24, 12).timestamp()
@@ -154,9 +158,10 @@ def test_a_command_prints_the_update_line_once_a_day_until_the_upgrade(
     口 = Step(step_num=4, name="The installed wfc is the offered one",
              purpose="A cached answer that offered this version to an older "
                      "install prints nothing here, on a day with no line yet")
-    _check(monkeypatch, tmp_path / "home-upgraded", OLDER, INSTALLED, installed=OLDER)
+    _check(monkeypatch, tmp_path / "home-upgraded", UPGRADED_FROM, INSTALLED,
+           installed=UPGRADED_FROM)
     assert release.update_notice_due(
-        OLDER, check=True, prereleases=None,
+        UPGRADED_FROM, check=True, prereleases=None,
         path=layout.update_check_path(Path.home()),
         notice_path=layout.update_notice_path(Path.home())) == INSTALLED
     assert _run(capsys, ["list-samples"]) == (0, listing, "")
@@ -208,6 +213,7 @@ NEVER_PRINTED = {
     "stderr is not a terminal": (_not_a_terminal, None),
     "--json": (["list-samples", "--json"], None),
     "export --path": (["export", "--run", "999999", "--slot", "out", "--path"], None),
+    "cache pull": (["cache", "pull", "--sample", "no-such-sample"], None),
     "run-step": (_run_step, None),
     "restore-sample": (_restore_sample, None),
     "fail_pipeline": (["fail_pipeline", "--pipeline-id", "no-such-pipeline"], None),

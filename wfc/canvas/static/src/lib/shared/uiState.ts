@@ -11,18 +11,31 @@ import { writable } from 'svelte/store';
 
 // 'switch-watch': the canvas is watching one running pipeline and the user
 // asked to watch another; `currentName` keeps running, `targetName` is shown.
-export type ConfirmDialogVariant = 'dirty-confirm' | 'running-block' | 'switch-watch';
+export type ConfirmDialogVariant = 'dirty-confirm' | 'switch-watch';
 
 export interface ConfirmDialogRequest {
   variant: ConfirmDialogVariant;
   currentName?: string;
   targetName?: string;
-  runningPipelineLabel?: string;
   /** Resolved with `true` for Confirm, `false` for Cancel. */
   resolve: (proceed: boolean) => void;
 }
 
 export const confirmDialogState = writable<ConfirmDialogRequest | null>(null);
+
+/** A pipeline still running, by id, with the name to show for it. */
+export interface RunningPipeline {
+  pipelineId: string;
+  label: string;
+}
+
+/**
+ * The still-running notice. A load over a pipeline that is still running
+ * sets it to that pipeline; App.svelte shows the notice, with Watch in
+ * Canvas and Ctrl+Z as the ways back, until it is dismissed or the next
+ * load replaces it. Null shows nothing.
+ */
+export const stillRunningNotice = writable<RunningPipeline | null>(null);
 
 export interface GraftToastRequest {
   message: string;

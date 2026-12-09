@@ -6,13 +6,14 @@ serializes the user's data bytes. ``save_artifact(name, path)`` records a
 path; ``log_metric(name, value)`` records a scalar; at exit ``_finalize()``
 writes a single ``_wfc_results.json`` manifest the host reads.
 
-Pure stdlib: only ``json``, ``os``, ``pathlib``, ``sys``. No wfc / pandas /
-sqlmodel imports, and no ``method.yaml`` read: the declared names arrive in
-``WFC_DECLARED_NAMES``.
+Pure stdlib: only ``html``, ``json``, ``os``, ``pathlib``, ``sys``. No wfc /
+pandas / sqlmodel imports, and no ``method.yaml`` read: the declared names
+arrive in ``WFC_DECLARED_NAMES``.
 """
 
 from __future__ import annotations
 
+import html
 import json
 import os
 import sys
@@ -22,6 +23,19 @@ from typing import Any
 
 # Filename of the single results channel (outputs + metrics) the host reads.
 RESULTS_FILENAME = "_wfc_results.json"
+
+# The WFC_RUN_ID wfc gives a session's step variables (`wfc jupyter --method`
+# and its kin): a placeholder, never a recorded run.
+_SESSION_RUN_ID = "session"
+
+
+def _shown_input(value: Path | list[Path] | None) -> str:
+    """Render one input's value for the display, without touching the note."""
+    if value is None:
+        return "None"
+    if isinstance(value, list):
+        return "[" + ", ".join(os.fspath(p) for p in value) + "]"
+    return os.fspath(value)
 
 
 class InputPath(type(Path())):  # type: ignore[misc]
@@ -105,12 +119,16 @@ class RunContext:
         run_dir_env = os.environ.get("WFC_RUN_DIR")
         if not run_dir_env:
             raise RuntimeError(
-                "WFC_RUN_DIR is not set. wfc-client methods must be launched "
-                "by `wfc run-step`, which sets WFC_RUN_DIR / WFC_INPUT_PATHS / "
-                "WFC_PARAMS before running your script."
+                "WFC_RUN_DIR is not set, so this script was not started as a "
+                "wfc step. RunContext() reads the variables wfc sets for a step "
+                "(WFC_RUN_DIR, WFC_INPUT_PATHS, WFC_PARAMS): `wfc run-step` sets "
+                "them when it runs the step, and `wfc jupyter --method <folder>` "
+                "(or `wfc shell --method <folder>`) sets them for a session over "
+                "the method's inputs."
             )
         self.run_dir = Path(run_dir_env).resolve()
         self.params = json.loads(os.environ.get("WFC_PARAMS", "{}"))
+        self._run_id = os.environ.get("WFC_RUN_ID") or None
 
         self._input_paths = json.loads(os.environ.get("WFC_INPUT_PATHS", "{}"))
         # The method's declared names; absent when an older wfc started the
@@ -185,6 +203,67 @@ class RunContext:
         single._wfc_slot = slot_name
         single._wfc_noted = self._noted_inputs
         return single
+
+    @property
+    def inputs(self) -> dict[str, Path | list[Path] | None]:
+        """Every input, mapped to what :meth:`input` returns for it.
+
+        Reading it writes nothing to the step log. An input that takes one
+        file but received several, which :meth:`input` refuses, shows the
+        list of what arrived.
+
+        Returns:
+            ``{name: value}`` over the inputs declared in ``method.yaml``,
+            each a path, a list of paths, or ``None``. When wfc sends no
+            declared names (an older wfc started the step), every input
+            that arrived, each as a list.
+        """
+        if self._declared is None:
+            return {name: [Path(p) for p in paths]
+                    for name, paths in self._input_paths.items()}
+        shown: dict[str, Path | list[Path] | None] = {}
+        for name in self._declared.get("inputs") or {}:
+            try:
+                shown[name] = self.input(name)
+            except RuntimeError:
+                shown[name] = [Path(p) for p in self._input_paths.get(name, [])]
+        return shown
+
+    def _heading(self) -> str:
+        """The display's first line: the run, or that a session is none."""
+        if self._run_id == _SESSION_RUN_ID:
+            return "RunContext: a session, not a recorded run"
+        if self._run_id:
+            return f"RunContext: run {self._run_id}"
+        return "RunContext"
+
+    def _display_rows(self) -> list[tuple[str, str, str]]:
+        """``(kind, name, value)`` rows for the run folder, inputs and params."""
+        rows = [("run folder", "", str(self.run_dir))]
+        for name, value in self.inputs.items():
+            rows.append(("input", name, _shown_input(value)))
+        for name, param in self.params.items():
+            rows.append(("param", str(name), json.dumps(param, default=str)))
+        return rows
+
+    def __repr__(self) -> str:
+        lines = [self._heading(), f"  run folder: {self.run_dir}"]
+        display_rows = self._display_rows()
+        for label, kind in (("inputs", "input"), ("params", "param")):
+            rows = [(n, v) for k, n, v in display_rows if k == kind]
+            lines.append(f"  {label}:" + ("" if rows else " none"))
+            lines.extend(f"    {n}: {v}" for n, v in rows)
+        return "\n".join(lines)
+
+    def _repr_html_(self) -> str:
+        """The same facts as ``repr(ctx)``, as one HTML table (Jupyter's display)."""
+        cells = "".join(
+            f"<tr><td>{html.escape(kind)}</td><td>{html.escape(name)}</td>"
+            f"<td><code>{html.escape(value)}</code></td></tr>"
+            for kind, name, value in self._display_rows()
+        )
+        return (f"<table><caption>{html.escape(self._heading())}</caption>"
+                f"<tbody>{cells}</tbody></table>")
 
     def save_artifact(self, name: str, source_path: str | os.PathLike[str]) -> None:
         """Record a file you have written as the output ``name``.

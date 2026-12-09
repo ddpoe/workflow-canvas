@@ -21,8 +21,10 @@ Bind-mount layout is fixed and the same for Docker and Apptainer:
   - ``<dvc_cache_dir>:/dvc-cache`` -- the DVC content-addressed cache, so
     input paths that point into the cache resolve inside the container.
 
-Nothing else is mounted. The container sees a minimal, well-defined view
-of the host filesystem.
+A step's container gets nothing else. A dev-loop session may add its own
+folders (a method folder, a notebook folder) as extra rows of the same
+mount table, never as a bind of its own. The container sees a minimal,
+well-defined view of the host filesystem.
 
 GPU plumbing:
 
@@ -116,7 +118,9 @@ def accepts_read_only_binds(backend: str) -> bool:
 
 def _rendered_mounts(backend: str, project_root: str | Path,
                      dvc_cache_dir: str | Path,
-                     code_copy: str | Path | None) -> tuple[layout.Mount, ...]:
+                     code_copy: str | Path | None,
+                     extra_mounts: Sequence[layout.Mount] = ()
+                     ) -> tuple[layout.Mount, ...]:
     """Layout's mount table as *backend* binds it.
 
     A backend that accepts read-only binds renders the table as it is; one
@@ -127,11 +131,14 @@ def _rendered_mounts(backend: str, project_root: str | Path,
         project_root: The project root.
         dvc_cache_dir: The DVC cache directory.
         code_copy: The run's extracted code copy, or ``None``.
+        extra_mounts: A session's extra rows (Layout's ``extra``), bound
+            after the table's own; empty for a step.
 
     Returns:
         The rows to render, in bind order.
     """
-    table = layout.mount_table(project_root, dvc_cache_dir, code_copy=code_copy)
+    table = layout.mount_table(project_root, dvc_cache_dir, code_copy=code_copy,
+                               extra=extra_mounts)
     if accepts_read_only_binds(backend):
         return table
     return tuple(replace(m, read_only=False) for m in table)
@@ -165,8 +172,9 @@ _LABEL_FLAG = "--label"
 
 @task(purpose="Assemble the docker run argv — --pull never, image ref, project + "
               "DVC-cache bind mounts, the run's code copy bound read-only when "
-              "Docker declares read-only binds, the labels given (whose the "
-              "container is), --user uid:gid, optional --gpus")
+              "Docker declares read-only binds, a session's extra rows of the "
+              "same mount table, the labels given (whose the container is), "
+              "--user uid:gid, optional --gpus")
 def build_docker_command(
     image_ref: str,
     project_root: str | Path,
@@ -178,6 +186,7 @@ def build_docker_command(
     gpus: bool = False,
     code_copy: str | Path | None = None,
     labels: Mapping[str, str] | None = None,
+    extra_mounts: Sequence[layout.Mount] = (),
 ) -> list[str]:
     """Assemble the ``docker run --rm --user <uid>:<gid> ...`` argv.
 
@@ -228,6 +237,10 @@ def build_docker_command(
             :func:`wfc.environments.containers.container_labels`), one
             ``--label name=value`` each, in the order given; ``None`` gives
             none. They say whose the container is, so a stop finds it.
+        extra_mounts: A dev-loop session's extra rows (its method folder,
+            its notebook folder), rows of Layout's mount table bound after
+            the others, one ``-v`` each; empty for a step, whose argv is then
+            exactly the shape above.
 
     Returns:
         argv list ready to pass to :func:`wfc.execution.dispatch._run_method_subprocess`.
@@ -241,7 +254,8 @@ def build_docker_command(
         cmd.extend([_LABEL_FLAG, f"{name}={value}"])
     cmd.extend(["--user", f"{uid}:{gid}"])
     cmd.extend(docker_bind_flags(
-        _rendered_mounts("docker", project_root, dvc_cache_dir, code_copy)))
+        _rendered_mounts("docker", project_root, dvc_cache_dir, code_copy,
+                         extra_mounts)))
     if gpus:
         cmd.extend(["--gpus", "all"])
     cmd.append(image_ref)
@@ -285,6 +299,7 @@ def build_apptainer_command(
     *,
     gpus: bool = False,
     code_copy: str | Path | None = None,
+    extra_mounts: Sequence[layout.Mount] = (),
 ) -> list[str]:
     """Assemble the ``apptainer exec --bind ... docker://<ref> ...`` argv.
 
@@ -311,12 +326,15 @@ def build_apptainer_command(
         code_copy: The run's extracted code copy, bound last at its own
             ``/work`` path, read-only when Apptainer declares read-only
             binds; ``None`` binds no copy.
+        extra_mounts: Extra rows of Layout's mount table, bound after the
+            others, one ``--bind`` each; empty by default.
 
     Returns:
         argv list. **Not invoked by any caller.**
     """
     cmd: list[str] = ["apptainer", "exec"]
-    for mount in _rendered_mounts("apptainer", project_root, dvc_cache_dir, code_copy):
+    for mount in _rendered_mounts("apptainer", project_root, dvc_cache_dir, code_copy,
+                                  extra_mounts):
         cmd.extend(["--bind", layout.bind_spec(mount)])
     cmd.extend(["--pwd", layout.CONTAINER_WORKDIR])
     if gpus:

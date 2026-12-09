@@ -33,6 +33,8 @@ import {
   subscribeSSE,
   cancelJob,
   stateValueToRunStatus,
+  restoreNodeStates,
+  type BackendNodeState,
   type NodeRunValue,
 } from './services';
 import {
@@ -295,11 +297,30 @@ pipelineRunActor.start();
 //
 // Also bridges `context.jobId` (= the pipeline_id returned by
 // /api/workflow/run) into the canvas-level
-// `canvasPipelineId` store so the running-block gate sees the
-// new identity as soon as submit resolves. The store stays in sync:
+// `canvasPipelineId` store so a later load sees the canvas's
+// pipeline as soon as submit resolves. The store stays in sync:
 //   - submitting.onDone assigns context.jobId → bridge writes store
 //   - RESET clears context.jobId → bridge writes null
 let _lastBridgedJobId: string | null = null;
+// The mirror's writes, chained so they land in the order the ids changed.
+let _jobIdMirror: Promise<void> = Promise.resolve();
+
+/**
+ * Settles once every `jobId` change so far has been mirrored into
+ * `canvasPipelineId`.
+ *
+ * The mirror writes through a lazy import, so a write can land after the
+ * event that caused it has returned. A caller that sets `canvasPipelineId`
+ * itself after sending the machine an event (Open in Canvas) waits for this
+ * first, or the late write would overwrite its own.
+ *
+ * Returns:
+ *     A promise that settles when the mirror has caught up.
+ */
+export function jobIdMirrorSettled(): Promise<void> {
+  return _jobIdMirror;
+}
+
 pipelineRunActor.subscribe(snap => {
   const v = snap.value;
   const stateName = typeof v === 'string' ? v : Object.keys(v)[0] ?? 'idle';
@@ -320,13 +341,16 @@ pipelineRunActor.subscribe(snap => {
   const newPid = snap.context.jobId;
   if (newPid !== _lastBridgedJobId) {
     _lastBridgedJobId = newPid;
-    import('../builder/pipeline.js').then(m => {
-      m.canvasPipelineId.set(newPid);
-    }).catch(() => {});
+    _jobIdMirror = _jobIdMirror
+      .then(() => import('../builder/pipeline.js'))
+      .then(m => {
+        m.canvasPipelineId.set(newPid);
+      })
+      .catch(() => {});
   }
 });
 
-// ── Per-node bridge: actor snapshot → data.runStatus / data.runTally ──
+// ── Per-node bridge: actor snapshot → data.runStatus / runTally / clearedReason ──
 //
 // Single-source invariant: the nodeRunActor is authoritative; CustomNode's CSS-class lookup of
 // `data.runStatus` is a denormalized view of that actor, written FROM
@@ -343,20 +367,26 @@ const childSubs = new WeakMap<NodeRunActor, () => void>();
 function bridgeChildSnapshots(
   refs: Record<string, NodeRunActor>,
 ): void {
-  // Subscribe new children.
+  // Subscribe new children, and write each one's current state at once:
+  // a subscriber hears only later changes, so a node already queued
+  // (Watch) would show no mark until its first answer, and a node already
+  // in its end state (a restore) never notifies at all.
   for (const [nodeId, ref] of Object.entries(refs)) {
     if (childSubs.has(ref)) continue;
-    const sub = ref.subscribe(childSnap => {
+    const write = (childSnap: ReturnType<NodeRunActor['getSnapshot']>) => {
       try {
         updateNodeData(nodeId, {
           runStatus: stateValueToRunStatus(childSnap.value as NodeRunValue),
           runTally: childSnap.context.tally ?? childSnap.context.finalTally,
+          clearedReason: childSnap.context.clearedReason,
         });
       } catch {
         /* node may have been deleted from the canvas mid-run */
       }
-    });
+    };
+    const sub = ref.subscribe(write);
     childSubs.set(ref, () => sub.unsubscribe());
+    write(ref.getSnapshot());
   }
 }
 
@@ -382,6 +412,32 @@ export function dispatchRun(pipeline: PipelinePayload): void {
  */
 export function dispatchAttach(pipelineId: string, pipeline: PipelinePayload): void {
   pipelineRunActor.send({ type: 'ATTACH', jobId: pipelineId, pipeline });
+}
+
+/**
+ * Show an ended pipeline as it ended: the pipeline machine lands in `done`
+ * under `pipelineId`, with one node actor per method node of `pipeline`
+ * (the document just loaded onto the canvas), each put straight into the
+ * end state the status route's `nodeStates` record for it. No poller, no
+ * `running` phase, no log stream. A node with no recorded end state stays
+ * without a mark.
+ *
+ * Args:
+ *     pipelineId: The ended pipeline's id.
+ *     pipeline: The document loaded onto the canvas for it.
+ *     nodeStates: The status route's node states, keyed by node id.
+ */
+export function dispatchRestore(
+  pipelineId: string,
+  pipeline: PipelinePayload,
+  nodeStates: Record<string, BackendNodeState>,
+): void {
+  pipelineRunActor.send({
+    type: 'RESTORE',
+    jobId: pipelineId,
+    pipeline,
+    nodes: restoreNodeStates(nodeStates),
+  });
 }
 
 /**

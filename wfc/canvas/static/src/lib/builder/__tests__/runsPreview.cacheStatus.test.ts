@@ -262,7 +262,7 @@ describe('RunsPreview cache status', () => {
   it.each([
     ['a non-2xx answer', async () => ({
       ok: false, status: 500, json: async () => ({}), text: async () => 'boom',
-    } as unknown as Response), 'status 500: boom'],
+    } as unknown as Response), 'HTTP 500: boom'],
     ['a wire failure', async () => { throw new TypeError('Failed to fetch'); }, 'Failed to fetch'],
   ])('blocks every row as "cache status is unavailable" on %s, never new', async (_what, impl, why) => {
     fetchMock.mockImplementation(impl);

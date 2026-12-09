@@ -21,11 +21,11 @@
   },
   "how-to/browse-history.md": {
     "doc_id": "pm_mvp::docs/consumer/how-to/browse-history",
-    "hash": "afca16fc7104"
+    "hash": "37f56ef7e491"
   },
   "how-to/browse-the-registry.md": {
     "doc_id": "pm_mvp::docs/consumer/how-to/browse-the-registry",
-    "hash": "9da02bd66e25"
+    "hash": "2327323b977d"
   },
   "how-to/build-your-own-pipeline.md": {
     "doc_id": "pm_mvp::docs/consumer/how-to/build-your-own-pipeline",
@@ -55,9 +55,13 @@
     "doc_id": "pm_mvp::docs/consumer/how-to/cli-runs",
     "hash": "a41dd33ad0f8"
   },
+  "how-to/connect-an-agent-app.md": {
+    "doc_id": "pm_mvp::docs/consumer/how-to/connect-an-agent-app",
+    "hash": "d5bd514242c0"
+  },
   "how-to/draft-from-the-command-line.md": {
     "doc_id": "pm_mvp::docs/consumer/how-to/draft-from-the-command-line",
-    "hash": "abd3360ea3c6"
+    "hash": "5ce42dd3db1b"
   },
   "how-to/draft-in-the-canvas.md": {
     "doc_id": "pm_mvp::docs/consumer/how-to/draft-in-the-canvas",
@@ -66,6 +70,10 @@
   "how-to/fan-out-and-fan-in.md": {
     "doc_id": "pm_mvp::docs/consumer/how-to/fan-out-and-fan-in",
     "hash": "8f024cd4f4ff"
+  },
+  "how-to/open-samples-and-outputs-in-a-notebook.md": {
+    "doc_id": "pm_mvp::docs/consumer/how-to/open-samples-and-outputs-in-a-notebook",
+    "hash": "b43051d4d3ca"
   },
   "how-to/pick-columns-in-the-canvas.md": {
     "doc_id": "pm_mvp::docs/consumer/how-to/pick-columns-in-the-canvas",
@@ -89,7 +97,7 @@
   },
   "how-to/run-details.md": {
     "doc_id": "pm_mvp::docs/consumer/how-to/run-details",
-    "hash": "5eef3e85017c"
+    "hash": "9e21163e53bf"
   },
   "how-to/see-your-images-on-github.md": {
     "doc_id": "pm_mvp::docs/consumer/how-to/see-your-images-on-github",
@@ -113,7 +121,7 @@
   },
   "how-to/wire-a-pipeline.md": {
     "doc_id": "pm_mvp::docs/consumer/how-to/wire-a-pipeline",
-    "hash": "72e3083e2b3e"
+    "hash": "b0968a9790da"
   },
   "how-to/write-a-method.md": {
     "doc_id": "pm_mvp::docs/consumer/how-to/write-a-method",
@@ -133,11 +141,11 @@
   },
   "reference/cli-cache-export.md": {
     "doc_id": "pm_mvp::docs/consumer/reference/cli-cache-export",
-    "hash": "a656f5007f95"
+    "hash": "92ab4830710b"
   },
   "reference/cli-environments.md": {
     "doc_id": "pm_mvp::docs/consumer/reference/cli-environments",
-    "hash": "ba17fb148d72"
+    "hash": "796af31258c5"
   },
   "reference/cli-pipelines.md": {
     "doc_id": "pm_mvp::docs/consumer/reference/cli-pipelines",
@@ -145,7 +153,7 @@
   },
   "reference/cli-project.md": {
     "doc_id": "pm_mvp::docs/consumer/reference/cli-project",
-    "hash": "c4e620b6c28f"
+    "hash": "9cebb9bf7ef3"
   },
   "reference/cli-registration.md": {
     "doc_id": "pm_mvp::docs/consumer/reference/cli-registration",
@@ -157,7 +165,7 @@
   },
   "reference/known-issues.md": {
     "doc_id": "pm_mvp::docs/consumer/reference/known-issues",
-    "hash": "b56becb9cdc7"
+    "hash": "c32be82cd385"
   },
   "reference/method-script-contract.md": {
     "doc_id": "pm_mvp::docs/consumer/reference/method-script-contract",
@@ -169,7 +177,7 @@
   },
   "reference/pipeline-document.md": {
     "doc_id": "pm_mvp::docs/consumer/reference/pipeline-document",
-    "hash": "7b668b0212fa"
+    "hash": "ef3c97fed15b"
   },
   "reference/wf-canvas-toml.md": {
     "doc_id": "pm_mvp::docs/consumer/reference/wf-canvas-toml",
@@ -177,7 +185,7 @@
   },
   "reference/wfc-client-api.md": {
     "doc_id": "pm_mvp::docs/consumer/reference/wfc-client-api",
-    "hash": "c05b3ced80bd"
+    "hash": "1f256eef07d3"
   },
   "tutorials/authoring-a-method-script.md": {
     "doc_id": "pm_mvp::docs/consumer/tutorials/authoring-a-method-script",
@@ -197,7 +205,7 @@
   },
   "tutorials/registering-an-environment.md": {
     "doc_id": "pm_mvp::docs/consumer/tutorials/registering-an-environment",
-    "hash": "450b76513707"
+    "hash": "45008a61968e"
   },
   "tutorials/wfc-demo.md": {
     "doc_id": "pm_mvp::docs/consumer/tutorials/wfc-demo",

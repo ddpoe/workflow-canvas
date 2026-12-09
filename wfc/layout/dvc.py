@@ -21,6 +21,8 @@ ARCHIVES_DIR_NAME = "archives"
 UPDATE_CHECK_FILENAME = "update-check.json"
 #: The file in the user's ``~/.wfc/`` holding the last update line the CLI printed.
 UPDATE_NOTICE_FILENAME = "update-notice.json"
+#: The file in the user's ``~/.wfc/`` holding the user's wfc settings.
+USER_SETTINGS_FILENAME = "settings.toml"
 
 
 def dvc_dir(root: Path) -> Path:
@@ -131,3 +133,19 @@ def update_notice_path(home: Path) -> Path:
         The file's path; nothing is created.
     """
     return Path(home) / STATE_DIR_NAME / UPDATE_NOTICE_FILENAME
+
+
+def user_settings_path(home: Path) -> Path:
+    """Return the user's wfc settings file: ``<home>/.wfc/settings.toml``.
+
+    Per user, not per project: the canvas's agent settings (load agent
+    drawings without asking, always allow, tidy after an agent draws) hold
+    for every project.
+
+    Args:
+        home: The user's home directory, handed in as a value.
+
+    Returns:
+        The file's path; nothing is created.
+    """
+    return Path(home) / STATE_DIR_NAME / USER_SETTINGS_FILENAME

@@ -298,7 +298,7 @@ def test_post_registry_samples_dvc_not_configured_returns_409(
         json={"name": "CFPAC_ERKi", "source": str(tmp_path / "missing.csv")},
     )
     assert resp.status_code == 409
-    assert "dvc" in resp.json()["detail"].lower()
+    assert "dvc" in resp.json()["message"].lower()
 
 
 # =============================================================================
@@ -470,7 +470,7 @@ def test_registry_detail_shows_any_version_and_the_listing_marks_the_newest(
     assert body["version"]["newest"] is True
 
     assert unknown.status_code == 404, unknown.text
-    assert "f" * 64 in unknown.json()["detail"]
+    assert "f" * 64 in unknown.json()["message"]
 
 
 @workflow(purpose="A version this database did not see registered (a fresh "
@@ -567,7 +567,7 @@ def test_registry_export_zips_a_versions_copy(tmp_project, tmp_path_factory, mon
     assert files(newest) == copy_files(v2)
 
     assert unknown.status_code == 404, unknown.text
-    assert "f" * 64 in unknown.json()["detail"]
+    assert "f" * 64 in unknown.json()["message"]
 
 
 # =============================================================================
@@ -679,8 +679,8 @@ def test_method_register_refuses_a_plan_that_changed_since_its_dry_run(
     refused = client.post("/api/registry/methods",
                           json={**body, "plan_token": stale_token})
     assert refused.status_code == 409, refused.text
-    assert "changed after registration said what it would do" in refused.json()["detail"]
-    assert "Nothing was registered" in refused.json()["detail"]
+    assert "changed after registration said what it would do" in refused.json()["message"]
+    assert "Nothing was registered" in refused.json()["message"]
     assert _registration_state(tmp_project, module, method) == before
     assert before[4] == [1]
 
@@ -695,6 +695,55 @@ def test_method_register_refuses_a_plan_that_changed_since_its_dry_run(
     assert applied.status_code == 200, applied.text
     assert applied.json()["message"] == fresh["message"]
     assert _registration_state(tmp_project, module, method)[4] == [1, 2]
+
+
+@workflow(purpose="The method route's `script` names the main script as the CLI's "
+                  "--script does: a folder with two scripts is refused without it; "
+                  "with it the dry run states the plan wfc register-method --script "
+                  "prints, holding the named script, and the Register POST "
+                  "registers that script")
+def test_method_route_script_names_the_main_script_as_the_cli_does(
+        tmp_project, tmp_path_factory, monkeypatch, capsys):
+    import shutil
+
+    from wfc.cli import cli_main
+    from wfc.registration import register_module
+
+    module, method = "mod", "transform"
+    source = tmp_path_factory.mktemp("elsewhere") / method
+    shutil.copytree(Path(__file__).resolve().parent / "fixtures" / "methods" / method,
+                    source)
+    shutil.copyfile(source / f"{method}.py", source / "alt.py")
+    register_module(name=module, contracts=[])
+    client = canvas_client(tmp_project, monkeypatch)
+    body = {"directory": str(source), "module": module, "method_name": None}
+
+    # Two scripts and no `script:` key: with no script named, the plan is
+    # refused as the CLI refuses it without --script.
+    unnamed = client.post("/api/registry/methods?dryRun=true", json=body).json()
+    assert unnamed["ok"] is False
+    assert "more than one script" in unnamed["preChecks"][-1]["detail"]
+
+    dry = client.post("/api/registry/methods?dryRun=true",
+                      json={**body, "script": "alt.py"})
+    assert dry.status_code == 200, dry.text
+    assert dry.json()["ok"], dry.json()["preChecks"]
+    plan = dry.json()["plan"]
+    assert plan["holds"]["script"] == "alt.py"
+    assert plan["holds"]["helpers"] == [f"{method}.py"]
+
+    # The CLI's plan for --script alt.py, stated and not applied (no
+    # terminal, no --yes), is the route's in the same words.
+    capsys.readouterr()
+    assert cli_main(["register-method", str(source), "--module", module,
+                     "--script", "alt.py"]) == 1
+    assert plan["message"] in capsys.readouterr().out
+
+    applied = client.post("/api/registry/methods",
+                          json={**body, "script": "alt.py", "plan_token": plan["token"]})
+    assert applied.status_code == 200, applied.text
+    assert applied.json()["message"] == plan["message"]
+    assert resolve_method_code(module, method).script.name == "alt.py"
 
 
 # =============================================================================
@@ -732,7 +781,7 @@ def test_fs_browse_rejects_traversal(client, tmp_path, monkeypatch):
 
     resp = client.get("/api/fs/browse?path=../../../etc")
     assert resp.status_code == 400
-    assert "outside" in resp.json()["detail"].lower() or "traversal" in resp.json()["detail"].lower()
+    assert "outside" in resp.json()["message"].lower() or "traversal" in resp.json()["message"].lower()
 
 
 def test_method_detail_refuses_a_record_that_leaves_its_registered_copy(
@@ -751,8 +800,8 @@ def test_method_detail_refuses_a_record_that_leaves_its_registered_copy(
     finally:
         version_list.write_bytes(original)
     assert resp.status_code == 400
-    assert resp.json()["detail"] == str(refusal.value)
-    assert "wfc register-method" in resp.json()["detail"]
+    assert resp.json()["message"] == str(refusal.value)
+    assert "wfc register-method" in resp.json()["message"]
 
 
 # ============================================================================
@@ -947,7 +996,7 @@ def test_env_packages_read_the_capture_without_dvc_and_refuse_a_changed_byte(
 
     refused = client.get(f"/api/registry/envs/{REGISTRY_ENV}/packages")
     assert refused.status_code == 409
-    assert "wfc register-env <new-name>" in refused.json()["detail"]
+    assert "wfc register-env <new-name>" in refused.json()["message"]
 
 
 @pytest.mark.parametrize("damage", [
@@ -976,7 +1025,7 @@ def test_env_packages_refuse_a_changed_capture_with_the_plain_remedy(
     refused = client.get(f"/api/registry/envs/{REGISTRY_ENV}/packages")
 
     assert refused.status_code == 409, refused.text
-    detail = refused.json()["detail"]
+    detail = refused.json()["message"]
     assert detail.count(str(target)) == 1
     fingerprint = get(REGISTRY_ENV, tmp_path).env_fingerprint
     assert detail.endswith(capture_remedy(REGISTRY_ENV, fingerprint))

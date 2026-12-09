@@ -89,7 +89,8 @@ def test_canvas_binds_its_project_before_serving(tmp_path, monkeypatch, capsys):
         assert os.environ["WFC_PROJECT_ROOT"] == str(proj)
         assert started == [(
             ("wfc.canvas.server:app",),
-            {"host": "0.0.0.0", "port": 9123, "reload": True},
+            {"host": "0.0.0.0", "port": 9123, "reload": True,
+             "log_level": "warning", "access_log": False},
         )]
     finally:
         reset_engine()

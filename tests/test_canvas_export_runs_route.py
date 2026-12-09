@@ -65,7 +65,8 @@ def test_the_dry_run_states_the_plan_and_only_its_token_downloads_the_bundle(
              purpose="A 400 naming the dry run; no zip")
     bare = client.post(ROUTE, json={"run_ids": [str(run_id)]})
     assert bare.status_code == 400, bare.text
-    assert "dry run" in bare.json()["detail"]
+    assert bare.json()["kind"] == "invalid_input"
+    assert "dry run" in bare.json()["message"]
 
     口 = Step(step_num=3, name="Download with a token from another plan",
              purpose="The dry run stated a bundle without outputs; a download asking "
@@ -73,7 +74,8 @@ def test_the_dry_run_states_the_plan_and_only_its_token_downloads_the_bundle(
     stale = client.post(ROUTE, json={"run_ids": [str(run_id)], "with_outputs": True,
                                      "plan_token": token})
     assert stale.status_code == 409, stale.text
-    assert "changed since the dry run" in stale.json()["detail"]["message"]
+    assert stale.json()["kind"] == "plan_changed"
+    assert "changed since the dry run" in stale.json()["message"]
 
     口 = Step(step_num=4, name="Download with the token",
              purpose="The zip the facade writes, named as an attachment")
@@ -109,9 +111,52 @@ def test_a_refused_selection_is_a_409_naming_every_reason(tmp_project, monkeypat
 
     refused = client.post(ROUTE, json={**body, "plan_token": plan["token"]})
     assert refused.status_code == 409, refused.text
-    detail = refused.json()["detail"]
+    detail = refused.json()
+    assert detail["kind"] == "export_refused"
     assert detail["reasons"] == reasons
     assert "Nothing was written" in detail["message"]
+    assert dry.json().get("refusal") == detail, \
+        "the dry run carries the refusal the download answers, in the one shape"
+
+
+@workflow(purpose="An out that names a directory is refused by Run Bundle's "
+                  "destination rule, the one wfc export-run applies: the dry run "
+                  "carries the refusal and the download is a 409, both saying out "
+                  "names the zip file to write, not a folder to put it in; an out "
+                  "naming a zip file is no refusal",
+          inputs="One completed run; a folder in the project",
+          outputs="A dry run with a refusal, a 409, a dry run without one")
+def test_an_out_naming_a_directory_is_refused_saying_out_names_the_zip(
+        tmp_project, monkeypatch):
+    run_id = completed_run(tmp_project, monkeypatch=monkeypatch, method="local").run_id
+    (tmp_project / "bundles").mkdir()
+    client = routes.canvas_client(tmp_project, monkeypatch)
+    body = {"run_ids": [str(run_id)], "out": "bundles"}
+
+    口 = Step(step_num=1, name="Dry run with a folder as out",
+             purpose="200; the plan itself is fine, the refusal names the folder "
+                     "and says what out is")
+    dry = client.post(ROUTE, params={"dryRun": "true"}, json=body)
+    assert dry.status_code == 200, dry.text
+    refusal = dry.json()["refusal"]
+    assert refusal is not None and refusal["kind"] == "export_refused"
+    (reason,) = refusal["reasons"]
+    assert reason.startswith("out names the directory ") and "bundles" in reason
+    assert "the zip file to write, not a folder to put it in" in reason
+
+    口 = Step(step_num=2, name="Download with the token and the folder",
+             purpose="409 with the same refusal; nothing written")
+    refused = client.post(ROUTE, json={**body, "plan_token": dry.json()["plan"]["token"]})
+    assert refused.status_code == 409, refused.text
+    assert refused.json() == refusal
+    assert list((tmp_project / "bundles").iterdir()) == []
+
+    口 = Step(step_num=3, name="Dry run with a zip file as out",
+             purpose="No refusal")
+    named = client.post(ROUTE, params={"dryRun": "true"},
+                        json={**body, "out": "bundles/runs.zip"})
+    assert named.status_code == 200, named.text
+    assert named.json()["refusal"] is None
 
 
 def _members(content: bytes) -> list[tuple[str, str]]:

@@ -292,19 +292,16 @@ def build_project(scn: Scenario, *, root: Path, monkeypatch) -> Project:
     口 = Step(step_num=8, name="Materialize the sample tree from the cache",
              purpose="Run production restore_sample for every sample the "
                      "scenario did not declare missing or empty, honoring the "
-                     "missing_samples, empty_samples and sample_ready_sentinel "
-                     "declarations so a scenario can still state an absent or "
-                     "empty input",
-             outputs=".wfc/workspace/samples/<sample>/<sample>.csv for every staged "
-                     "sample and, when declared, a .sample_ready sentinel",
+                     "missing_samples and empty_samples declarations so a "
+                     "scenario can still state an absent or empty input",
+             outputs=".wfc/workspace/samples/<sample>/<sample>.csv for every "
+                     "staged sample",
              critical="restore_sample is the ONLY writer under .wfc/workspace/samples/ — "
                       "the harness stages its sources elsewhere and never "
-                      "copies one in. The readiness sentinel a restore leaves "
-                      "is removed again unless the scenario declares it: "
-                      ".sample_ready is the Snakemake restore rule's OUTPUT, "
-                      "so a pre-existing one makes the engine rung skip the "
-                      "rule — and that rule is what proves the sample's bytes "
-                      "actually reached the DVC cache")
+                      "copies one in. The restore runs outside any pipeline, "
+                      "so it writes no pipeline's restore marker: the engine "
+                      "rung's own restore rule still runs, and that rule is "
+                      "what proves the sample's bytes reached the DVC cache")
     for sample in scn.samples:
         if sample in scn.missing_samples:
             continue
@@ -312,18 +309,6 @@ def build_project(scn: Scenario, *, root: Path, monkeypatch) -> Project:
         if sample not in scn.empty_samples:
             口 = AutoStep(step_num=8.1, name="Restore one sample")
             restore_sample(sample, project_root=root)
-        sentinel = _layout().sample_ready_sentinel(root, sample)
-        # The restore leaves the sample's folder read-only (POSIX refuses
-        # an entry written or removed there): it is opened for the sentinel
-        # and protected again, as the restore leaves it.
-        from wfc.storage.cache import open_dirs, protect_dirs
-        open_dirs(sentinel.parent)
-        if scn.sample_ready_sentinel:
-            sentinel.write_text("")
-        else:
-            sentinel.unlink(missing_ok=True)
-        if sample not in scn.empty_samples:
-            protect_dirs(sentinel.parent)
 
     口 = Step(step_num=9,
              name="Commit the tree, then dirty it if the scenario declares it",

@@ -22,7 +22,8 @@ Family modules:
   the incremental file hash (``content_hasher``) and the refusal
   ``DirectoryContentError``.
 - ``code_fingerprint`` -- ``RECOGNIZED_SCRIPT_EXTENSIONS``,
-  ``collect_method_scripts`` (script discovery),
+  ``TOOL_STATE_DIR_NAMES`` (folders that are never a method's code),
+  ``collect_method_scripts`` (script discovery, skipping those folders),
   ``collect_fingerprinted_files`` (every file but ``method.yaml``),
   ``fingerprinted_file_digests`` (one digest per such file, as the
   fingerprint reads it), ``build_code_fingerprint``.
@@ -42,6 +43,7 @@ from .cache_key import KEY_RECIPE, build_cache_key
 from .canonical import canonical_json_bytes, canonical_json_hash
 from .code_fingerprint import (
     RECOGNIZED_SCRIPT_EXTENSIONS,
+    TOOL_STATE_DIR_NAMES,
     build_code_fingerprint,
     build_version_identity,
     collect_fingerprinted_files,
@@ -90,6 +92,7 @@ __all__ = [
     "manifest_hash",
     "parse_manifest_bytes",
     "RECOGNIZED_SCRIPT_EXTENSIONS",
+    "TOOL_STATE_DIR_NAMES",
     "SampleIdentity",
     "UpstreamRunIdentity",
     "build_cache_key",

@@ -25,6 +25,7 @@ Canvas API import this facade and nothing beneath it.
 from .assemble import (
     BundleResult,
     ExportRefusedError,
+    export_reasons,
     out_refusal,
     safe_sample,
     step_folder,
@@ -52,6 +53,7 @@ __all__ = [
     "COMPLETED",
     "ExportRefusedError",
     "command_script",
+    "export_reasons",
     "out_refusal",
     "render_argv",
     "render_crate",

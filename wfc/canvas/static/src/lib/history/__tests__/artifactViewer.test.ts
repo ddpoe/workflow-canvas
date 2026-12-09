@@ -42,6 +42,12 @@ const SAME: ImageInfo = {
   memory_bytes: 3_360_000, memory_mb_needed: 7, refused: null,
 };
 
+/**
+ * image-info's `refused` for an image too large to preview: the server's
+ * message and hint, in words the canvas never writes itself.
+ */
+const TOO_LARGE = 'Server reason: this image is over the limit. Server hint: raise the limit or export the run.';
+
 /** image-info answers by displayed path; anything else not found. */
 let imageInfo: Record<string, ImageInfo> = {};
 let fetched: string[] = [];
@@ -60,12 +66,12 @@ beforeEach(() => {
     const info = url.match(/\/image-info\/(.+)\?size=/);
     if (info) {
       const facts = imageInfo[decodeURIComponent(info[1])];
-      return facts ? answer(facts) : answer({ detail: 'not an image' }, 415);
+      return facts ? answer(facts) : answer({ kind: 'refused', message: 'not an image', reasons: [], hint: null }, 415);
     }
     if (url.includes('/preview/')) {
       return answer({ kind: 'text', text: 'line one\nWARN two', truncated: false, shown_bytes: 17, total_bytes: 17 });
     }
-    return answer({ detail: 'not found' }, 404);
+    return answer({ kind: 'refused', message: 'not found', reasons: [], hint: null }, 404);
   }));
   vi.stubGlobal('Image', class {
     set src(v: string) { prefetched.push(v); }
@@ -184,14 +190,12 @@ describe('the amber note says how a preview differs (case 13)', () => {
     }
   });
 
-  it('an image too large to preview says so, with its size and the memory_mb that would show it', async () => {
+  it("an image too large to preview shows the server's refusal and hint as sent", async () => {
     imageInfo['scan.tif'] = {
-      ...SAME, width: 16384, height: 16384, memory_mb_needed: 1168, refused: 'over memory_mb',
+      ...SAME, width: 16384, height: 16384, memory_mb_needed: 1168, refused: TOO_LARGE,
     };
     const view = openImage();
-    await waitFor(() => expect(view.getByTestId('viewer-too-large')).toHaveTextContent(
-      'Too large to preview (16384 x 16384). To view it, set [previews] memory_mb to at least 1168 '
-      + 'in wf-canvas.toml, or download it.'));
+    await waitFor(() => expect(view.getByTestId('viewer-too-large')).toHaveTextContent(TOO_LARGE));
     expect(view.queryByTestId('viewer-image')).toBeNull();
     // Nothing to zoom or show full screen: those controls are gone, Download stays.
     for (const name of ['Zoom in', 'Zoom out', 'Fit', '1:1']) {
@@ -210,5 +214,15 @@ describe('the amber note says how a preview differs (case 13)', () => {
     expect(view.getByRole('button', { name: 'Zoom in' })).toBeInTheDocument();
     expect(view.getByRole('button', { name: '1:1' })).toBeInTheDocument();
     expect(view.getByTestId('viewer-fullscreen')).toBeInTheDocument();
+  });
+
+  it("an inline preview the image route refuses as too large shows the server's refusal and hint", async () => {
+    imageInfo['umap.png'] = { ...SAME, width: 16384, height: 16384, memory_mb_needed: 1168, refused: TOO_LARGE };
+    const view = render(ArtifactList, { props: { runId: 'r1', artifacts: ARTIFACTS, artifactState: 'done' } });
+    await fireEvent.click(view.getByRole('button', { name: 'Show preview of umap.png' }));
+    // The thumb's request was refused: the list asks image-info why.
+    await fireEvent.error(within(view.getByTestId('artifact-preview')).getByRole('img'));
+    await waitFor(() => expect(view.getByTestId('artifact-preview')).toHaveTextContent(TOO_LARGE));
+    expect(fetched.some(u => u.includes('/image-info/umap.png?size=thumb'))).toBe(true);
   });
 });

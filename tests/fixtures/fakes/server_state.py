@@ -9,10 +9,52 @@ takes one of the shortcuts here.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from unittest.mock import MagicMock
 
 from ._entry import fake, shortcut
+
+
+@shortcut(
+    boundary="wfc.canvas.server.app's static mount -- the built front end "
+             "(wfc/canvas/static/dist) that npm run build writes",
+    preserves="a request no route answers falls through to the SPA mount, "
+              "as in a built wfc: a missing file is the mount's 404, not a "
+              "missing-folder error",
+    not_proven="the built bundle's content, or that release.sh builds it",
+    backed_by="undrivable: the suite never runs npm run build, and the "
+              "Playwright specs serve the front end from Vite's dev server",
+)
+def serve_built_bundle(monkeypatch, folder) -> object:
+    """Point the canvas app's static mount at *folder*, a stand-in bundle.
+
+    Writes an ``index.html`` there when it has none. CI's test jobs do not
+    build the front end, and the mount (``check_dir=False``) fails a request
+    when its folder is missing.
+
+    Args:
+        monkeypatch: An active ``pytest.MonkeyPatch``.
+        folder: The folder to serve (created when missing).
+
+    Returns:
+        The ``StaticFiles`` app now mounted.
+    """
+    from pathlib import Path
+
+    from starlette.staticfiles import StaticFiles
+
+    from wfc.canvas import server
+
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    index = folder / "index.html"
+    if not index.exists():
+        index.write_text("<!doctype html><title>wfc</title>", encoding="utf-8")
+    mounts = [route for route in server.app.routes if getattr(route, "name", None) == "static"]
+    assert len(mounts) == 1, "the canvas app has one static mount"
+    served = StaticFiles(directory=str(folder), html=True)
+    monkeypatch.setattr(mounts[0], "app", served)
+    return served
 
 
 @shortcut(
@@ -53,17 +95,20 @@ def bind_provider(monkeypatch, provider) -> object:
     backed_by="pm_mvp::tests.test_dev_routes_demo::"
               "test_reference_seeding_submits_once_and_binds_the_completed_run",
 )
-def stub_reference_seeding(monkeypatch, run_id: str = "1") -> None:
+def stub_reference_seeding(monkeypatch, run_id: str | Mapping[str, str] = "1") -> None:
     """Pin the reference run id the demo routes would have seeded.
 
     Args:
         monkeypatch: An active ``pytest.MonkeyPatch``.
-        run_id: The id every reference resolves to.
+        run_id: The id every reference resolves to, or a map of the method
+            a demo asks to have seeded to the run id its reference names.
     """
     from scripts import dev_routes
 
-    monkeypatch.setattr(dev_routes, "_ensure_reference_run",
-                        lambda method, sample=None: run_id)
+    def pinned(method: str, sample: str | None = None) -> str:
+        return run_id if isinstance(run_id, str) else run_id[method]
+
+    monkeypatch.setattr(dev_routes, "_ensure_reference_run", pinned)
 
 
 @shortcut(

@@ -3,6 +3,7 @@
  *
  *   idle → preflight → submitting → polling → done
  *   idle | done | polling → polling            (ATTACH: watch a running pipeline)
+ *   idle | done → done                         (RESTORE: show an ended pipeline)
  *
  * Owns the Run button, spawns one `nodeRunActor` per canvas node, and
  * dispatches typed events received from the polling service into the
@@ -19,6 +20,12 @@
  * switch: the current run's node actors and poller are stopped (the run
  * itself keeps running; nothing is cancelled) and the new one is watched.
  *
+ * `RESTORE` shows a pipeline that has ended as it ended: it spawns the node
+ * actors as ATTACH does, puts each straight into its recorded end state and
+ * lands in `done`. No poller starts, no node passes through `running`, and
+ * no log stream opens. From `done` the canvas behaves as after a watched
+ * run: Run starts a new one, Clear resets.
+ *
  * Backend integration lives in `services.ts`:
  *   - `submitPipeline` (fromPromise: validate + run)
  *   - `pollNodeStatus` (fromCallback: emits typed NODE_* events)
@@ -34,12 +41,38 @@ import {
 } from 'xstate';
 import {
   makeNodeRunMachine,
+  type NodeRestore,
   type NodeRunActor,
   type StreamingActorLogic,
 } from './nodeRun.machine';
-import type { RunTally, PipelineError, PipelineJSON } from '../shared/types';
+import type { RunTally, PipelineError, PipelineErrorItem, PipelineJSON, RefusalPart } from '../shared/types';
 import type { SubmitInput, SubmitOutput, PollInput } from './services';
 import type { StreamingInput } from './streaming.machine';
+
+/**
+ * One banner line from a submit error's `items`: a refusal with its nodes
+ * and canvas words stays one, anything else becomes its text.
+ *
+ * Args:
+ *     item: One entry of the error's `items`.
+ *
+ * Returns:
+ *     The banner line.
+ */
+function toErrorItem(item: unknown): PipelineErrorItem {
+  if (item && typeof item === 'object' && typeof (item as { message?: unknown }).message === 'string') {
+    const { message, nodeId, otherNodeId, messageParts } = item as {
+      message: string; nodeId?: unknown; otherNodeId?: unknown; messageParts?: unknown;
+    };
+    return {
+      message,
+      nodeId: typeof nodeId === 'string' ? nodeId : null,
+      otherNodeId: typeof otherNodeId === 'string' ? otherNodeId : null,
+      messageParts: Array.isArray(messageParts) ? (messageParts as RefusalPart[]) : [],
+    };
+  }
+  return String(item);
+}
 
 // ── Input / Context ────────────────────────────────────────────────────
 
@@ -89,6 +122,16 @@ export type PipelineRunEvent =
   // Watch a pipeline that is already running: `jobId` is its pipeline id,
   // `pipeline` the document loaded onto the canvas for it.
   | { type: 'ATTACH'; jobId: string; pipeline: PipelinePayload }
+  // Show an ended pipeline as it ended: `jobId` is its pipeline id,
+  // `pipeline` the document loaded onto the canvas for it, `nodes` each
+  // node's recorded end state (`services.ts::restoreNodeStates` over the
+  // status route's answer). A node with none stays `idle`.
+  | {
+      type: 'RESTORE';
+      jobId: string;
+      pipeline: PipelinePayload;
+      nodes: Record<string, NodeRestore>;
+    }
   | { type: 'USER_STOP' }
   | { type: 'RESET' }
   | { type: 'PIPELINE_ERROR'; error: PipelineError }
@@ -140,7 +183,9 @@ export type PipelineRunEvent =
       cacheKey: string;
       originalRunId?: string;
     }
-  | { type: 'NODE_STALE'; nodeId: string; dependencyChange?: string };
+  | { type: 'NODE_STALE'; nodeId: string; dependencyChange?: string }
+  // The pipeline ended with no record of the node.
+  | { type: 'NODE_NO_RECORD'; nodeId: string };
 
 // ── Service slots ──────────────────────────────────────────────────────
 //
@@ -179,6 +224,18 @@ const ATTACH_ACTIONS = [
   { type: 'bumpRunCount' },
   { type: 'spawnNodeActors' },
   { type: 'queueNodeActors' },
+] as const;
+
+// RESTORE's actions, in order: stop the current children, take on the
+// ended pipeline's id and document, spawn its node actors as ATTACH does,
+// and put each straight into its recorded end state. No poller, no
+// `running` phase, no log stream.
+const RESTORE_ACTIONS = [
+  { type: 'detachNodeActors' },
+  { type: 'adoptRestoredPipeline' },
+  { type: 'bumpRunCount' },
+  { type: 'spawnNodeActors' },
+  { type: 'restoreNodeActors' },
 ] as const;
 
 export function makePipelineRunMachine() {
@@ -252,6 +309,24 @@ export function makePipelineRunMachine() {
           nodeRefs: {},
         };
       }),
+      adoptRestoredPipeline: assign(({ event }) => {
+        const e = event as Extract<PipelineRunEvent, { type: 'RESTORE' }>;
+        return {
+          pipeline: e.pipeline,
+          jobId: e.jobId,
+          pipelineError: null,
+          nodeRefs: {},
+        };
+      }),
+      // Put every spawned child straight into its recorded end state. A
+      // node the record holds nothing for gets no event and stays `idle`.
+      restoreNodeActors: ({ context, event }) => {
+        const e = event as Extract<PipelineRunEvent, { type: 'RESTORE' }>;
+        for (const [nodeId, ref] of Object.entries(context.nodeRefs)) {
+          const restore = e.nodes[nodeId];
+          if (restore) ref.send({ type: 'RESTORE', ...restore });
+        }
+      },
       forwardToNode: ({ context, event }) => {
         // Pure dispatch helper — translates polling events into the
         // child's event shape and sends. Children that have already
@@ -325,6 +400,9 @@ export function makePipelineRunMachine() {
               dependencyChange: e.dependencyChange,
             });
             break;
+          case 'NODE_NO_RECORD':
+            child.send({ type: 'NO_RECORD' });
+            break;
         }
       },
     },
@@ -384,6 +462,7 @@ export function makePipelineRunMachine() {
             }),
           },
           ATTACH: { target: 'polling', actions: [...ATTACH_ACTIONS] },
+          RESTORE: { target: 'done', actions: [...RESTORE_ACTIONS] },
         },
       },
 
@@ -468,8 +547,9 @@ export function makePipelineRunMachine() {
                 const kind = typeof eo.kind === 'string' ? eo.kind : 'unknown';
                 const hint = typeof eo.hint === 'string' ? eo.hint : undefined;
                 // A refusal the server listed entry by entry keeps its
-                // lines, so the banner bullets them under the header.
-                const items = Array.isArray(eo.items) ? eo.items.map(String) : undefined;
+                // lines, each with the node it names, so the banner bullets
+                // them under the header.
+                const items = Array.isArray(eo.items) ? eo.items.map(toErrorItem) : undefined;
                 return items ? { message, kind, hint, items } : { message, kind, hint };
               },
             }),
@@ -500,6 +580,7 @@ export function makePipelineRunMachine() {
           NODE_ORPHAN_DETECTED: { actions: { type: 'forwardToNode' } },
           NODE_CACHE_HIT: { actions: { type: 'forwardToNode' } },
           NODE_STALE: { actions: { type: 'forwardToNode' } },
+          NODE_NO_RECORD: { actions: { type: 'forwardToNode' } },
           PIPELINE_ERROR: {
             actions: assign({
               pipelineError: ({ event }) => event.error,
@@ -525,6 +606,7 @@ export function makePipelineRunMachine() {
             }),
           },
           ATTACH: { target: 'polling', actions: [...ATTACH_ACTIONS] },
+          RESTORE: { target: 'done', actions: [...RESTORE_ACTIONS] },
         },
       },
     },

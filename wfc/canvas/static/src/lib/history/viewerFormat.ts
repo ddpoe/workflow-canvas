@@ -69,23 +69,6 @@ export function previewNote(info: ImageInfo): string | null {
   return parts.join(' · ');
 }
 
-/**
- * The text an image too large to preview shows in place of its preview:
- * its size, and the `[previews] memory_mb` that would let it show.
- *
- * Args:
- *     info: The image facts of the refused size: the file's width and
- *         height and the smallest memory_mb that admits it.
- *
- * Returns:
- *     "Too large to preview (W x H). To view it, set [previews] memory_mb to
- *     at least N in wf-canvas.toml, or download it."
- */
-export function tooLargeText(info: Pick<ImageInfo, 'width' | 'height' | 'memory_mb_needed'>): string {
-  return `Too large to preview (${info.width} x ${info.height}). `
-    + `To view it, set [previews] memory_mb to at least ${info.memory_mb_needed} in wf-canvas.toml, or download it.`;
-}
-
 // Code-like text files shiki colours; every other text file stays plain.
 const SHIKI_LANG: Record<string, string> = {
   py: 'python', yaml: 'yaml', yml: 'yaml', toml: 'toml', md: 'markdown', sh: 'shell',

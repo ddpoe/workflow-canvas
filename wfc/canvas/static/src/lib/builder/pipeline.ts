@@ -2,14 +2,16 @@
  * Shared pipeline export and import logic.
  *
  * The run/polling lifecycle lives in `machines/`. This module holds the
- * export / load helpers, the Load-in-Canvas gates and thin re-exports of
+ * export / load helpers, the one entry every load goes through
+ * (`loadIntoCanvas`), Tidy, the Load-in-Canvas gates and thin re-exports of
  * the pure compile functions.
  */
 import { get, writable, type Writable } from 'svelte/store';
-import { nodes, edges, pipelineName, clearRunState, resetNodeCounter, modules, pipelineVariables, newCanvasGeneration, showFlash } from './stores.js';
+import { nodes, edges, pipelineName, clearRunState, resetNodeCounter, modules, pipelineVariables, newCanvasGeneration, showFlash, runState } from './stores.js';
 import { dispatchRun, paramEditorAggregator } from '../machines/root.js';
 import { methodNode, inputSelectorNode, runReferenceNode } from './nodeData.js';
-import { layoutByDepth } from './layout.js';
+import { layoutByDepth, placeUnplaced } from './layout.js';
+import { pushState, setBindingsAccess } from './undo.js';
 import {
   linkEndName, linkTargetInput, leftOutNotice, type LeftOutLink as LeftOutLinkWords,
 } from '../graph/linkInput.js';
@@ -17,31 +19,10 @@ import type { PipelineJSON, PipelineLink, CanvasNodeData, MethodDef } from '../s
 import type { Node, Edge } from '@xyflow/svelte';
 import type { BoundVariablesMap } from './compile.js';
 
-// ---------- Canvas-level pipeline identity ----------
-//
-// The "what pipeline did the user just submit (or load) into THIS canvas?"
-// source of truth.  Used by the running-block gate — the gate is
-// scoped to the current canvas's pipelineId, NOT to whatever historical
-// run the user happens to be inspecting in RunDetailPanel.
-//
-// Population rules:
-//   - On submit success: written by the pipelineRun machine's
-//     `submitting.onDone` to the new pipeline_id (= job_id from the
-//     /api/workflow/run response).
-//   - On Action 1 (Open pipeline in Canvas): callers set this to the
-//     loaded pipeline's id immediately after `loadPipeline(json)`.
-//   - On Action 2 (Open lineage in Canvas): callers clear to null —
-//     the synthesized lineage is not yet a submitted pipeline.
-//   - On Action 3 (Reference in Canvas / graft): unchanged (graft does
-//     not change the canvas's pipeline identity).
-//   - On Toolbar JSON upload, Clear, dispatchReset: cleared to null —
-//     uploaded JSONs / fresh canvas have no submitted pipeline_id.
-//
-// The store lives here (next to the gate functions that read it) rather
-// than in `historyStore.ts` because it is *canvas* state, not history
-// state — historyStore.ts owns the history list, this file owns the
-// canvas's authoring identity.
-export const canvasPipelineId: Writable<string | null> = writable(null);
+// The canvas's pipeline id lives with the Builder's stores, so an undo
+// snapshot can hold it; the load helpers here set it.
+export { canvasPipelineId } from './stores.js';
+import { canvasPipelineId } from './stores.js';
 
 /**
  * Per-row binding markers from the most recent `loadPipeline()` call.
@@ -54,6 +35,14 @@ export const canvasPipelineId: Writable<string | null> = writable(null);
  *   - variant: `${nodeId}::${paramName}::${variantName}`
  */
 export const pendingBoundVariables: Writable<BoundVariablesMap> = writable({});
+
+// An undo snapshot holds the canvas's bindings: the markers rows have not
+// taken yet and those the live rows hold. Restoring one puts them back as
+// markers, which each row takes when it spawns.
+setBindingsAccess(
+  () => ({ ...get(pendingBoundVariables), ...collectBoundVariables() }),
+  bindings => pendingBoundVariables.set(bindings),
+);
 // The pure compile/parse functions live in `compile.ts` so Node-based
 // regression tests (tests/test_canvas_compile_ts.py) can import them
 // without pulling in the svelte-store runtime.
@@ -195,9 +184,10 @@ export function loadPipeline(pipeline: PipelineJSON): Promise<LoadedPipeline> {
   // per-row binding markers so freshly-spawned actors land in `bound`.
   pipelineVariables.set(parsedVars);
   pendingBoundVariables.set(parsedBindings);
-  // A document that places no node (a synthesized lineage) is laid out by
-  // depth; a placed node keeps the position the document gives it.
-  const laidOut = layoutByDepth(pipeline.nodes, pipeline.links);
+  // A placed node keeps the position the document gives it; a node with
+  // none (every node of a synthesized lineage) goes beside its feeder, on
+  // top of no other node.
+  const laidOut = placeUnplaced(pipeline.nodes, pipeline.links);
   // Each method node the canvas holds a contract for: its method's name and
   // declared inputs, which the link rule below reads.
   const contractOf = new Map<string, { method: string; inputs: string[] }>();
@@ -319,11 +309,74 @@ export function loadPipeline(pipeline: PipelineJSON): Promise<LoadedPipeline> {
   });
 }
 
+// ---------- The one load entry, and Tidy ----------
+
+/**
+ * The pipeline the canvas is running or watching, if it is still running.
+ *
+ * The canvas's pipeline machine knows its own run (a run the canvas started,
+ * or one it watches); otherwise the canvas's pipeline id is looked up among
+ * History's runs.
+ *
+ * Returns:
+ *     The pipeline's id and a name to show for it, or null when the
+ *     canvas's pipeline is not running.
+ */
+export function runningOnCanvas(): RunningPipeline | null {
+  const rs = get(runState);
+  const id = rs.running && rs.jobId ? rs.jobId : runningPipelineId(get(canvasPipelineId));
+  if (!id) return null;
+  return { pipelineId: id, label: get(pipelineName) || id };
+}
+
+/**
+ * Replace the canvas with `pipeline`, as one undo step.
+ *
+ * Every load goes through here: Import, Open in Canvas, Open lineage, Watch
+ * in Canvas, the demo load and an agent's draw. The step is recorded before
+ * the canvas changes, so one Ctrl+Z brings back what was there, name,
+ * variables and bindings included. A load over a pipeline that is still
+ * running is allowed: the pipeline keeps running, and the still-running
+ * notice names it, with Watch in Canvas and Ctrl+Z as the ways back. The
+ * caller asks the user first (`confirmReplaceIfDirty`) where it should.
+ *
+ * Args:
+ *     pipeline: The document to put on the canvas.
+ *
+ * Returns:
+ *     What `loadPipeline` returns: it settles once the run state is reset.
+ */
+export function loadIntoCanvas(pipeline: PipelineJSON): Promise<LoadedPipeline> {
+  const running = runningOnCanvas();
+  pushState();
+  const loading = loadPipeline(pipeline);
+  stillRunningNotice.set(running);
+  return loading;
+}
+
+/**
+ * Lay out every node on the canvas by depth, as one undo step.
+ *
+ * Every node takes the column of its depth, left to right in pipeline order,
+ * whatever position it had. An empty canvas records no step.
+ *
+ * Returns:
+ *     Whether anything was laid out.
+ */
+export function tidyCanvas(): boolean {
+  const $nodes = get(nodes);
+  if ($nodes.length === 0) return false;
+  pushState();
+  const laidOut = layoutByDepth($nodes.map(n => ({ id: n.id })), get(edges));
+  nodes.set($nodes.map(n => ({ ...n, position: laidOut[n.id] })));
+  return true;
+}
+
 // ---------- Load-in-Canvas gates (Actions 1, 2, 3) ----------
 
 import type { Node as XYNode } from '@xyflow/svelte';
 import { runningPipelineId } from '../history/historyStore.js';
-import { confirmDialogState } from '../shared/uiState.js';
+import { confirmDialogState, stillRunningNotice, type RunningPipeline } from '../shared/uiState.js';
 
 /**
  * Confirm-on-dirty gate: if the canvas has any nodes, ask the user
@@ -345,35 +398,6 @@ export function confirmReplaceIfDirty(targetName: string): Promise<boolean> {
       resolve: (proceed: boolean) => {
         confirmDialogState.set(null);
         resolve(proceed);
-      },
-    });
-  });
-}
-
-/**
- * Running-pipeline block gate: if the canvas's current pipeline
- * has any running/pending runs, refuse the replace/graft and show the
- * Cancel-only block dialog.
- *
- * Returns true if BLOCKED (caller must abort), false if OK to proceed.
- *
- * Caller passes the current canvas's pipelineId (or null when the canvas
- * has never been submitted). The hook checks ``runningPipelineId`` from
- * historyStore.
- */
-export function checkRunningBlock(currentPipelineId: string | null): Promise<boolean> {
-  if (!currentPipelineId) return Promise.resolve(false);
-  const blocked: string | null = runningPipelineId(currentPipelineId);
-  if (!blocked) return Promise.resolve(false);
-  // Show the Cancel-only block dialog and resolve to true (BLOCKED)
-  // once the user dismisses it.
-  return new Promise<boolean>(resolve => {
-    confirmDialogState.set({
-      variant: 'running-block',
-      runningPipelineLabel: blocked,
-      resolve: () => {
-        confirmDialogState.set(null);
-        resolve(true);
       },
     });
   });

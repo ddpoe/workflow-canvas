@@ -5,6 +5,8 @@
 
 import type { components, operations } from '../types/api.js';
 import type { PARAM_TYPES } from '../shared/types.js';
+import { isRefusal, refusalMessage } from '../shared/refusal.js';
+import { fetchJson, readResponse, routeError } from '../shared/fetchJson.js';
 
 // ---------- Response types ----------
 
@@ -218,28 +220,9 @@ export interface ExportPreviewResponse {
   files: ExportPreviewFile[];
 }
 
-// ---------- Fetch helpers ----------
-
-async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const resp = await fetch(url, init);
-  if (!resp.ok) {
-    const text = await resp.text().catch(() => resp.statusText);
-    // Route errors carry their message as a JSON `detail` string, written
-    // for the user: show it as it was written. Anything else is raw, so it
-    // keeps the status code for context.
-    let detail: string | undefined;
-    try {
-      const body = JSON.parse(text);
-      if (typeof body?.detail === 'string') detail = body.detail;
-    } catch {
-      // Not JSON: the raw text is all there is.
-    }
-    throw new Error(detail ?? `API error ${resp.status}: ${text}`);
-  }
-  return resp.json();
-}
-
 // ---------- API functions ----------
+// Each reads a failure through `shared/fetchJson.ts`: a refusal's message as
+// written, anything else as `HTTP <status>: <text>`.
 
 export function fetchRuns(): Promise<WfcRun[]> {
   return fetchJson('/api/wfc/runs');
@@ -493,7 +476,7 @@ export async function planExportRuns(
  * Raises:
  *     ExportRunsRefusedError: On a 409, with the server's message and every
  *         reason it listed.
- *     Error: The server's `detail` on any other non-2xx response.
+ *     Error: The refusal's message on any other non-2xx response.
  */
 export async function downloadExportRuns(
   runIds: string[],
@@ -508,19 +491,11 @@ export async function downloadExportRuns(
     signal,
   });
   if (!resp.ok) {
-    const text = await resp.text().catch(() => resp.statusText);
-    let detail: unknown;
-    try {
-      detail = JSON.parse(text)?.detail;
-    } catch {
-      // Not JSON: the raw text is all there is.
+    const { text, body } = await readResponse(resp);
+    if (resp.status === 409 && isRefusal(body)) {
+      throw new ExportRunsRefusedError(body.message, body.reasons.map(String));
     }
-    if (resp.status === 409 && detail && typeof detail === 'object') {
-      const d = detail as { message?: unknown; reasons?: unknown };
-      const reasons = Array.isArray(d.reasons) ? d.reasons.map(String) : [];
-      throw new ExportRunsRefusedError(String(d.message ?? 'Export refused.'), reasons);
-    }
-    throw new Error(typeof detail === 'string' ? detail : `Export failed: ${text}`);
+    throw new Error(refusalMessage(body) ?? `Export failed: ${text}`);
   }
   const blob = await resp.blob();
   const disposition = resp.headers.get('Content-Disposition');
@@ -786,11 +761,75 @@ export async function fetchPipelineDocument(pipelineId: string): Promise<Pipelin
   if (resp.status === 404) {
     throw new Error('PIPELINE_DOCUMENT_NOT_FOUND');
   }
-  if (!resp.ok) {
-    const text = await resp.text().catch(() => resp.statusText);
-    throw new Error(`API error ${resp.status}: ${text}`);
-  }
+  if (!resp.ok) throw await routeError(resp);
   return resp.json();
+}
+
+/** How long one status read waits for the server before it counts as no answer. */
+export const STATUS_READ_TIMEOUT_MS = 10000;
+
+/** A pipeline's status as `/api/workflow/status/{id}` answers it. */
+export type WorkflowStatus = components['schemas']['WorkflowStatusResponse'];
+
+/**
+ * One read of a pipeline's status: the answer, or why there is none.
+ *
+ * `no_record`: the server answered 404, it has no record of the pipeline.
+ * `no_answer`: the request failed, the answer was not OK, or it was not a
+ * status (no `thread_alive` flag or no `node_states`).
+ */
+export type PipelineStatusRead =
+  | { ok: true; status: WorkflowStatus }
+  | { ok: false; why: 'no_record' | 'no_answer' };
+
+/**
+ * Read a pipeline's status once, never throwing.
+ *
+ * A read still unfinished after `STATUS_READ_TIMEOUT_MS`, the body included,
+ * counts as no answer, so a caller waiting on it is never left waiting for
+ * ever.
+ *
+ * Args:
+ *     pipelineId: The pipeline's id (its job id on the status route).
+ *
+ * Returns:
+ *     The status, or why it could not be read.
+ */
+export async function fetchPipelineStatus(pipelineId: string): Promise<PipelineStatusRead> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<PipelineStatusRead>(resolve => {
+    timer = setTimeout(() => resolve({ ok: false, why: 'no_answer' }), STATUS_READ_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([readPipelineStatus(pipelineId), timedOut]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Read a pipeline's status, body included, with no time limit.
+ *
+ * Args:
+ *     pipelineId: The pipeline's id (its job id on the status route).
+ *
+ * Returns:
+ *     The status, or why it could not be read; never throws.
+ */
+async function readPipelineStatus(pipelineId: string): Promise<PipelineStatusRead> {
+  try {
+    const resp = await fetch(`/api/workflow/status/${encodeURIComponent(pipelineId)}`);
+    if (resp.status === 404) return { ok: false, why: 'no_record' };
+    if (!resp.ok) return { ok: false, why: 'no_answer' };
+    const body = await resp.json() as Partial<WorkflowStatus> | null;
+    if (typeof body?.thread_alive !== 'boolean'
+      || typeof body.node_states !== 'object' || body.node_states === null) {
+      return { ok: false, why: 'no_answer' };
+    }
+    return { ok: true, status: body as WorkflowStatus };
+  } catch {
+    return { ok: false, why: 'no_answer' };
+  }
 }
 
 /**
@@ -836,7 +875,7 @@ export function lineageFailureMessage(err: unknown): string {
  *
  * Throws ``LINEAGE_RUN_NOT_FOUND`` on 404. On 422 (the server refused to
  * synthesize: a malformed ancestor chain, or a run whose version cannot be
- * pinned) throws a ``LineageRefusedError`` carrying the server's ``detail``,
+ * pinned) throws a ``LineageRefusedError`` carrying the refusal's message,
  * which the caller shows as written.
  */
 export async function fetchLineagePipeline(runId: string): Promise<PipelineJSON> {
@@ -844,12 +883,8 @@ export async function fetchLineagePipeline(runId: string): Promise<PipelineJSON>
   if (resp.status === 404) throw new Error('LINEAGE_RUN_NOT_FOUND');
   if (resp.status === 422) {
     const body = await resp.json().catch(() => null);
-    const detail = body && typeof body.detail === 'string' ? body.detail : '';
-    throw new LineageRefusedError(detail);
+    throw new LineageRefusedError(refusalMessage(body) ?? '');
   }
-  if (!resp.ok) {
-    const text = await resp.text().catch(() => resp.statusText);
-    throw new Error(`API error ${resp.status}: ${text}`);
-  }
+  if (!resp.ok) throw await routeError(resp);
   return resp.json();
 }

@@ -86,8 +86,8 @@ def _register_clean(root) -> None:
 @workflow(
     purpose="A background run that raises closes the pipeline's rows only when no "
             "cancel was requested, and the status route reports the classified "
-            "error either way; with its node never started, the pipeline reads "
-            "failed, or cancelled when the user cancelled it",
+            "error either way; its node never started and reads no_record, and "
+            "the pipeline reads failed, or cancelled when the user cancelled it",
 )
 def test_a_failed_background_run_closes_rows_unless_cancelled(
     canvas_client, tmp_project, ready_preflight, cancel_first
@@ -125,7 +125,7 @@ def test_a_failed_background_run_closes_rows_unless_cancelled(
     status = canvas_client.get(f"/api/workflow/status/{job_id}")
     assert status.status_code == 200, status.text
     assert failed_pipelines == ([] if cancel_first else [job_id])
-    assert status.json()["node_states"]["clean_1"]["status"] == "pending"
+    assert status.json()["node_states"]["clean_1"]["status"] == "no_record"
     assert status.json()["overall_status"] == ("cancelled" if cancel_first else "failed")
     error = status.json()["error"]
     assert error["kind"] == "dirty_repo"
@@ -187,14 +187,16 @@ def test_a_terminal_cancel_of_a_canvas_run_keeps_its_rows_from_the_failure_flip(
 
 @pytest.mark.parametrize(
     "thread_alive, rowless_status",
-    [(True, "pending"), (False, "completed")],
+    [(True, "pending"), (False, "no_record")],
     ids=["thread-alive", "thread-ended"],
 )
 @workflow(
     purpose="The status route marks the node whose newest row reused a cached run, "
             "gives every node a push state and counts from its outputs' push "
-            "statuses, and settles a rowless node as completed once the thread "
-            "has ended without an error",
+            "statuses, and reads a rowless node as pending while the thread "
+            "lives and no_record once it has ended without an error -- never "
+            "completed -- while the ended pipeline still reads a word that "
+            "ends polling",
 )
 def test_status_reports_cache_hits_push_state_and_rowless_nodes(
     canvas_client, canvas_db, thread_alive, rowless_status
@@ -250,6 +252,7 @@ def test_status_reports_cache_hits_push_state_and_rowless_nodes(
         "n_all_pushed": ("completed", "pushed", 0, 0),
         "n_rowless": (rowless_status, "deferred", 0, 0),
     }
+    assert resp.json()["overall_status"] == ("running" if thread_alive else "completed")
     assert {node_id for node_id, ns in states.items() if ns.get("cache_hit")} == {"n_cached"}
     assert states["n_cached"]["original_run_id"] == str(original_id)
     assert states["n_cached"]["cache_key"] == "ck-123"

@@ -45,6 +45,7 @@ from typing import Any
 
 from axiom_annotations import task
 
+from .refusal import refusal_about
 from .vocabulary import PARAM_TYPES
 
 #: The largest magnitude an ``int`` parameter takes: 2^53-1, JavaScript's
@@ -490,23 +491,22 @@ def param_refusals(node_id: str, method_ref: str, version_label: str,
     """
     params = dict(params or {})
     schema = dict(params_schema or {})
-    named = f" variant '{variant}'" if variant is not None else ""
-    where = f"Node '{node_id}'{named} ({method_ref} {version_label})"
-    refusals: list[str] = []
+    rests: list[str] = []
     for name in params:
         if name not in schema:
-            refusals.append(f"{where}: parameter '{name}' is not declared by "
-                            f"{version_label}; remove it")
+            rests.append(f"parameter '{name}' is not declared by "
+                         f"{version_label}; remove it")
     for name, spec in schema.items():
         spec = _spec_mapping(spec)
         required = spec.get("required") is True
         if name not in params:
             if required and not _usable_default(spec):
-                refusals.append(f"{where}: required parameter '{name}' "
-                                f"({spec.get('type') or 'any'}) is missing")
+                rests.append(f"required parameter '{name}' "
+                             f"({spec.get('type') or 'any'}) is missing")
             continue
         reason = check_param_value(spec.get("type"), spec.get("constraints"),
                                    params[name], required=required)
         if reason is not None:
-            refusals.append(f"{where}: parameter '{name}' {reason}")
-    return refusals
+            rests.append(f"parameter '{name}' {reason}")
+    return [refusal_about(node_id, rest, method=method_ref, version=version_label,
+                          variant=variant) for rest in rests]

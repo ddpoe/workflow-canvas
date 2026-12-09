@@ -40,6 +40,7 @@ from typing import Any, NamedTuple
 from axiom_annotations import AutoStep, Step, task
 
 from ..contracts import DRAFT_PIN, param_refusals, version_refusal
+from ..contracts.refusal import Refusal, refusal_about, refusal_entry, refused_node
 from ..graph import document_key_refusals
 from ..registration import (
     MalformedMethodRecordError,
@@ -152,10 +153,9 @@ def validation_refusals(document: Mapping[str, Any]) -> list[str]:
         chosen = chosen_version(versions, pin, entry_of=lambda vc: vc[0].entry)
         if chosen is None:
             labels = ", ".join(f"v{v.entry.label}" for v, _ in versions)
-            refusals.append(
-                f"Node '{node.get('id')}' ({module}.{method}): pinned version "
-                f"{pin} is not a version of the method (its versions: "
-                f"{labels})")
+            refusals.append(refusal_about(
+                node.get("id"), f"pinned version {pin} is not a version of the method (its "
+                f"versions: {labels})", method=f"{module}.{method}"))
             continue
         version, contract = chosen
         if contract is None:
@@ -200,13 +200,12 @@ def _draft_node_refusals(node: Mapping[str, Any], module: str, method: str,
     node_id, method_ref = str(node.get("id")), f"{module}.{method}"
     why = draft_run_refusal(module, method, node.get("folder"))
     if why is not None:
-        return [f"Node '{node_id}' ({method_ref}): {why}"]
+        return [refusal_about(node_id, why, method=method_ref)]
     pointer = read_draft(module, method)
     assert pointer is not None  # draft_run_refusal refuses no draft
     contract, error = draft_contract_now(pointer)
     if contract is None:
-        return [f"Node '{node_id}' ({method_ref}): the draft's method.yaml "
-                f"cannot be read: {error}"]
+        return [refusal_about(node_id, f"the draft's method.yaml cannot be read: {error}", method=method_ref)]
     return draft_param_refusals(node, variants, contract)
 
 
@@ -252,14 +251,14 @@ def _variant_refusals(node_id: str, method_ref: str, version_label: str,
     if variants is None:
         return []
     if not isinstance(variants, Mapping):
-        return [f"Node '{node_id}': its param_sets entry must map variant "
-                f"names to params, got {type(variants).__name__}"]
+        return [refusal_about(node_id, f"its param_sets entry must map variant names to "
+                              f"params, got {type(variants).__name__}")]
     refusals: list[str] = []
     for name, values in variants.items():
         if not isinstance(values, Mapping):
-            refusals.append(f"Node '{node_id}' variant '{name}': must be a "
-                            f"mapping of parameters, got "
-                            f"{type(values).__name__}")
+            refusals.append(refusal_about(
+                node_id, f"must be a mapping of parameters, got {type(values).__name__}",
+                variant=name))
             continue
         refusals.extend(param_refusals(node_id, method_ref, version_label,
                                        values, params_schema, variant=str(name)))
@@ -358,8 +357,10 @@ def draft_refusals(document: Mapping[str, Any], root: Path | str) -> list[dict[s
             # One message per node: each part but the last ends its sentence.
             closed = [d if d.endswith(".") else f"{d}." for d in details[:-1]]
             detail = " ".join([*closed, details[-1]])
+            message = refusal_about(node_id, detail, method=qualified)
             refusals.append({**base, "kind": "draft_invalid", "reasons": reasons,
-                             "message": f"Node '{node_id}' ({qualified}): {detail}"})
+                             "message": message,
+                             "messageParts": refusal_entry(message)["messageParts"]})
             continue
         口 = Step(step_num=1.2, name="Is its draft run still in progress",
                  purpose="Another pipeline's draft run of it still running "
@@ -371,7 +372,8 @@ def draft_refusals(document: Mapping[str, Any], root: Path | str) -> list[dict[s
                 **base, "kind": "draft_in_use",
                 "pipelineId": str(record.get("pipeline_id") or "") or None,
                 "pipelineName": record.get("pipeline_name"),
-                "message": f"Node '{node_id}' ({qualified}): {busy}"})
+                "message": (message := refusal_about(node_id, busy, method=qualified)),
+                "messageParts": refusal_entry(message)["messageParts"]})
     return refusals
 
 
@@ -401,11 +403,11 @@ class DraftNodeNotice(NamedTuple):
     @property
     def text(self) -> str:
         """The one line: the node, the draft and its folder, then the newest version."""
-        line = (f"Node '{self.node_id}' runs the draft of "
-                f"{self.module}.{self.method} (folder {self.folder})")
-        if self.newest_label is not None:
-            line += f"; newest registered version is v{self.newest_label}"
-        return line
+        newest = ("" if self.newest_label is None
+                  else f"; newest registered version is v{self.newest_label}")
+        return refusal_about(
+            self.node_id, f"runs the draft of {self.module}.{self.method} "
+            f"(folder {self.folder}){newest}", as_subject=True)
 
 
 def draft_node_notices(document: Mapping[str, Any],
@@ -528,18 +530,25 @@ def document_verdict(document: Mapping[str, Any],
               "load's legality stage (prepare and load through the composer), "
               "whose refusal joins the verdict's errors in the load's words; "
               "then one line per node that runs a draft, a warning when the "
-              "method has a registered version",
-      inputs="A pipeline document as submitted, and the project root",
-      outputs="{valid, errors, warnings, draftRefusals, draftNotices}",
+              "method has a registered version; each error also as an entry "
+              "naming its node; on request, the cache prediction of a "
+              "document that passes",
+      inputs="A pipeline document as submitted, the project root, and "
+             "whether to predict the cache",
+      outputs="{valid, errors, refusals, warnings, draftRefusals, "
+              "draftNotices}, plus cachePrediction when asked for",
       critical="No launch, no Docker, nothing written; a document it passes "
                "is one run_pipeline's preparation and load accept")
 def check_document(document: Mapping[str, Any],
-                   root: Path | str | None = None) -> dict[str, Any]:
+                   root: Path | str | None = None, *,
+                   predict_cache: bool = False) -> dict[str, Any]:
     """The check-pipeline verdict on a document: the verdict plus the load.
 
     Args:
         document: The document as submitted (its ``{$var}`` refs intact).
         root: The project root; the resolved one when omitted.
+        predict_cache: Also predict each target's cache status
+            (``cache_status``) when the document passes.
 
     Returns:
         ``document_verdict``'s answer when it refuses the document;
@@ -548,7 +557,12 @@ def check_document(document: Mapping[str, Any],
         ``valid`` false when there is one. Either way it carries one line
         per node that runs a draft the verdict does not refuse
         (``draft_node_notices``): in ``warnings`` when the method has a
-        registered version, else under ``draftNotices``.
+        registered version, else under ``draftNotices``. ``refusals`` holds
+        one ``{message, nodeId}`` per error, in order: the error's words and
+        the node it is about (``None`` for the document as a whole).
+        ``cachePrediction`` (a ``CacheStatusReport``) is there only when
+        ``predict_cache`` is set: the prediction for a document that passes,
+        else ``None``.
 
     Raises:
         DatabaseUnreachableError: The database cannot be reached.
@@ -572,7 +586,7 @@ def check_document(document: Mapping[str, Any],
         try:
             load_pipeline_from_document(prepare_document(document))
         except PipelineDocumentError as exc:
-            refused = getattr(exc, "refusals", None) or [str(exc)]
+            refused = _load_refusals(exc)
             errors = verdict["errors"] + [e for e in refused
                                           if e not in verdict["errors"]]
             verdict = {**verdict, "valid": False, "errors": errors}
@@ -580,8 +594,50 @@ def check_document(document: Mapping[str, Any],
     口 = Step(step_num=3, name="Name the nodes that run a draft",
              purpose="One line per draft node the verdict does not refuse: a "
                      "warning naming the newest registered version when there "
-                     "is one, else a plain line under draftNotices")
-    return _with_draft_notices(verdict, document, root)
+                     "is one, else a plain line under draftNotices; each error "
+                     "also as {message, nodeId}, its node read from the "
+                     "refusal's data")
+    verdict = _with_draft_notices(verdict, document, root)
+    verdict["refusals"] = [refusal_entry(e) for e in verdict["errors"]]
+
+    if predict_cache:
+        verdict["cachePrediction"] = None
+        if verdict["valid"]:
+            from .cache_status import cache_status
+            口 = AutoStep(step_num=4, name="Predict the cache")
+            verdict["cachePrediction"] = cache_status(document)
+    return verdict
+
+
+def _load_refusals(exc: PipelineDocumentError) -> list[str]:
+    """The refusals a failed preparation or load raised, each with its node.
+
+    A validator refusal carries every refusal (``refusals``); any other is
+    one, its node read from the error raised (``node_id``) or from the
+    refusal it was raised with, along the chain of causes.
+
+    Args:
+        exc: The preparation's or the load's ``PipelineDocumentError``.
+
+    Returns:
+        The refusals, in the words raised.
+    """
+    refused = getattr(exc, "refusals", None)
+    if refused:
+        return list(refused)
+    cause: BaseException | None = exc
+    while cause is not None:
+        node = getattr(cause, "node_id", None)
+        if node is None and cause.args and isinstance(cause.args[0], str):
+            node = refused_node(cause.args[0])
+        if node is not None:
+            words = str(exc)
+            if cause.args and str(cause.args[0]) == words:
+                return [cause.args[0] if isinstance(cause.args[0], Refusal)
+                        else Refusal(words, node)]
+            return [Refusal(words, node)]
+        cause = cause.__cause__
+    return [str(exc)]
 
 
 @task(purpose="Check a pipeline file for check-pipeline: read it as "

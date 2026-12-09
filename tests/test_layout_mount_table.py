@@ -109,6 +109,65 @@ def test_code_copy_row_is_bound_read_only_at_its_work_path(tmp_path):
             == "/work/.wfc/runs/code/4b825dc6/sub dir/main.py")
 
 
+@workflow(purpose="A session's extra rows (a method folder outside the project "
+                  "at /method, read-write; a read-only row) ride the same "
+                  "table: the Docker argv, the Apptainer argv, the bind "
+                  "check's argv and translation carry them row for row, after "
+                  "the base rows, which are unchanged",
+          inputs="A project root, its DVC cache dir, a method folder and a "
+                 "notebook folder outside the project",
+          outputs="Every consumer's binds equal to the table's bind specs, "
+                  "each extra row translating under its container root")
+def test_extra_rows_ride_the_one_table(tmp_path):
+    from wfc.environments.bind_check import BindExpectations, bind_check_command
+
+    project = tmp_path / "proj"
+    cache = tmp_path / "dvc cache"
+    method = tmp_path / "my method"
+    notebooks = tmp_path / "nb"
+    for folder in (project, cache, method, notebooks):
+        folder.mkdir()
+    extra = (layout.Mount(method, layout.METHOD_MOUNT),
+             layout.Mount(notebooks, layout.NOTEBOOKS_MOUNT, read_only=True))
+    base = layout.mount_table(project, cache)
+    table = layout.mount_table(project, cache, extra=extra)
+    assert table == base + extra
+    expected_binds = [layout.bind_spec(row) for row in table]
+    assert expected_binds[2] == f"{method.resolve().as_posix()}:/method"
+    assert expected_binds[3].endswith(":/notebooks:ro")
+
+    docker = build_docker_command(IMAGE_REF, project, cache, ["python"], uid=1000,
+                                  gid=1000, extra_mounts=extra)
+    apptainer = build_apptainer_command(IMAGE_REF, project, cache, ["python"],
+                                        extra_mounts=extra)
+    check = bind_check_command(IMAGE_REF, project, cache,
+                               BindExpectations(config_size=None, cache_entries=None),
+                               uid=1000, gid=1000, name="c", extra_mounts=extra)
+    assert _flag_values(docker, "-v") == expected_binds
+    assert _flag_values(apptainer, "--bind") == expected_binds
+    assert _flag_values(check, "-v") == expected_binds
+    assert _flag_values(docker, "-w") == [layout.WORK_MOUNT]
+
+    for row in extra:
+        assert layout.translate_host_path(str(row.host / "a.ipynb"), table) == (
+            f"{row.container}/a.ipynb")
+    # Without extra rows nothing a step binds moves.
+    assert (build_docker_command(IMAGE_REF, project, cache, ["python"], uid=1, gid=1)
+            == build_docker_command(IMAGE_REF, project, cache, ["python"], uid=1, gid=1,
+                                    extra_mounts=()))
+
+
+def test_an_extra_row_at_a_bound_container_path_is_refused(tmp_path):
+    """Two rows at one container path would shadow each other: refused."""
+    with pytest.raises(ValueError, match="repeats a container path"):
+        layout.mount_table(tmp_path / "p", tmp_path / "c",
+                           extra=(layout.Mount(tmp_path / "m", layout.WORK_MOUNT),))
+    with pytest.raises(ValueError, match="repeats a container path"):
+        layout.mount_table(tmp_path / "p", tmp_path / "c",
+                           extra=(layout.Mount(tmp_path / "m", layout.METHOD_MOUNT),
+                                  layout.Mount(tmp_path / "n", layout.METHOD_MOUNT)))
+
+
 def test_a_code_copy_outside_the_project_root_is_refused(tmp_path):
     """A copy translation cannot place under /work has no container path."""
     project = tmp_path / "proj"

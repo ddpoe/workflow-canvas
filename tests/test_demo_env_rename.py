@@ -31,7 +31,8 @@ from tests.fixtures.fakes import (
     stub_server_bind,
 )
 from tests.test_demo_preflight import _tree_snapshot
-from tests.test_env_push_name_rule import BASE, _set_base
+from tests.fixtures.env_builds import REGISTRY_BASE as BASE
+from tests.fixtures.env_builds import set_registry_base as _set_base
 from tests.test_push_env import _Docker
 from wfc.reserved import DEMO_ENV_NAME
 

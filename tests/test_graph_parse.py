@@ -80,7 +80,7 @@ def test_parse_refuses_a_link_naming_an_unknown_node():
             {"source": "ghost", "target": "b", "target_slot": "data"},
         ],
     )
-    with pytest.raises(ValueError, match="unknown source node ghost"):
+    with pytest.raises(ValueError, match="'ghost' is not a node"):
         _load(unknown_source)
 
     unknown_target = _selector_rooted(
@@ -90,5 +90,5 @@ def test_parse_refuses_a_link_naming_an_unknown_node():
             {"source": "a", "target": "ghost", "target_slot": "data"},
         ],
     )
-    with pytest.raises(ValueError, match="unknown target node ghost"):
+    with pytest.raises(ValueError, match="'ghost' is not a node"):
         _load(unknown_target)

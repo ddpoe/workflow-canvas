@@ -125,8 +125,10 @@ from .draft import (
     update_draft,
 )
 from .env_references import (
+    RebuildReferences,
     methods_referencing_env,
     methods_whose_newest_version_uses_env,
+    rebuild_references,
     version_fingerprints_recording_env,
     versions_recording_env,
 )
@@ -219,6 +221,8 @@ __all__ = [
     "UnregisteredSnapshotError",
     "extract_version_copy",
     "methods_whose_newest_version_uses_env",
+    "RebuildReferences",
+    "rebuild_references",
     "version_contracts",
     "chosen_version",
     "contracts_by_version",

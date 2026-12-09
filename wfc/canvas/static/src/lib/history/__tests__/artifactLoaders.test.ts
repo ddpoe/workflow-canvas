@@ -70,7 +70,7 @@ describe('artifact loaders', () => {
 
   it('a refused preview raises the server\'s own words', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(
-      JSON.stringify({ detail: 'no preview for this file type' }), { status: 415 },
+      JSON.stringify({ kind: 'refused', message: 'no preview for this file type', reasons: [], hint: null }), { status: 415 },
     )));
     await expect(fetchArtifactPreview('run 1', 'markers.parquet')).rejects.toThrow('no preview for this file type');
   });

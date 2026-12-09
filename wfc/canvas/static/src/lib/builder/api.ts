@@ -20,6 +20,7 @@ import type {
 import type { CacheStatusResponse } from './runsPreviewStatus.js';
 import type { components } from '../types/api.js';
 import { rememberModuleColors } from '../shared/moduleColor.svelte.js';
+import { fetchJson } from '../shared/fetchJson.js';
 // `stores.ts` imports this module too; neither reads the other at load time
 // (`modules` is written only when `refreshPalette` runs).
 import { modules } from './stores.js';
@@ -195,18 +196,20 @@ export type SnapshotCheckEntry = components['schemas']['SnapshotCheckEntry'];
  *     One entry per draft (``current``, ``stale``, ``invalid`` or ``missing``).
  *
  * Raises:
- *     Error: On any non-2xx response or wire failure.
+ *     RouteError: On any non-2xx response (`shared/fetchJson.ts`).
+ *     TypeError: On a wire failure.
  */
 export async function checkDraftSnapshots(
   drafts: { module: string; method: string }[],
 ): Promise<SnapshotCheckEntry[]> {
-  const resp = await fetch('/api/registry/drafts/snapshot-check', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ drafts }),
-  });
-  if (!resp.ok) throw new Error(`status ${resp.status}`);
-  const body: components['schemas']['SnapshotCheckResponse'] = await resp.json();
+  const body = await fetchJson<components['schemas']['SnapshotCheckResponse']>(
+    '/api/registry/drafts/snapshot-check',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ drafts }),
+    },
+  );
   return body.drafts ?? [];
 }
 
@@ -225,16 +228,15 @@ export async function checkDraftSnapshots(
  *     Every target's row, or ``blocked_reason`` when the document is refused.
  *
  * Raises:
- *     Error: On any non-2xx response or wire failure.
+ *     RouteError: On any non-2xx response (`shared/fetchJson.ts`).
+ *     TypeError: On a wire failure.
  */
-export async function fetchCacheStatus(pipeline: PipelineJSON): Promise<CacheStatusResponse> {
-  const resp = await fetch('/api/wfc/cache-status', {
+export function fetchCacheStatus(pipeline: PipelineJSON): Promise<CacheStatusResponse> {
+  return fetchJson('/api/wfc/cache-status', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(pipeline),
   });
-  if (!resp.ok) throw new Error(`status ${resp.status}: ${await resp.text()}`);
-  return resp.json();
 }
 
 /**
@@ -259,6 +261,95 @@ export async function fetchArchiveStatus(): Promise<ArchiveStatus | null> {
   const resp = await fetch('/api/wfc/archive-status');
   if (!resp.ok) return null;
   return resp.json();
+}
+
+// ---------- The agent's draws (the canvas routes) ----------
+
+/** A tab's push's answer: whether the tab is now the active one, and how many are open. */
+export type TabPushResponse = components['schemas']['TabPushResponse'];
+/** The user's agent settings (`~/.wfc/settings.toml`) and the file's path. */
+export type AgentSettings = components['schemas']['AgentSettings'];
+/** The agent settings to set; one left out is unchanged. */
+export type AgentSettingsChange = components['schemas']['AgentSettingsChange'];
+/** A tab's answer to a draw. */
+export type DrawAnswer = components['schemas']['DrawAnswer'];
+/** What a tab did with a draw. */
+export type DrawOutcome = DrawAnswer['outcome'];
+
+/** The event stream a canvas tab listens on, for `tabId`. */
+export function canvasEventsUrl(tabId: string): string {
+  return `/api/canvas/events?tab=${encodeURIComponent(tabId)}`;
+}
+
+/**
+ * Send the server this tab's Builder: its pipeline, selection and stamp.
+ *
+ * Args:
+ *     tabId: The tab's id.
+ *     pipeline: The Builder's pipeline (`exportPipeline()`).
+ *     selection: The selected node ids.
+ *     stamp: The pipeline's stamp.
+ *
+ * Returns:
+ *     Whether the tab is now the active one, and how many tabs are open.
+ *
+ * Raises:
+ *     RouteError: On a refusal or any non-2xx response.
+ */
+export function pushCanvasTab(
+  tabId: string, pipeline: PipelineJSON, selection: string[], stamp: string,
+): Promise<TabPushResponse> {
+  return fetchJson(`/api/canvas/tabs/${encodeURIComponent(tabId)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pipeline, selection, stamp }),
+  });
+}
+
+/**
+ * Answer a draw: what the tab did with it, and its Builder after.
+ *
+ * Args:
+ *     drawId: The draw's id, from its event.
+ *     answer: The outcome, whether the user had changed the Builder, and
+ *         the tab's document, selection and stamp after the answer.
+ *
+ * Raises:
+ *     RouteError: On a refusal (`not_found`, `already_answered`).
+ */
+export async function answerDraw(drawId: string, answer: DrawAnswer): Promise<void> {
+  await fetchJson(`/api/canvas/draws/${encodeURIComponent(drawId)}/answer`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(answer),
+  });
+}
+
+/**
+ * Read the user's agent settings.
+ *
+ * Raises:
+ *     RouteError: On a refusal (`settings_unreadable`), with its message.
+ */
+export function fetchAgentSettings(): Promise<AgentSettings> {
+  return fetchJson('/api/canvas/settings');
+}
+
+/**
+ * Set some of the user's agent settings; the others are unchanged.
+ *
+ * Returns:
+ *     Every setting as the file now holds it.
+ *
+ * Raises:
+ *     RouteError: On a refusal (`settings_unreadable`), with its message.
+ */
+export function patchAgentSettings(change: AgentSettingsChange): Promise<AgentSettings> {
+  return fetchJson('/api/canvas/settings', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(change),
+  });
 }
 
 /**

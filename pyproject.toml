@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "workflow-canvas"
-version = "0.8.1"
+version = "0.9.0b1"
 description = "A visual dry-lab notebook for reproducible analysis: build pipelines in a canvas or with your AI agent, and rerun and check any result"
 authors = ["Dante <dantepoe@noboundssolutions.com>"]
 license = "BSD-3-Clause"
@@ -58,7 +58,7 @@ pydantic = ">=2.0.0"
 snakemake = ">=8.0"
 axiom-annotations = "^0.1.0"
 dvc = "^3.67.1"
-wfc-client = ">=0.3.0,<0.4.0"
+wfc-client = ">=0.4.0b1,<0.5.0"
 # The canvas is a default dependency: `pip install workflow-canvas` then
 # `wfc canvas` works.
 fastapi = ">=0.110"
@@ -68,6 +68,10 @@ psutil = ">=5.9"
 packaging = ">=23.0"
 # The canvas converts image outputs (TIFF, 16-bit, large) to PNG previews.
 pillow = "^12.2"
+# wfc-mcp, the MCP server agents drive wfc through, and the HTTP client it
+# reaches the canvas with.
+mcp = ">=2.3,<3"
+httpx = ">=0.27"
 # DVC's remote plugins, each behind its own extra (a local remote needs none).
 dvc-s3 = {version = "*", optional = true}
 dvc-ssh = {version = "*", optional = true}
@@ -82,7 +86,7 @@ azure = ["dvc-azure"]
 remotes = ["dvc-s3", "dvc-ssh", "dvc-gs", "dvc-azure"]
 
 [tool.poetry.group.dev.dependencies]
-axiom-graph = {version = "^3.1.0", extras = ["viz", "js"]}
+axiom-graph = {version = "^3.2.0", extras = ["viz", "js"]}
 pytest = ">=9.0.2,<10"
 moto = {version = ">=5.0", extras = ["server"]}
 ruff = ">=0.6"
@@ -119,6 +123,14 @@ markers = [
 addopts = [
     "--tb=short",
     "-m", "not slow and not integration and not ghcr",
+]
+# SQLModel's metaclass still passes Pydantic a class-based `config`; the
+# deprecation is SQLModel's to fix, not ours. Its category is named as the
+# builtin DeprecationWarning (PydanticDeprecatedSince20 subclasses it), so
+# reading this filter never imports pydantic: the wfc-client job's minimal
+# environment has none.
+filterwarnings = [
+    "ignore::DeprecationWarning:sqlmodel\\.main",
 ]
 
 # Linting: `poetry run ruff check` (add `--fix` to apply the safe fixes).

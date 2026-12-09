@@ -22,6 +22,7 @@ from pathlib import Path
 import pytest
 from axiom_annotations import Step, workflow
 
+from tests.fixtures.env_builds import set_registry_base
 from tests.fixtures.fakes import (
     refuse_docker,
     stub_docker_image_content,
@@ -68,14 +69,6 @@ def _setup(project: Path, monkeypatch, names: list[str]):
 PUSHABLE = ["tools", "my_env", "a__b", "x--y", "wfc-demo-env", "image-io",
             "fixture-env", "e1", "env.v2"]
 UNPUSHABLE = ["MyTools", "_x", "x-", "a___b", "a_-b", "__demo__env"]
-
-
-def _set_base(project: Path) -> None:
-    from wfc.persistence import set_registry_url
-
-    config = set_registry_url(project, BASE)
-    _git(project, "add", "--", config.relative_to(project).as_posix())
-    _git(project, "commit", "-q", "-m", "set the registry base")
 
 
 def _tree(root: Path) -> dict[str, bytes]:
@@ -128,7 +121,7 @@ def test_the_fixes_follow_where_the_name_is_read():
 def test_register_env_refuses_an_unpushable_name_before_docker(
         tmp_project, monkeypatch, capsys):
     stub_readiness_probes(monkeypatch, docker="ok")
-    _set_base(tmp_project)
+    set_registry_base(tmp_project, BASE)
 
     口 = Step(step_num=1, name="A local byo image, base set",
              purpose="Refused before any Docker call; nothing written")
@@ -246,7 +239,7 @@ def test_the_chip_says_the_name_cannot_be_pushed(
 
     口 = Step(step_num=2, name="Base set",
              purpose="Still cannot_push, no older image counted as not pushed")
-    _set_base(tmp_project)
+    set_registry_base(tmp_project, BASE)
     chip = registry_chip("MyTools", tmp_project, container=container,
                          fingerprint=fingerprint, versions=[("m/a v1", older)])
     assert chip.state == "cannot_push"

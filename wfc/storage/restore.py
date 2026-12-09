@@ -4,27 +4,35 @@
 generated Snakefile's ``restore_sample`` rule runs before a root step.  It
 restores the sample's cache entry into the sample workspace
 (``.wfc/workspace/samples/<name>/<file name>``), pulling it from
-the remote on a local miss, and touches the rule's sentinel.
+the remote on a local miss, and writes the pipeline's own restore marker,
+the rule's output (``layout.pipeline_sample_ready_marker``). The marker is
+the pipeline's, so every pipeline's rule runs; a copy already intact costs
+it a stamp check.
 
 A restored copy is read-only and stamped (``layout.sample_stamp``) only
-after its bytes are checked against the sample's ``content_hash``. While
-the sentinel stands the rule does not run again, so materialize asks
-:func:`check_sample` before every read: a copy that is no longer what wfc
-registered is restored again from a checked cache entry, with a warning
-naming the sample.
+after its bytes are checked against the sample's ``content_hash``.
+Materialize asks :func:`check_sample` before every read: a copy that is no
+longer what wfc registered is restored again from a checked cache entry,
+with a warning naming the sample.
+
+One writer of a sample's view at a time: a restore, a check and a repair
+each hold the sample's lock file (:func:`hold_sample`) while they check,
+write and protect it, so two pipelines restoring one sample never write
+it at once; the second finds the copy intact.
 
 A restored sample is a view of its cache entry, held by the pipelines
 reading it: inside a pipeline both the restore and the check record the
-pipeline as holding the sample (the sentinel another pipeline left means
-this one's rule may never run), and :func:`end_pipeline_samples` removes
+pipeline as holding the sample, and :func:`end_pipeline_samples` removes
 the views the ending pipeline held that no other pipeline holds, with
-their readiness sentinels and stamps.
+their stamps.
 """
 
 from __future__ import annotations
 
 import os
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 
@@ -34,9 +42,10 @@ from sqlmodel import select
 from .. import layout
 from ..persistence import InUseKind, PushStatus, Sample, get_session
 from ..persistence import project_root as get_project_root
-from .cache import sample_repair
+from .cache import ResolveOutputError, sample_repair
 from .in_use import hold_for_pipeline, pipeline_keys, release_pipeline, remove_if_unheld
 from .integrity import check_entry, inputs_setting, read_stamp, record_keeps_change_time
+from .lock_file import hold_lock_file
 
 #: The restored copy is what wfc registered (an unstamped copy was hashed
 #: and stamped).
@@ -118,6 +127,30 @@ def _is_bare_file_name(recorded: str) -> bool:
     return not PureWindowsPath(recorded).drive
 
 
+@contextmanager
+def hold_sample(project_root: Path, name: str) -> Iterator[None]:
+    """Hold a sample's lock file: one writer of its restored view at a time.
+
+    Every restore, check and repair of the view holds it while it checks,
+    writes and protects the copy: a restore (:func:`restore_sample`), the check before a step
+    reads it (:func:`check_sample`) and ``wfc verify --repair``. A second
+    writer waits, then finds the copy intact. The lock is Storage's lock
+    file (``layout.sample_lock_path``), so a holder that stopped is taken
+    over; it is not re-entrant.
+
+    Args:
+        project_root: Project root directory.
+        name: The sample's name.
+
+    Yields:
+        Nothing; the sample is held until the block ends.
+    """
+    lock = layout.sample_lock_path(Path(project_root), name)
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with hold_lock_file(lock):
+        yield
+
+
 def sample_data_path(project_root: Path, sample: Sample | str) -> Path | None:
     """Return where a registered sample's data sits once restored.
 
@@ -176,7 +209,7 @@ def restore_sample(
     A row carrying no ``content_hash`` is a **malformed record**: the
     cache is content-addressed, so there is nothing to look the bytes up
     by. The restore refuses, naming the sample and the one command that
-    fixes it, and writes no readiness sentinel -- the run stops here
+    fixes it, and writes no restore marker -- the run stops here
     rather than proceeding over a sample wfc cannot materialize. A
     pipeline normally never reaches this: ``load_sample_hashes`` refuses
     the same record at pipeline start, where the whole sample set is
@@ -197,14 +230,22 @@ def restore_sample(
     changed object is pulled again when the sample is recorded pushed and
     refused otherwise), then the copy is made with the hashing copy (a
     file) or the checkout (a directory), read-only, and stamped only when
-    it matches ``content_hash``.
+    it matches ``content_hash``. The check, the restore and the protect
+    run while the sample's lock is held (:func:`hold_sample`), so two
+    restores of one sample never write at once.
 
     Inside a pipeline the restore first records the pipeline as holding
     the sample's view (Storage's in-use records), before it checks or
     makes the view, so the end of another pipeline that restored the same
     sample keeps it; the end of this one removes it
-    (:func:`end_pipeline_samples`). A restore outside a pipeline records
-    nothing.
+    (:func:`end_pipeline_samples`). It then writes the pipeline's own
+    restore marker, the output of the pipeline's ``restore_sample`` rule.
+    A restore outside a pipeline records nothing and writes no marker.
+
+    Last, the restore makes sure the sample's read copy is there
+    (:func:`~wfc.storage.sample_copy.sample_read_copy`), the copy no
+    pipeline's end removes, which a session and the reader read. A copy
+    that cannot be built is named on stderr; the restore stands.
 
     Args:
         name: Sample identifier.
@@ -223,6 +264,12 @@ def restore_sample(
     """
     project_root = Path(project_root) if project_root is not None else get_project_root()
 
+    口 = Step(step_num=1, name="Read and check the sample's row",
+             purpose="Refuse an unregistered sample, a row with no content hash, "
+                     "a registered_path that is not a bare file name, or a "
+                     "malformed cache entry",
+             outputs="the hash, the destination under the sample workspace, "
+                     "whether the sample is recorded pushed")
     with get_session() as session:
         sample = session.exec(
             select(Sample).where(Sample.name == name)
@@ -271,27 +318,56 @@ def restore_sample(
     # restored this sample keeps a view a record names, and one whose
     # removal commits before this record finds the view gone here and makes
     # it again.
+    口 = Step(step_num=2, name="Record the pipeline's hold",
+             purpose="Inside a pipeline, record it as holding the sample's view "
+                     "before the view is checked or made")
     holder = _pipeline_holding(pipeline_id)
     if holder is not None:
         hold_for_pipeline(InUseKind.sample_view, name, holder)
 
-    # Idempotent: a copy that is what wfc registered (by its stamp, or by a
-    # re-hash that then stamps it) is kept; anything else is restored again
-    # from a checked cache entry.
-    setting = inputs_setting(project_root)
-    stamp = layout.sample_stamp(project_root, name)
-    if not check_entry(dest, recorded_hash=hash_val, stamp=stamp, setting=setting).intact:
-        problem = restore_verified(name, hash_val, pushed, dest, project_root, setting)
-        if problem is not None:
-            print(f"ERROR: cannot restore sample '{name}' — {problem}", file=sys.stderr)
-            sys.exit(1)
-
-    _touch_sentinel(project_root, name)
-    # The folder holding the sample is read-only too, so a method that
-    # writes beside its input fails at the write (POSIX; Windows ignores
-    # the read-only attribute on a directory).
+    # One writer of the view at a time: another pipeline restoring or
+    # checking this sample now finishes first, and this restore then finds
+    # its copy intact.
     from .cache import protect_dirs
-    protect_dirs(layout.sample_dir(project_root, name))
+    口 = Step(step_num=3, name="Keep or restore the view",
+             purpose="Under the sample's lock: keep a copy the integrity check "
+                     "finds intact, else restore it from a checked cache entry "
+                     "(refusing when that fails); then make its folder read-only")
+    with hold_sample(project_root, name):
+        # Idempotent: a copy that is what wfc registered (by its stamp, or
+        # by a re-hash that then stamps it) is kept; anything else is
+        # restored again from a checked cache entry.
+        setting = inputs_setting(project_root)
+        stamp = layout.sample_stamp(project_root, name)
+        if not check_entry(dest, recorded_hash=hash_val, stamp=stamp,
+                           setting=setting).intact:
+            problem = restore_verified(name, hash_val, pushed, dest, project_root,
+                                       setting)
+            if problem is not None:
+                print(f"ERROR: cannot restore sample '{name}' — {problem}",
+                      file=sys.stderr)
+                sys.exit(1)
+        # The folder holding the sample is read-only too, so a method that
+        # writes beside its input fails at the write (POSIX; Windows ignores
+        # the read-only attribute on a directory).
+        protect_dirs(layout.sample_dir(project_root, name))
+
+    # The sample's read copy, which no pipeline's end removes: what a
+    # session and the reader read. The entry is local now, so nothing is
+    # pulled; a copy that cannot be built leaves the restore standing.
+    from .sample_copy import sample_read_copy
+    try:
+        口 = AutoStep(step_num=4, name="Build the sample's read copy")
+        sample_read_copy(project_root, name, setting=setting)
+    except (ResolveOutputError, OSError) as exc:
+        print(f"WARNING: sample '{name}' was restored, but its read copy "
+              f"could not be built: {exc}. `wfc cache pull --sample {name}` builds "
+              f"it.", file=sys.stderr)
+
+    口 = Step(step_num=5, name="Write the pipeline's restore marker",
+             purpose="Inside a pipeline only: the output of its restore_sample rule")
+    if holder is not None:
+        _write_pipeline_marker(project_root, holder, name)
 
 
 @task(purpose="Restore a sample whose copy is missing or changed from a checked "
@@ -320,8 +396,9 @@ def restore_verified(name: str, hash_val: str, pushed: bool, dest: Path,
     The restore opens the sample's folder to write into it; a restore that
     succeeds makes the folder and every directory under it read-only again,
     so every repair (the restore rule's, a step's check, ``wfc verify
-    --repair``) leaves it protected. A caller that then writes the ready
-    sentinel protects the folder again after it.
+    --repair``) leaves it protected. Every caller holds the sample's lock
+    (:func:`hold_sample`) around it, so no other writer opens or protects
+    the folder meanwhile.
 
     Args:
         name: The sample's name.
@@ -456,11 +533,11 @@ def check_sample(name: str, project_root: Path | str | None = None,
     not restored here: the reader refuses it as not restored.
 
     Inside a pipeline the check first records the pipeline as holding the
-    sample's view. The pipeline's restore rule does not run while another
-    pipeline's sentinel stands, so this is the record that keeps that
-    pipeline's end from removing the view this step reads. A copy missing
-    after the record (the other pipeline's end removed it first) is
-    restored here as the restore rule restores it.
+    sample's view, so another pipeline's end does not remove the view this
+    step reads. A copy missing after the record (another pipeline's end
+    removed it first) is restored here as the restore rule restores it.
+    The check, the protect and any repair run while the sample's lock is
+    held (:func:`hold_sample`).
 
     Args:
         name: The sample's name.
@@ -505,45 +582,47 @@ def check_sample(name: str, project_root: Path | str | None = None,
             f"{sample_repair(name)}"
         ))
     pushed = row.push_status == PushStatus.pushed.value
-    if not os.path.lexists(dest):
-        # Inside a pipeline: another pipeline's end removed the view after
-        # this pipeline's rule saw its sentinel. Restore it as the rule does.
-        problem = restore_verified(name, row.content_hash, pushed, dest, root,
-                                   setting if setting is not None else inputs_setting(root))
-        if problem is not None:
-            return SampleCheck(name, SAMPLE_REFUSED, (
-                f"sample '{name}' is not restored, and wfc could not restore "
-                f"it: {problem}"))
-        _touch_sentinel(root, name)
-        from .cache import protect_dirs
-        protect_dirs(layout.sample_dir(root, name))
-        return SampleCheck(name, SAMPLE_INTACT)
-
-    口 = Step(step_num=2, name="Check and protect the copy",
-             purpose="The one integrity check against the sample's stamp; an "
-                     "unstamped copy is hashed and stamped. A copy found intact "
-                     "by a re-hash, or vouched for by a stamp with no change "
-                     "time, that is still writable is made read-only; one a "
-                     "stamp with a change time vouched for is not walked",
-             critical="The protect step never re-stamps: the stamp the check "
-                      "wrote holds the record taken before its hash, so a "
-                      "write after the hash is found by the next check")
     setting = setting if setting is not None else inputs_setting(root)
-    stamp = layout.sample_stamp(root, name)
-    verdict = check_entry(dest, recorded_hash=row.content_hash, stamp=stamp,
-                          setting=setting)
-    if verdict.intact:
-        # A vouching stamp that records a change time means no chmod since
-        # it was written (a chmod moves it), so the copy is not walked. A
-        # re-hashed copy, or one vouched for by a stamp with no change time
-        # (FAT32, exFAT), may still carry a write bit.
-        if verdict.hashed or not record_keeps_change_time(
-                read_stamp(stamp, row.content_hash)):
-            _protect_intact_copy(dest)
-        return SampleCheck(name, SAMPLE_INTACT)
+    # One writer of the view at a time: the check stamps and protects the
+    # copy, and a repair rewrites it, so another restore or check of this
+    # sample finishes first.
+    with hold_sample(root, name):
+        if not os.path.lexists(dest):
+            # Inside a pipeline: another pipeline's end removed the view
+            # after this pipeline's restore made it. Restore it as the rule
+            # does.
+            problem = restore_verified(name, row.content_hash, pushed, dest, root,
+                                       setting)
+            if problem is not None:
+                return SampleCheck(name, SAMPLE_REFUSED, (
+                    f"sample '{name}' is not restored, and wfc could not restore "
+                    f"it: {problem}"))
+            return SampleCheck(name, SAMPLE_INTACT)
 
-    口 = AutoStep(step_num=3, name="Repair from a checked cache entry")
-    problem = restore_verified(name, row.content_hash, pushed, dest, root, setting)
+        口 = Step(step_num=2, name="Check and protect the copy",
+                 purpose="The one integrity check against the sample's stamp; an "
+                         "unstamped copy is hashed and stamped. A copy found intact "
+                         "by a re-hash, or vouched for by a stamp with no change "
+                         "time, that is still writable is made read-only; one a "
+                         "stamp with a change time vouched for is not walked",
+                 critical="The protect step never re-stamps: the stamp the check "
+                          "wrote holds the record taken before its hash, so a "
+                          "write after the hash is found by the next check")
+        stamp = layout.sample_stamp(root, name)
+        verdict = check_entry(dest, recorded_hash=row.content_hash, stamp=stamp,
+                              setting=setting)
+        if verdict.intact:
+            # A vouching stamp that records a change time means no chmod
+            # since it was written (a chmod moves it), so the copy is not
+            # walked. A re-hashed copy, or one vouched for by a stamp with no
+            # change time (FAT32, exFAT), may still carry a write bit.
+            if verdict.hashed or not record_keeps_change_time(
+                    read_stamp(stamp, row.content_hash)):
+                _protect_intact_copy(dest)
+            return SampleCheck(name, SAMPLE_INTACT)
+
+        口 = AutoStep(step_num=3, name="Repair from a checked cache entry")
+        problem = restore_verified(name, row.content_hash, pushed, dest, root, setting)
     if problem is not None:
         return SampleCheck(name, SAMPLE_REFUSED, (
             f"sample '{name}' at {dest} is not what wfc registered, and wfc "
@@ -596,27 +675,25 @@ def _protect_intact_copy(dest: Path) -> None:
               file=sys.stderr)
 
 
-def _touch_sentinel(project_root: Path, name: str) -> None:
-    r"""Write the Snakemake readiness sentinel for a restored sample.
+def _write_pipeline_marker(project_root: Path, pipeline_id: str, name: str) -> None:
+    r"""Write a pipeline's restore marker for a restored sample.
 
-    Sample files live in the DVC cache rather than under
-    ``.wfc/workspace/samples/<name>/``, so Snakemake cannot use the sample
-    file itself as the restore rule's output. The rule's output is a
-    sentinel at ``<project_root>/.wfc/workspace/samples/<name>/.sample_ready``; its parent
-    directory is created if missing. The path is absolute via
-    ``get_project_root()`` so it is cwd-independent, which matters on
-    Windows UNC shell rules where ``cmd.exe`` rewrites cwd to ``C:\Windows``.
+    Sample files live in the DVC cache, and a sample's view is shared by
+    every pipeline reading it, so neither can be the restore rule's output.
+    The rule's output is the pipeline's own marker
+    (``layout.pipeline_sample_ready_marker``, in the pipeline's run dir);
+    its parent directory is created if missing. The path is absolute via
+    the project root so it is cwd-independent, which matters on Windows UNC
+    shell rules where ``cmd.exe`` rewrites cwd to ``C:\Windows``.
 
     Args:
         project_root: Project root directory.
+        pipeline_id: The pipeline whose rule restored the sample.
         name: Sample identifier.
     """
-    from .cache import open_dirs
-
-    sentinel = layout.sample_ready_sentinel(project_root, name)
-    sentinel.parent.mkdir(parents=True, exist_ok=True)
-    open_dirs(sentinel.parent)
-    sentinel.touch()
+    marker = layout.pipeline_sample_ready_marker(Path(project_root), pipeline_id, name)
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.touch()
 
 
 def _pipeline_holding(pipeline_id: str | None) -> str | None:
@@ -626,7 +703,7 @@ def _pipeline_holding(pipeline_id: str | None) -> str | None:
 
 def remove_restored_view(project_root: Path, name: str,
                          content_hash: str | None = None) -> None:
-    """Remove a restored sample's view: its folder (data and readiness sentinel) and stamp.
+    """Remove a restored sample's view: its folder and its stamp.
 
     The stamp goes first, so a view left half-removed is re-checked before
     use. No cache object is chmodded; with the sample's ``content_hash``
@@ -650,8 +727,8 @@ def remove_restored_view(project_root: Path, name: str,
 
 
 @task(purpose="End of a pipeline: remove the restored sample views the pipeline "
-              "held that no other pipeline holds, with their readiness sentinels "
-              "and stamps, and release the pipeline's in-use records",
+              "held that no other pipeline holds, with their stamps, and "
+              "release the pipeline's in-use records",
       inputs="the project root, the pipeline id; the pipeline's in-use records",
       outputs="the names of the samples whose views were removed; the cache "
               "entries untouched",
@@ -662,8 +739,7 @@ def end_pipeline_samples(project_root: Path | str, pipeline_id: str) -> list[str
     """Remove the views of the samples a pipeline restored or read, unless another pipeline holds them.
 
     Only the views go: each sample's folder under
-    ``.wfc/workspace/samples/`` (its data and ``.sample_ready`` sentinel)
-    and its stamp. The cache entry keeps the bytes, so the next pipeline's
+    ``.wfc/workspace/samples/`` and its stamp. The cache entry keeps the bytes, so the next pipeline's
     restore makes the view again, at no copy cost where the filesystem
     links. A view whose removal fails is named on stderr and left; the
     others still go, and every record of the pipeline is released.

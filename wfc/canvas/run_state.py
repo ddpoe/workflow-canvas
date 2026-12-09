@@ -2,11 +2,19 @@
 
 ``aggregate_pipeline_status`` reads the pipeline's run and output rows and
 its draft steps (a draft-mode node has no run rows; its steps are in its
-draft's ``draft-run.json``), tallies each node, projects the node states, settles the unstarted nodes,
-derives the overall status, and reads the log. Steps 2 to 5 are functions
-over plain values: run and output records in; tallies, node states and an
-overall status out. The status route is the HTTP wrapper around it and passes
-the job's step map, its thread's liveness and its recorded error as values.
+draft's ``draft-run.json``), tallies each node, projects the node states,
+reads what Execution stored about an ended pipeline, settles the method nodes
+without a record, derives the overall status, and reads the log. The tally,
+the projection, the settle and the overall status are functions over plain
+values: run and output records in; tallies, node states and an overall
+status out. The status route is the HTTP wrapper around it and passes the
+job's step map, its thread's liveness and its recorded error as values.
+
+No state is guessed. A method node the record says nothing about reads
+``pending`` while the pipeline is live and ``no_record`` once it has ended;
+a draft-mode node whose draft's results were cleared since the run reads
+``cleared`` with that draft's recorded reason. An ended pipeline's overall
+status is the outcome Execution stored on its ``pipeline_runs`` row.
 """
 
 from __future__ import annotations
@@ -25,8 +33,10 @@ from ..execution import (
     PIPELINE_MIXED,
     PIPELINE_RUNNING,
     PIPELINE_SUCCEEDED,
+    frozen_document,
     pipeline_status,
 )
+from ..execution.pipeline_list import pipeline_rows
 from ..persistence import (
     CANCEL_REASON_ENGINE_FAILED,
     CANCEL_REASON_INTERRUPTED,
@@ -37,6 +47,7 @@ from ..persistence import (
     RunOutput,
     get_session,
 )
+from .draft_views import cleared_parts
 
 # The newest failure's message is capped so the Inspector panel stays compact.
 _ERROR_MESSAGE_CAP = 600
@@ -193,6 +204,26 @@ class PipelineStatus:
     overall_status: str
     node_states: dict[str, dict[str, Any]]
     log: str
+
+
+@dataclass(frozen=True)
+class StoredPipeline:
+    """What Execution recorded about an ended pipeline, beyond its rows and steps.
+
+    Attributes:
+        status: The outcome stored on its ``pipeline_runs`` row (a
+            ``pipeline_status`` word), or ``None`` without a row.
+        draft_owners: Each draft-mode node of its frozen document mapped to
+            its owning draft, as ``<module>.<method>``; empty without a
+            document or a draft.
+        cleared: Each draft whose results were cleared since the run, as
+            ``<module>.<method>``, mapped to its recorded reason in
+            Execution's words ("outputs deleted", "removed", ...).
+    """
+
+    status: str | None = None
+    draft_owners: dict[str, str] = field(default_factory=dict)
+    cleared: dict[str, str] = field(default_factory=dict)
 
 
 def _aggregate_tally(tally: dict[str, int]) -> str:
@@ -572,57 +603,100 @@ def project_node_states(
 
 
 @task(
-    purpose="Give every method node without rows a pending state, then, once "
-            "the thread has ended with no error, settle the pending nodes as "
-            "completed (their runs were cache hits)",
+    purpose="Read what Execution recorded about an ended pipeline beyond its "
+            "rows: the outcome stored on its pipeline_runs row, each draft-mode "
+            "node's owning draft (Graph's draft_owners over the frozen "
+            "document), and each draft cleared since the run with its recorded "
+            "reason (the stored cleared reason, split per draft)",
+    inputs="The pipeline id and the project root (None reads no document)",
+    outputs="StoredPipeline; empty parts where there is no row or no document",
+)
+def read_stored_pipeline(pipeline_id: str, root: Path | None) -> StoredPipeline:
+    """Read an ended pipeline's stored outcome, draft owners and cleared drafts.
+
+    Args:
+        pipeline_id: The pipeline.
+        root: The project root, which holds the frozen document; ``None``
+            reads no document, so no node is draft-mode.
+
+    Returns:
+        What was recorded.
+    """
+    from ..execution.draft import qualified_draft
+    from ..graph import document_node, draft_owners
+
+    row = pipeline_rows({pipeline_id}).get(pipeline_id)
+    document = frozen_document(root, pipeline_id) if root is not None else None
+    owners: dict[str, str] = {}
+    drafts: list[str] = []
+    if document is not None:
+        try:
+            by_node = draft_owners(document)
+        except ValueError:  # the document's wiring has a cycle
+            by_node = {}
+        for node_id, owner in by_node.items():
+            owning = document_node(document, owner) or {}
+            name = qualified_draft(str(owning.get("module")), str(owning.get("method")))
+            owners[node_id] = name
+            if name not in drafts and node_id == owner:
+                drafts.append(name)
+    cleared: dict[str, str] = {}
+    if row is not None and (reason := (row.cleared_reason or "").strip()):
+        cleared = dict(cleared_parts(reason, list(row.drafts or drafts)))
+    return StoredPipeline(status=row.status if row is not None else None,
+                          draft_owners=owners, cleared=cleared)
+
+
+def _unrecorded_state(status: str, **extra: Any) -> dict[str, Any]:
+    """The state of a method node without rows or steps; push fields always present."""
+    return {"status": status, **extra, "push_state": "deferred",
+            "push_pending_count": 0, "push_failed_count": 0}
+
+
+@task(
+    purpose="Settle each method node with no row and no draft step: pending "
+            "while the pipeline is live; once it has ended, cleared with its "
+            "draft's recorded reason when it is draft-mode and the stored "
+            "cleared reason names its owning draft, else no_record (the record "
+            "says nothing about it; never a guessed completed)",
     inputs="The step map, the projected node states, the thread's liveness, "
-           "the job's recorded error",
+           "what Execution recorded about the ended pipeline",
     outputs="Node states for every method node; push fields always present",
 )
 def settle_unstarted_nodes(
     step_map: dict[str, str],
     node_states: dict[str, dict[str, Any]],
     thread_alive: bool,
-    error: Any,
+    stored: StoredPipeline | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """Settle the method nodes that have no rows.
+    """Settle the method nodes that have no rows and no draft steps.
 
     Args:
         step_map: Each canvas node id mapped to its method name.
         node_states: The projected node states; not modified.
-        thread_alive: Whether the pipeline's run thread is still alive.
-        error: The job's recorded error, or ``None``.
+        thread_alive: Whether the pipeline's run thread is still alive;
+            ``False`` means the pipeline has ended.
+        stored: What Execution recorded about the ended pipeline; ``None``
+            reads as nothing recorded (no node is draft-mode or cleared).
 
     Returns:
         The node states with every method node present.
     """
+    stored = stored or StoredPipeline()
     settled = dict(node_states)
-    # Method nodes not yet in the DB haven't started — mark them pending
-    # so the overall status doesn't flip to "completed" prematurely.
     for node_id, method_name in step_map.items():
-        if method_name and node_id not in settled:
-            # Push fields must always be present, even before any
-            # Run row exists for this node. Defaults to deferred + zeros.
-            settled[node_id] = {
-                "status": "pending",
-                "push_state": "deferred",
-                "push_pending_count": 0,
-                "push_failed_count": 0,
-            }
-
-    # If thread is dead and we still have pending nodes with no error,
-    # they were likely cache hits — mark them completed.
-    if not thread_alive and not error:
-        for node_id, ns in settled.items():
-            if ns["status"] == "pending":
-                # Preserve push-state fields when promoting to
-                # completed -- they were defaulted on the pending entry.
-                settled[node_id] = {
-                    "status": "completed",
-                    "push_state": ns.get("push_state", "deferred"),
-                    "push_pending_count": ns.get("push_pending_count", 0),
-                    "push_failed_count": ns.get("push_failed_count", 0),
-                }
+        if not method_name or node_id in settled:
+            continue
+        if thread_alive:
+            # Not started yet: it may still run.
+            settled[node_id] = _unrecorded_state("pending")
+            continue
+        owner = stored.draft_owners.get(node_id)
+        reason = stored.cleared.get(owner) if owner is not None else None
+        if reason is not None:
+            settled[node_id] = _unrecorded_state("cleared", cleared_reason=reason)
+        else:
+            settled[node_id] = _unrecorded_state("no_record")
     return settled
 
 
@@ -643,9 +717,10 @@ def _node_runs(node_state: dict[str, Any]) -> list[tuple[str, str | None]]:
     cancelled rows carry the reasons its ``cancel_reason_tally`` counts, and
     any cancelled row beyond those recorded none. A node without a tally
     stands for its display state: ``mixed`` is a completed and a failed run,
-    a settled ``completed`` one completed run, a state that has not ended
-    (``running``, ``unknown``) one running run, and ``pending`` none (it is
-    counted as pending instead).
+    ``completed`` one completed run, a state that has not ended
+    (``running``, ``unknown``) one running run, ``pending`` none (it is
+    counted as pending instead), and ``no_record`` and ``cleared`` none
+    (nothing is recorded for them, and they are never pending).
     """
     tally = node_state.get("tally")
     if tally:
@@ -659,7 +734,7 @@ def _node_runs(node_state: dict[str, Any]) -> list[tuple[str, str | None]]:
                 runs.append((status, reason))
         return runs
     status = node_state["status"]
-    if status == "pending":
+    if status in ("pending", "no_record", "cleared"):
         return []
     if status == "mixed":
         return [("completed", None), ("failed", None)]
@@ -669,58 +744,70 @@ def _node_runs(node_state: dict[str, Any]) -> list[tuple[str, str | None]]:
 
 
 @task(
-    purpose="Derive the pipeline's overall status from its node states: the "
-            "pipeline status rule over the nodes' run statuses with each "
-            "cancelled row's reason (an engine-side reason fails a pipeline "
-            "in which nothing completed) and the pending nodes, in the "
-            "route's words; an ended thread with an error and a "
-            "node still pending is failed, or cancelled when the user asked "
-            "for a cancel and no node failed",
+    purpose="Derive the pipeline's overall status, in the route's words: for "
+            "an ended pipeline the outcome Execution stored, when it has one "
+            "that is not running; otherwise the pipeline status rule over the "
+            "nodes' run statuses with each cancelled row's reason (an "
+            "engine-side reason fails a pipeline in which nothing completed) "
+            "and the pending nodes, a no_record or cleared node standing for "
+            "no run; an ended thread with an error and a node with no record "
+            "(or no node) is failed, or cancelled when the user asked for a "
+            "cancel and no node failed",
     inputs="The settled node states, the thread's liveness, the job's recorded "
-           "error, whether the user asked for a cancel",
-    outputs="The overall status",
+           "error, whether the user asked for a cancel, the stored outcome",
+    outputs="The overall status; once ended, always a word that ends polling",
 )
 def derive_overall_status(
     node_states: dict[str, dict[str, Any]], thread_alive: bool, error: Any,
-    cancel_requested: bool = False,
+    cancel_requested: bool = False, stored_status: str | None = None,
 ) -> str:
     """Derive the overall status of a pipeline.
 
-    The terminal word comes from Execution's ``pipeline_status``, the one
-    rule History's pipeline summary uses too, over the runs the node states
-    stand for (each status, and each cancelled row's reason) and the number
-    of nodes still pending; its
+    An ended pipeline (its thread no longer alive) reads the outcome
+    Execution stored on its ``pipeline_runs`` row, so the canvas and
+    History's pipeline list say the same thing. Without one, or while the
+    row still says running, and for a live pipeline, the word comes from
+    Execution's ``pipeline_status``, the one rule History's pipeline summary
+    uses too, over the runs the node states stand for (each status, and each
+    cancelled row's reason) and the number of nodes still pending; its
     ``succeeded`` reads ``completed`` here and its ``mixed``
-    ``completed_with_failures``.
+    ``completed_with_failures``. Only a live pipeline has pending nodes, so
+    an ended one always reads a word that ends polling.
 
     Args:
         node_states: The settled node states.
-        thread_alive: Whether the pipeline's run thread is still alive.
+        thread_alive: Whether the pipeline's run thread is still alive;
+            ``False`` means the pipeline has ended.
         error: The job's recorded error, or ``None``.
         cancel_requested: Whether the user asked for the pipeline to be
             cancelled.
+        stored_status: The outcome stored on the pipeline's row (a
+            ``pipeline_status`` word), or ``None`` without a row.
 
     Returns:
         ``pending``, ``running``, ``failed``, ``cancelled``,
         ``completed_with_failures`` or ``completed``.
     """
-    statuses = [ns["status"] for ns in node_states.values()] if node_states else []
-    if not statuses:
-        overall = "pending"
-    else:
-        runs = [run for ns in node_states.values() for run in _node_runs(ns)]
-        pending = sum(1 for s in statuses if s == "pending")
-        overall = CANVAS_OVERALL_STATUS[pipeline_status(runs, pending)]
+    if (not thread_alive and stored_status != PIPELINE_RUNNING
+            and stored_status in CANVAS_OVERALL_STATUS):
+        return CANVAS_OVERALL_STATUS[stored_status]
 
-    # A dead thread with an error is terminal. Any node still pending will
+    statuses = [ns["status"] for ns in node_states.values()]
+    if not statuses and thread_alive:
+        return "pending"
+    runs = [run for ns in node_states.values() for run in _node_runs(ns)]
+    pending = sum(1 for s in statuses if s == "pending")
+    overall = CANVAS_OVERALL_STATUS[pipeline_status(runs, pending)]
+
+    # A dead thread with an error is terminal. A node with no record will
     # never start, so the pipeline failed -- whether nothing ran at all or
     # some nodes finished before the failure. Without this a pipeline whose
-    # step was refused before writing a row reports running forever. A user
-    # cancel also ends the thread with an error and leaves the unstarted
-    # nodes pending; that pipeline was cancelled, unless a node had already
+    # step was refused before writing a row reports completed. A user
+    # cancel also ends the thread with an error and can leave nodes with no
+    # record; that pipeline was cancelled, unless a node had already
     # failed, since a real failure dominates a cancellation.
     if not thread_alive and error and (
-        overall == "pending" or any(s == "pending" for s in statuses)
+        not statuses or any(s == "no_record" for s in statuses)
     ):
         overall = "failed"
         if cancel_requested and not any(s == "failed" for s in statuses):
@@ -760,8 +847,10 @@ def read_pipeline_log(log_dir: str | None) -> str:
 @workflow(
     purpose="Aggregate a submitted pipeline's status: read its run and output "
             "rows and its draft steps, tally each node, project the node "
-            "states, settle the unstarted nodes, derive the overall status, "
-            "and read the log",
+            "states, read what Execution stored about it once it has ended, "
+            "settle the method nodes without a record (pending while live; "
+            "cleared or no_record once ended), derive the overall status "
+            "(the stored outcome once ended), and read the log",
     inputs="The pipeline id, its step map, its thread's liveness, its recorded "
            "error, its log directory, whether the user asked for a cancel, "
            "the project root",
@@ -787,7 +876,7 @@ def aggregate_pipeline_status(
         cancel_requested: Whether the user asked for the pipeline to be
             cancelled.
         root: The project root, where the draft-mode nodes' draft steps
-            are read; ``None`` reads none.
+            and the frozen document are read; ``None`` reads neither.
 
     Returns:
         The pipeline's aggregated status.
@@ -804,14 +893,20 @@ def aggregate_pipeline_status(
     口 = AutoStep(step_num=4, name="Project the node states")
     node_states = project_node_states(step_map, tallies)
 
-    口 = AutoStep(step_num=5, name="Settle the unstarted nodes")
-    node_states = settle_unstarted_nodes(step_map, node_states, thread_alive, error)
+    stored: StoredPipeline | None = None
+    if not thread_alive:
+        口 = AutoStep(step_num=5, name="Read what Execution stored about the ended pipeline")
+        stored = read_stored_pipeline(pipeline_id, root)
 
-    口 = AutoStep(step_num=6, name="Derive the overall status")
+    口 = AutoStep(step_num=6, name="Settle the method nodes without a record")
+    node_states = settle_unstarted_nodes(step_map, node_states, thread_alive, stored)
+
+    口 = AutoStep(step_num=7, name="Derive the overall status")
     overall = derive_overall_status(node_states, thread_alive, error,
-                                    cancel_requested)
+                                    cancel_requested,
+                                    stored.status if stored is not None else None)
 
-    口 = AutoStep(step_num=7, name="Read the log")
+    口 = AutoStep(step_num=8, name="Read the log")
     log = read_pipeline_log(log_dir)
 
     return PipelineStatus(

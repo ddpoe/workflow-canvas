@@ -162,7 +162,7 @@ def test_lineage_of_runs_with_no_recorded_version_is_refused_by_name(
     resp = client.get("/api/runs/2/lineage-pipeline")
 
     assert resp.status_code == 422, resp.text
-    detail = resp.json()["detail"]
+    detail = resp.json()["message"]
     assert "1 (qc.filter)" in detail
     assert "2 (align.filter)" in detail
     assert "palette" in detail

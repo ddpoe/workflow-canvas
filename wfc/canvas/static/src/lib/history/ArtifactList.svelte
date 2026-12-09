@@ -20,7 +20,7 @@
   } from './historyApi.js';
   import type { Artifact, ArtifactChild, ViewerKind } from './historyApi.js';
   import { formatBytes } from './historyUtils.js';
-  import { tooLargeText, type ViewerItem } from './viewerFormat.js';
+  import type { ViewerItem } from './viewerFormat.js';
   import ArtifactViewer from './ArtifactViewer.svelte';
   import {
     categoryOf,
@@ -84,12 +84,15 @@
     previewLoaded = new Set(previewLoaded).add(path);
   }
 
-  /** An image the route would not answer: say whether it is too large or unreadable. */
+  /**
+   * An image the route would not answer: the server's too-large refusal and
+   * hint as sent, or, for an unreadable one, the plain text.
+   */
   async function onPreviewError(path: string): Promise<void> {
     let text = 'No preview: download to view.';
     try {
       const info = await fetchImageInfo(runId, path, 'thumb');
-      if (info.refused) text = tooLargeText(info);
+      if (info.refused) text = info.refused;
     } catch {
       // The facts are unavailable too: keep the plain text.
     }

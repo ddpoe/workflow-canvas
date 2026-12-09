@@ -4,7 +4,9 @@ A pipeline this server does not run in memory -- one a restart cut off, or a
 ``wfc run-pipeline`` pipeline -- is reached through its pipeline record: the
 status route answers for it, the cancel route stops it through Execution's
 one cancel operation, and the recovery the lifespan starts closes it out once
-it is dead. An id with neither an in-memory job nor a record is still 404.
+it is dead. An ended pipeline this server never reached is answered from its
+frozen document, read afresh at each query and never kept; cancelling it is
+refused. An id with no job, no record and no frozen document is still 404.
 
 The run state is produced by the harness's scenario runner (a target stopped
 after its claim leaves the claim's own running row, its heartbeat still).
@@ -31,15 +33,20 @@ from tests.harness import Phase, Scenario, drive_target, node, run_scenario, sel
 from wfc import layout
 from wfc.canvas import state
 from wfc.canvas.recovery import PipelineRecovery
-from wfc.execution import INTERRUPTED_RUN_MESSAGE, is_pipeline_id, read_pipeline_record
+from wfc.execution import (
+    INTERRUPTED_RUN_MESSAGE,
+    engine_not_stopped_message,
+    is_pipeline_id,
+    read_pipeline_record,
+)
 from wfc.execution.pipeline_record import (
     ENTRY_POINT_CANVAS,
     ENTRY_POINT_CLI,
-    process_identity,
     record_engine,
     write_pipeline_record,
 )
 from wfc.persistence import Run, get_session
+from wfc.storage.lock_file import process_identity
 
 A_S1 = ("a", "S1", "default")
 
@@ -68,6 +75,29 @@ def _cut_off(root, monkeypatch, pid: str, samples=("S1", "S2")):
         root=root, monkeypatch=monkeypatch, interrupted=A_S1, pipeline_end=False)
     assert [(r.node_id, r.sample, r.status) for r in _rows(pid)] == [("a", "S1", "running")]
     return obs
+
+
+def _closed_out(root, monkeypatch, processes, pid: str) -> None:
+    """A CLI pipeline cut off with S1's a in flight, closed out by the recovery.
+
+    Its owner is gone, so one look with no stall window closes it out through
+    Execution's close-out: the in-flight row fails as interrupted, every
+    other target gets its cancelled row, the record is removed and the
+    frozen document stays. A record the caller wrote (naming a gone owner)
+    is kept; otherwise one is written.
+    """
+    if read_pipeline_record(root, pid) is None:
+        write_pipeline_record(root, pid, ENTRY_POINT_CLI, owner=_ended(processes))
+    recovery = PipelineRecovery(root, owned=lambda: (), window=0.0)
+    recovery.baseline()
+    assert recovery.look() == [pid]
+    assert read_pipeline_record(root, pid) is None
+    assert layout.pipeline_doc_path(root, pid).is_file()
+
+
+def _row_facts(pid: str) -> list[tuple]:
+    return [(r.id, r.node_id, r.sample, r.status, r.cancel_reason, r.finished_at)
+            for r in _rows(pid)]
 
 
 def _wait_for(condition, timeout: float = 30.0) -> bool:
@@ -230,9 +260,10 @@ def test_the_recovery_closes_out_the_dead_and_never_an_owned_pipeline(
 @pytest.mark.parametrize("kill", ["works", "denied"])
 @workflow(purpose="The cancel route stops a recorded pipeline it has never read "
                   "the status of: 200, every expected target cancelled for the "
-                  "user, the record gone. A kill that meets a psutil error other "
-                  "than a vanished process is contained: the engine reads not "
-                  "stopped (noop) and the rows still end cancelled")
+                  "user, the record gone. A kill the system refuses is never "
+                  "read as an engine already gone: 409 engine_not_stopped, and "
+                  "the running row and the record (its cancel flag set) stay "
+                  "while the engine runs on")
 def test_the_cancel_route_stops_a_pipeline_first_reached_by_the_cancel(
         tmp_project, monkeypatch, processes, kill):
     pid = f"reach-cancel-first-{kill}"
@@ -250,21 +281,32 @@ def test_the_cancel_route_stops_a_pipeline_first_reached_by_the_cancel(
         口 = Step(step_num=2, name="The cancel route is the first request",
                  purpose="It reaches the pipeline through its record")
         resp = client.post(f"/api/workflow/cancel/{pid}")
+        if kill == "denied":
+            口 = Step(step_num=3, name="A refused kill cancels nothing",
+                     purpose="409 naming the engine; the running row and the "
+                             "record stay, the record's cancel flag set")
+            assert resp.status_code == 409, resp.text
+            assert resp.json()["kind"] == "engine_not_stopped"
+            assert resp.json()["message"] == engine_not_stopped_message(pid), \
+                "the words wfc cancel uses"
+            assert [(r.node_id, r.sample, r.status) for r in _rows(pid)] == [
+                ("a", "S1", "running")]
+            record = read_pipeline_record(root, pid)
+            assert record is not None and record.cancel_requested
+            assert engine.poll() is None, "a denied kill leaves the engine running"
+            return
         assert resp.status_code == 200, resp.text
-        assert resp.json()["noop"] is (kill == "denied")
+        assert resp.json()["noop"] is False
 
-        口 = Step(step_num=3, name="Every target ends cancelled for the user",
-                 purpose="The kill's error never stops the row flip and the close-out")
+        口 = Step(step_num=4, name="Every target ends cancelled for the user",
+                 purpose="The kill, the row flip and the close-out")
         rows = _by_target(pid)
         assert set(rows) == {("a", "S1"), ("a", "S2"), ("b", "S1"), ("b", "S2")}
         assert {(r.status, r.cancel_reason) for r in rows.values()} == {("cancelled", "user")}
         assert read_pipeline_record(root, pid) is None
         body = client.get(f"/api/workflow/status/{pid}").json()
         assert body["overall_status"] == "cancelled"
-    if kill == "works":
-        assert engine.wait(timeout=10) is not None, "the engine was killed"
-    else:
-        assert engine.poll() is None, "a denied kill leaves the engine running"
+    assert engine.wait(timeout=10) is not None, "the engine was killed"
 
 
 @workflow(purpose="One look of the recovery judges every candidate even when one "
@@ -325,3 +367,113 @@ def test_an_id_with_no_job_and_no_record_is_unknown(tmp_project, monkeypatch):
     with canvas_client(tmp_project, monkeypatch) as client:
         assert client.get(f"/api/workflow/status/{unknown}").status_code == 404
         assert client.post(f"/api/workflow/cancel/{unknown}").status_code == 404
+
+
+@workflow(purpose="Case 2: the status route answers for an ended pipeline with no "
+                  "record that this server never reached (a restart since, or a "
+                  "CLI pipeline nobody watched): from its frozen document and "
+                  "its rows, the same answer a server that reached it while it "
+                  "ran gives, each node's outcome, cancel reason and newest "
+                  "started run; read afresh at each query and never kept")
+def test_the_status_route_answers_for_an_ended_pipeline_this_server_never_reached(
+        tmp_project, monkeypatch, processes):
+    pid = "reach-ended"
+    口 = Step(step_num=1, name="A server reaches a recorded CLI pipeline",
+             purpose="S1's a in flight; the status read keeps it in the "
+                     "server's table of reached pipelines")
+    obs = _cut_off(tmp_project, monkeypatch, pid)
+    root = obs.project.root
+    write_pipeline_record(root, pid, ENTRY_POINT_CLI, owner=_ended(processes))
+    client = canvas_client(root, monkeypatch)
+    assert client.get(f"/api/workflow/status/{pid}").json()["thread_alive"] is True
+    assert pid in state._reached_pipelines
+
+    口 = Step(step_num=2, name="The pipeline ends through a real close-out",
+             purpose="Its owner gone, the recovery closes it out: rows for "
+                     "every target, the record removed, the frozen document kept")
+    _closed_out(root, monkeypatch, processes, pid)
+    rows = _by_target(pid)
+    watched = client.get(f"/api/workflow/status/{pid}").json()
+
+    口 = Step(step_num=3, name="A server that never reached it is asked",
+             purpose="A fresh server (its reached table empty) answers from "
+                     "the frozen document, as the server that reached it does")
+    fresh = canvas_client(root, monkeypatch)
+    assert state._reached_pipelines == {}
+    resp = fresh.get(f"/api/workflow/status/{pid}")
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body == watched
+    assert body["thread_alive"] is False
+    nodes = body["node_states"]
+    assert set(nodes) == {"a", "b"}
+    assert (nodes["a"]["status"], nodes["a"]["error"]) == ("failed", INTERRUPTED_RUN_MESSAGE)
+    assert nodes["a"]["newest_started_run_id"] == str(rows["a", "S1"].id)
+    assert nodes["b"]["status"] == "cancelled"
+    assert nodes["b"]["cancel_reason"] in {r.cancel_reason for (n, _), r in rows.items()
+                                           if n == "b"}
+    assert nodes["b"]["newest_started_run_id"] is None
+
+    口 = Step(step_num=4, name="Nothing is kept; the next query reads again",
+             purpose="The table stays empty and the answer is the same")
+    assert state._reached_pipelines == {}
+    assert fresh.get(f"/api/workflow/status/{pid}").json() == body
+    assert state._reached_pipelines == {}
+
+
+@workflow(purpose="Case 5: a recorded pipeline whose frozen document cannot be "
+                  "read is answered live with no steps yet and is not kept; once "
+                  "the document reads, the next query answers its steps and "
+                  "keeps it")
+def test_a_frozen_document_that_could_not_be_read_once_is_read_again(
+        tmp_project, monkeypatch, processes):
+    pid = "reach-unreadable-doc"
+    口 = Step(step_num=1, name="A live CLI pipeline whose document is not there",
+             purpose="Its owner alive, S1's a running; the document moved away")
+    obs = _cut_off(tmp_project, monkeypatch, pid)
+    root = obs.project.root
+    write_pipeline_record(root, pid, ENTRY_POINT_CLI,
+                          owner=process_identity(processes().pid))
+    doc = layout.pipeline_doc_path(root, pid)
+    aside = doc.with_name(doc.name + ".aside")
+    doc.rename(aside)
+
+    client = canvas_client(root, monkeypatch)
+    口 = Step(step_num=2, name="The first query answers live, with no steps",
+             purpose="The record stands for a live thread; nothing is kept")
+    resp = client.get(f"/api/workflow/status/{pid}")
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert (body["thread_alive"], body["node_states"]) == (True, {})
+    assert pid not in state._reached_pipelines
+
+    口 = Step(step_num=3, name="The document reads; the next query answers its steps",
+             purpose="Read again, not the empty step map of the first query")
+    aside.rename(doc)
+    body = client.get(f"/api/workflow/status/{pid}").json()
+    assert body["thread_alive"] is True
+    assert {n: ns["status"] for n, ns in body["node_states"].items()} == {
+        "a": "running", "b": "pending"}
+    assert pid in state._reached_pipelines
+
+
+@workflow(purpose="Case 6: cancel on an ended pipeline that has a frozen document "
+                  "and no record is refused as before: 404, no row changed, "
+                  "nothing kept, and its status still answers")
+def test_cancel_on_an_ended_pipeline_with_a_frozen_document_changes_nothing(
+        tmp_project, monkeypatch, processes):
+    pid = "cancel-ended"
+    obs = _cut_off(tmp_project, monkeypatch, pid)
+    root = obs.project.root
+    _closed_out(root, monkeypatch, processes, pid)
+    before = _row_facts(pid)
+
+    client = canvas_client(root, monkeypatch)
+    resp = client.post(f"/api/workflow/cancel/{pid}")
+
+    assert resp.status_code == 404, resp.text
+    assert resp.json()["kind"] == "not_found"
+    assert _row_facts(pid) == before
+    assert state._reached_pipelines == {}
+    assert read_pipeline_record(root, pid) is None
+    assert client.get(f"/api/workflow/status/{pid}").status_code == 200

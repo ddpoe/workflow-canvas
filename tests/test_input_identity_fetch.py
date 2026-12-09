@@ -137,12 +137,16 @@ def test_unnamed_source_slot_resolves_to_the_one_recorded_output(tmp_project):
         [ParentEntry("data", "merged", single_id)], step="n1",
     ) == _sha(f"key:data:merged:{key}")
 
-    for run_id in (several_id, bare_id):
-        with pytest.raises(ValueError) as exc:
-            input_fingerprint_from_rows(
-                [ParentEntry("data", None, run_id)], step="n1",
-            )
-        assert str(run_id) in str(exc.value)
+    # The run-time residue: a run that recorded no output to read is refused
+    # here, naming the run. A link naming no output of a method declaring
+    # several is the check's and the load's (tests/test_unnamed_output_link.py);
+    # an entry naming a run that recorded several stays refused as a backstop.
+    with pytest.raises(ValueError) as exc:
+        input_fingerprint_from_rows([ParentEntry("data", None, bare_id)], step="n1")
+    assert str(bare_id) in str(exc.value)
+    assert "recorded no output to read" in str(exc.value)
+    with pytest.raises(ValueError, match="which has several outputs: merged, qc"):
+        input_fingerprint_from_rows([ParentEntry("data", None, several_id)], step="n1")
 
 
 @workflow(

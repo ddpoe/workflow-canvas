@@ -1,10 +1,10 @@
-<!-- generated from pm_mvp::docs/consumer/reference/known-issues @ b56becb9cdc7; do not edit -->
+<!-- generated from pm_mvp::docs/consumer/reference/known-issues @ c32be82cd385; do not edit -->
 
 # Known Issues
 
 ## Reference: Known Issues
 
-These are known bugs in wfc 0.8.1, each with a way around it and the release planned to fix it.
+These are known bugs in wfc 0.9.0b1, each with a way around it and the release planned to fix it.
 
 :::{admonition} An AI agent can do this with you
 :class: agent-tip
@@ -70,17 +70,6 @@ Two machines cloned from one image that keep the same machine id and name, and r
 Don't run pipelines in one project from two such machines at the same time. No release is planned for the fix.
 
 
-## A pipeline that shares a sample with a running pipeline fails at once
-
-While one pipeline runs, a second pipeline in the same project that uses one of its samples fails before any step starts, even when every step would be reused from the cache:
-
-```text
-Snakemake could not lock the project directory. wfc left its lock in place because pipeline <id> may still be running here.
-```
-
-Wait for the first pipeline to end, or stop it, then run again. Don't delete `.snakemake/locks` while it runs. This one is planned for 0.9.0.
-
-
 ## On the page that watched a run, a step can show as finished too early
 
 On the canvas page that watched a run, a step with several samples can show as finished after its first sample ends, while its other samples are still to run. Its later results are not shown on that page.
@@ -95,15 +84,27 @@ After you stop a run, the canvas page that watched it stops updating. A step tha
 Reload the page, or look at the pipeline's runs in History. No release is planned for the fix yet.
 
 
-## An ended pipeline opened in the canvas shows no statuses
-
-A pipeline that has ended, opened in the canvas from History, shows its nodes with no run status. Only a pipeline that is still running shows them, with **Watch in Canvas**.
-
-Read each step's outcome in History. This one is planned for 0.9.0.
-
-
 ## A canvas page stays on queued or running after its server stops
 
 When the `wfc canvas` server stops, an open page keeps showing its run as queued or running and says nothing.
 
 Start `wfc canvas` again and read the pipeline's outcome in History. No release is planned for the fix yet.
+
+
+## --params is refused in Windows PowerShell 5.1
+
+In Windows PowerShell 5.1, the default PowerShell on Windows, a command that gives `--params` as JSON in single quotes is refused:
+
+```text
+--params is not JSON …
+```
+
+PowerShell 5.1 drops the double quotes inside the single quotes before wfc sees them, so `'{"n": 3}'` arrives as `{n: 3}`. It happens with `wfc run-method … --params '{"n": 3}'`, and with the `wfc jupyter` command at the top of a session's starter notebook, which opens the session again.
+
+Run the command in PowerShell 7 or Git Bash, or in PowerShell 5.1 write each `"` inside the quotes as `\"`:
+
+```powershell
+wfc run-method qc.filter --sample cells --params '{\"n\": 3}'
+```
+
+No release is planned for the fix yet.

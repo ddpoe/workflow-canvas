@@ -8,7 +8,7 @@
  * all, a collapsed category, a cut name's tooltip, the download-only ring's
  * tooltip and the panel widened; the viewer on an image with the amber note
  * and the strip, the TSV and CSV tables, JSON as a tree and Raw, a log with
- * tinted lines, a PDF, "making preview…" and "Too large to preview". The test
+ * tinted lines, a PDF, "making preview…" and an image too large to preview. The test
  * asserts each state is there on every run, and writes one PNG per state to
  * `gallery/artifact-viewer/`, the committed review gallery. The write is
  * OPT-IN (`CAPTURE_GALLERY`, see playwright.config.ts):
@@ -19,6 +19,7 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CAPTURE_GALLERY } from '../../playwright.config';
 import { ARTIFACTS, LONG_CSV_NAME, openRunArtifacts, setupArtifactRun } from './fixtures/artifact-run';
+import { imageInfoFor } from '../../src/lib/__fixtures__/route-replay';
 
 const OUT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'gallery', 'artifact-viewer');
 
@@ -126,8 +127,9 @@ test('every artifact list and viewer state, photographed', async ({ page }) => {
   await shot('14-viewer-pdf.png');
 
   await viewer.getByRole('button', { name: 'Show whole_slide_scan.tif' }).click();
+  // The server's refusal and hint, as image-info sent them.
   await expect(page.getByTestId('viewer-too-large'))
-    .toContainText('Too large to preview (40000 x 38400). To view it, set [previews] memory_mb to at least 11750');
+    .toHaveText(imageInfoFor(ARTIFACTS.images!['whole_slide_scan.tif'], 'view').refused as string);
   await expect(page.getByTestId('viewer-fullscreen')).toHaveCount(0);
   await shot('16-viewer-too-large.png');
 });

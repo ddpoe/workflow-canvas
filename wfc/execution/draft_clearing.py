@@ -672,7 +672,8 @@ def remove_draft_and_clear(module: str, method: str,
           critical="a refused registration keeps the draft and clears nothing")
 def register_draft_and_clear(module: str, method: str, *, assume_yes: bool = False,
                              planned: str | None = None,
-                             root: Path | str | None = None):
+                             root: Path | str | None = None,
+                             script_name: str | None = None):
     """Register a draft, clearing as d-16 requires.
 
     Args:
@@ -681,6 +682,7 @@ def register_draft_and_clear(module: str, method: str, *, assume_yes: bool = Fal
         assume_yes: As :func:`~wfc.registration.register_draft` takes it.
         planned: As :func:`~wfc.registration.register_draft` takes it.
         root: The project root; the resolved one when omitted.
+        script_name: As :func:`~wfc.registration.register_draft` takes it.
 
     Returns:
         The :class:`~wfc.registration.method.MethodRegistration`.
@@ -699,7 +701,7 @@ def register_draft_and_clear(module: str, method: str, *, assume_yes: bool = Fal
 
     口 = AutoStep(step_num=2, name="Register the draft")
     registration = register_draft(module, method, assume_yes=assume_yes,
-                                  planned=planned, root=root)
+                                  planned=planned, root=root, script_name=script_name)
 
     口 = Step(step_num=3, name="Clear the dependents and record it",
              purpose="The draft folder went with the registration; the later "

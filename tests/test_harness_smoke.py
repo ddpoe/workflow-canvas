@@ -56,51 +56,6 @@ def test_build_project_executes_nothing(git_project, monkeypatch):
     assert not (project.root / ".wfc" / "runs" / "sentinels").exists()
 
 
-def test_build_project_leaves_no_readiness_sentinel_behind(git_project,
-                                                           monkeypatch):
-    """A built project carries no ``.sample_ready`` unless the scenario asks.
-
-    ``.sample_ready`` is the Snakemake restore rule's OUTPUT, so one present
-    before the engine runs makes the rung skip the rule — and that rule is
-    what proves the sample's bytes actually reached the DVC cache. Step 8 of
-    ``build_project`` materializes each sample through production
-    ``restore_sample``, which touches the sentinel on its way out, so the
-    harness removes it again; with that removal gone every downstream
-    assertion still holds (the bundles match either way) and nothing goes
-    red. This is the assertion that does.
-    """
-    from wfc import layout
-
-    project = build_project(Scenario(samples=["s1"]), root=git_project,
-                            monkeypatch=monkeypatch)
-
-    sentinel = layout.sample_ready_sentinel(project.root, "s1")
-    assert not sentinel.exists(), (
-        f"{sentinel} exists before anything ran. The restore rule's own "
-        "output being present makes Snakemake skip the rule, so the run "
-        "never proves the sample is in the cache. Only a scenario declaring "
-        "sample_ready_sentinel=True may leave one."
-    )
-
-
-def test_build_project_stages_a_sentinel_when_the_scenario_declares_one(
-        git_project, monkeypatch):
-    """``sample_ready_sentinel=True`` still gets one.
-
-    The positive control for the test above: without it, a harness that
-    simply never wrote the sentinel would satisfy that assertion while
-    making the declared 'the restore rule is already satisfied' scenario
-    unreachable.
-    """
-    from wfc import layout
-
-    project = build_project(
-        Scenario(samples=["s1"], sample_ready_sentinel=True),
-        root=git_project, monkeypatch=monkeypatch)
-
-    assert layout.sample_ready_sentinel(project.root, "s1").exists()
-
-
 def test_build_project_registers_every_sample_the_modern_way(git_project,
                                                              monkeypatch):
     """Every declared sample gets a content-addressed row, staged or not.

@@ -23,3 +23,20 @@ def stored_time_utc(value: datetime) -> datetime:
     if value.tzinfo is None:
         return value.replace(tzinfo=UTC)
     return value
+
+
+def stored_time_iso(value: datetime | None) -> str | None:
+    """Write a stored time as ISO 8601 that names its zone.
+
+    A browser reads a zoneless time as its own local time, so every API
+    field that carries a stored time is written through here.
+
+    Args:
+        value: A time as the database gave it back, or ``None``.
+
+    Returns:
+        The ISO 8601 text with its UTC offset; ``None`` for ``None``.
+    """
+    if value is None:
+        return None
+    return stored_time_utc(value).isoformat()

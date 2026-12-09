@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter
 from pydantic import BaseModel, Field
 from sqlmodel import col, select
 
 from ...persistence import MethodContract, Module, Run, get_session
 from ..models import PaletteModule, PipelineInput, ValidateResponse
+from ..refusals import refuse
 from ..state import _require_provider
 
 router = APIRouter()
@@ -28,7 +29,7 @@ def _version_contract(module_name: str, method_name: str,
         The contract, or ``None`` for a method with no version list.
 
     Raises:
-        HTTPException: 404 when no version of the method carries *version*.
+        Refused: 404 when no version of the method carries *version*.
     """
     from ...registration import (
         MalformedMethodRecordError,
@@ -39,7 +40,7 @@ def _version_contract(module_name: str, method_name: str,
     try:
         return method_contract(module_name, method_name, version)
     except UnknownVersionError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise refuse(404, "not_found", str(exc)) from exc
     except MalformedMethodRecordError:
         return None
 
@@ -101,19 +102,19 @@ def get_modules():
     """
     from ...registration import list_drafts
     from .. import draft_views
+    from ..module_colors import module_colors
     from ..state import _server_project_root
-    from .registry import _module_colors
 
     root = _server_project_root().resolve()
     try:
         pointers = list_drafts(root)
     except ValueError as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        raise refuse(500, "unreadable", str(exc)) from exc
     with get_session() as session:
         modules = session.exec(select(Module).order_by(col(Module.id))).all()
         # The colour every view shows: Registration's store (a module with
         # none stored gets its default first, as the Registry's list does).
-        colors = _module_colors([mod.name for mod in modules])
+        colors = module_colors([mod.name for mod in modules])
         result: dict[str, Any] = {}
         for mod in modules:
             methods_dict: dict[str, Any] = {}
@@ -148,19 +149,28 @@ def get_modules():
 
 
 @router.post("/api/workflow/validate", response_model=ValidateResponse)
-def validate_workflow(pipeline: PipelineInput):
-    """Validate a pipeline graph against registered methods in the DB.
+def validate_workflow(pipeline: PipelineInput, predict_cache: bool = False):
+    """Check a pipeline document as a run would take it, without running it.
 
-    The thin wrapper over Execution's ``document_verdict``, the verdict
-    ``wfc check-pipeline`` gives the same document: Graph's structural
-    check over the substituted document, the validator's refusals and
-    ``draftRefusals``, each draft node that cannot run (no draft or its
-    folder gone, a failing Registration check, a draft run in progress).
+    The thin wrapper over Execution's ``check_document`` on the document the
+    run route prepares (``submitted_document``): the verdict
+    ``wfc check-pipeline`` gives the same document. ``refusals`` names the
+    node of each error. With ``predict_cache``, a document that passes also
+    gets each target's predicted cache status (``cachePrediction``). An
+    unreachable database is the app's 503 refusal with ``kind``
+    ``database_unreachable`` (``refusals.install_refusal_handlers``).
     """
-    from ...execution.validation import document_verdict
+    from ...execution.validation import check_document
+    from ..cache_status_view import cache_status_response
     from ..state import _server_project_root
+    from ..submission import submitted_document
 
-    return document_verdict(pipeline.model_dump(), _server_project_root())
+    verdict = check_document(submitted_document(pipeline), _server_project_root(),
+                             predict_cache=predict_cache)
+    report = verdict.pop("cachePrediction", None)
+    if report is not None:
+        verdict["cachePrediction"] = cache_status_response(report)
+    return verdict
 
 
 # ---------------------------------------------------------------------------
@@ -203,18 +213,18 @@ def _run_upstream(run_id: int | str) -> tuple[str, str, MethodContract | None, d
         ``(module, method, contract, params)``.
 
     Raises:
-        HTTPException: 400 for an id that is not an integer, 404 for no
+        Refused: 400 for an id that is not an integer, 404 for no
             such run.
     """
     _require_provider()
     try:
         rid = int(run_id)
     except (TypeError, ValueError) as exc:
-        raise HTTPException(status_code=400, detail=f"Invalid run_id: {run_id}") from exc
+        raise refuse(400, "invalid_input", f"Invalid run_id: {run_id}") from exc
     with get_session() as session:
         run = session.get(Run, rid)
         if not run:
-            raise HTTPException(status_code=404, detail=f"Run {run_id} not found")
+            raise refuse(404, "not_found", f"Run {run_id} not found")
         module_name, method_name = run.method.module.name, run.method.name
         params = dict(run.params or {})
         contract = None
@@ -252,7 +262,7 @@ def resolve_output_options(method_full: str, request: OutputOptionsRequest):
         answer also names the run's ``module`` and ``method``.
 
     Raises:
-        HTTPException: 400 for a method name with no dot or a run id that is
+        Refused: 400 for a method name with no dot or a run id that is
             not an integer; 404 for an unknown run, or, without a run id, an
             unknown module, method or version.
     """
@@ -263,16 +273,16 @@ def resolve_output_options(method_full: str, request: OutputOptionsRequest):
         param_sets = [run_params]
     else:
         if "." not in method_full:
-            raise HTTPException(status_code=400, detail="method must be 'module.method'")
+            raise refuse(400, "invalid_input", "method must be 'module.method'")
         module_name, method_name = method_full.split(".", 1)
         with get_session() as session:
             mod = session.exec(select(Module).where(Module.name == module_name)).first()
             if not mod:
-                raise HTTPException(status_code=404,
-                                    detail=f"Module {module_name} not found")
+                raise refuse(404, "not_found",
+                                    f"Module {module_name} not found")
             if not any(m.name == method_name for m in mod.methods):
-                raise HTTPException(status_code=404,
-                                    detail=f"Method {method_full} not found")
+                raise refuse(404, "not_found",
+                                    f"Method {method_full} not found")
         contract = _version_contract(module_name, method_name, request.version)
         param_sets = request.param_sets or [{}]
 

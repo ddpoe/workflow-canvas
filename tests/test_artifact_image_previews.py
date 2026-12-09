@@ -13,13 +13,14 @@ Every image is generated small (the largest holds about 2 MB decoded); the
 from __future__ import annotations
 
 import io
-import struct
 
 import pytest
 from axiom_annotations import Step, workflow
 from PIL import Image
 
 from tests.fixtures.fakes import bind_provider
+from tests.fixtures.images import set_previews as _set_previews
+from tests.fixtures.images import tiff_header as _tiff_header
 from tests.fixtures.routes import completed_run
 from tests.harness.scenario import Behavior
 from wfc import layout
@@ -64,28 +65,6 @@ def _gradient(mode: str, size: tuple[int, int], top: int) -> Image.Image:
     im = Image.new(mode, size)
     im.putdata([x * top // (width - 1) for _y in range(height) for x in range(width)])
     return im
-
-
-def _tiff_header(width: int, height: int) -> bytes:
-    """A little-endian TIFF whose one IFD claims an 8-bit grayscale image and holds no pixels.
-
-    Its strip offset points past the end of the file: there is nothing to decode.
-    """
-    entries = [
-        (256, 4, width), (257, 4, height), (258, 3, 8), (259, 3, 1), (262, 3, 1),
-        (273, 4, 10_000_000), (277, 3, 1), (278, 4, height), (279, 4, width * height),
-    ]
-    out = b"II*\x00" + struct.pack("<IH", 8, len(entries))
-    for tag, kind, value in entries:
-        out += (struct.pack("<HHIHH", tag, kind, 1, value, 0) if kind == 3
-                else struct.pack("<HHII", tag, kind, 1, value))
-    return out + struct.pack("<I", 0)
-
-
-def _set_previews(root, text: str) -> None:
-    marker = layout.marker_path(root)
-    marker.write_text(marker.read_text(encoding="utf-8") + "\n[previews]\n" + text,
-                      encoding="utf-8")
 
 
 def _png(client, run_id, name, size):
@@ -157,13 +136,14 @@ def test_a_huge_image_is_refused_from_its_header(canvas_client, image_run, tmp_p
     assert refused.status_code == 422, refused.text
     body = refused.json()
     assert (body["width"], body["height"]) == (16384, 16384)
-    assert "16384 x 16384" in body["detail"] and "memory_mb = 64" in body["detail"]
-    assert f"memory_mb to at least {body['memory_mb_needed']}" in body["detail"]
+    assert body["kind"] == "image_too_large"
+    assert "16384 x 16384" in body["message"] and "memory_mb = 64" in body["message"]
+    assert f"memory_mb to at least {body['memory_mb_needed']}" in body["hint"]
 
     口 = Step(step_num=4, name="Ask what the preview shows", purpose="image-info gives the "
              "same refusal, the decoded size and the memory it was judged on")
     info = _info(canvas_client, run_id, "huge.tif", "thumb")
-    assert info["refused"] == body["detail"]
+    assert info["refused"] == f"{body['message']} {body['hint']}"
     assert info["memory_mb_needed"] == body["memory_mb_needed"]
     assert info["decoded_bytes"] == 16384 * 16384
     assert info["memory_bytes"] > info["decoded_bytes"]
@@ -223,12 +203,12 @@ def test_the_image_route_refuses_what_it_cannot_convert(canvas_client, image_run
         for route in ("image", "image-info"):
             resp = canvas_client.get(f"/api/wfc/run/{run_id}/{route}/out/{name}")
             assert resp.status_code == 415, (route, name, resp.text)
-            assert name in resp.json()["detail"], (route, name)
+            assert name in resp.json()["message"], (route, name)
     # A truncated PNG's header is whole: image-info answers, the decode fails.
     assert _info(canvas_client, run_id, "cut.png")["width"] == 64
     cut = canvas_client.get(f"/api/wfc/run/{run_id}/image/out/cut.png")
     assert cut.status_code == 415, cut.text
-    assert "cut.png" in cut.json()["detail"]
+    assert "cut.png" in cut.json()["message"]
     served = canvas_client.get(f"/api/wfc/run/{run_id}/image/out/plot.svg")
     assert served.status_code == 200 and served.content == svg
     assert served.headers["content-type"].startswith("image/svg+xml")
@@ -246,7 +226,7 @@ def test_the_image_routes_read_memory_mb_per_request(canvas_client, image_run, t
     _set_previews(tmp_project, "memory_mb = 0\n")
     refused = canvas_client.get(f"/api/wfc/run/{run_id}/image/out/pic.png")
     assert refused.status_code == 409, refused.text
-    assert "[previews] memory_mb" in refused.json()["detail"]
+    assert "[previews] memory_mb" in refused.json()["message"]
 
     marker.write_text(before, encoding="utf-8")
     assert canvas_client.get(f"/api/wfc/run/{run_id}/image/out/pic.png").status_code == 200

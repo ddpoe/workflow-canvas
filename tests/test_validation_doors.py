@@ -80,13 +80,13 @@ def test_one_malformed_document_gets_the_same_verdict_at_every_door(
              purpose="HTTP 400 whose detail is the refusals, one per line")
     resp = client.post("/api/workflow/run", json=document)
     assert resp.status_code == 400, resp.text
-    assert resp.json()["detail"].split("\n") == _EXPECTED
+    assert resp.json()["message"].split("\n") == _EXPECTED
 
     口 = Step(step_num=4, name="The runs preview",
              purpose="HTTP 400 with the same detail")
     resp = client.post("/api/wfc/cache-status", json=document)
     assert resp.status_code == 400, resp.text
-    assert resp.json()["detail"].split("\n") == _EXPECTED
+    assert resp.json()["message"].split("\n") == _EXPECTED
 
     口 = Step(step_num=5, name="CLI run-pipeline",
              purpose="Exit 1; stderr names the refusal, then each line")
@@ -114,7 +114,6 @@ def test_an_unwired_required_input_gets_the_same_verdict_at_every_door(
     from sqlmodel import select
 
     from wfc.canvas.state import _active_jobs
-    from wfc.execution.validation import document_verdict
     from wfc.persistence import Run, get_session
     from wfc.registration import register_method
 
@@ -160,7 +159,10 @@ def test_an_unwired_required_input_gets_the_same_verdict_at_every_door(
     verdict = resp.json()
     assert verdict["valid"] is False
     assert verdict["errors"] == expected
-    assert document_verdict(document, project.root) == verdict
+    assert verdict["refusals"] == [{
+        "message": expected[0], "nodeId": "fit", "otherNodeId": None,
+        "messageParts": [{"text": expected[0].removeprefix("Node 'fit': "),
+                          "nodeId": None}]}]
 
     口 = Step(step_num=3, name="Canvas submit",
              purpose="The run route hands the document to the run, whose load "
@@ -248,7 +250,7 @@ def test_a_param_sets_variant_is_checked_against_its_nodes_version(
     resp = client.post("/api/wfc/cache-status",
                        json=document({"count": 1.5, "extra": 1}))
     assert resp.status_code == 400, resp.text
-    assert resp.json()["detail"].split("\n") == [
+    assert resp.json()["message"].split("\n") == [
         f"Node 'fit' variant 'wide' ({M}.fit v2): parameter 'extra' is not "
         f"declared by v2; remove it",
         f"Node 'fit' variant 'wide' ({M}.fit v2): parameter 'count' expects "
@@ -485,7 +487,7 @@ def test_a_non_mapping_param_sets_is_refused_at_the_canvas_run_and_the_preview(
                              launch=lambda argv, **_: launched.append(argv)):
         resp = client.post("/api/workflow/run", json=document)
     assert resp.status_code == 400, resp.text
-    assert resp.json()["detail"].split("\n") == expected
+    assert resp.json()["message"].split("\n") == expected
     assert launched == [] and not _active_jobs
 
     口 = Step(step_num=3, name="The runs preview",

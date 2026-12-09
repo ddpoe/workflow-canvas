@@ -856,9 +856,9 @@ export const pipelineRuns = derived([runs, pipelineSummaries], ([$runs, $summari
 
 /**
  * Derived: returns the current canvas's pipelineId IF it has any
- * running/pending runs, else null. The running-block is scoped
- * to the current canvas's pipelineId — not a global "anything running"
- * flag.
+ * running/pending runs, else null. The still-running notice a load
+ * shows is scoped to the current canvas's pipelineId — not a global
+ * "anything running" flag.
  *
  * Returns a function so callers can pass the *current* canvas pipelineId
  * (which lives in the Builder's stores, not historyStore).

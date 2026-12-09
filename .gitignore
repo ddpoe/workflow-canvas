@@ -8,6 +8,8 @@ build/
 .runs/
 .wfc/wfc.db
 .wfc/cache/
+.wfc/logs/
+.wfc/canvas.json
 .wfc/envs/*/pixi.lock
 .wfc/envs/*/.pixi/
 *.db

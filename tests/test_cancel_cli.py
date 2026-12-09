@@ -16,17 +16,17 @@ from axiom_annotations import Step, workflow
 from sqlmodel import select
 
 from tests.fixtures.conftest import ended_process
-from tests.fixtures.fakes import stub_interactive_prompt, stub_terminal
+from tests.fixtures.fakes import deny_process_kill, stub_interactive_prompt, stub_terminal
 from tests.fixtures.routes.clients import run_cli
 from tests.harness import Scenario, node, run_scenario, selector, wire
 from wfc.execution import read_pipeline_record
 from wfc.execution.pipeline_record import (
     ENTRY_POINT_CLI,
-    process_identity,
     record_engine,
     write_pipeline_record,
 )
 from wfc.persistence import Run, get_session
+from wfc.storage.lock_file import process_identity
 
 A_S1 = ("a", "S1", "default")
 TARGETS = {("a", "S1"), ("a", "S2"), ("b", "S1"), ("b", "S2")}
@@ -199,6 +199,35 @@ def test_a_container_stop_that_fails_is_printed_and_the_cancel_carries_on(
     assert f"pipeline {pid}'s containers may still be running" in result.stderr
     assert "docker ps" not in result.stderr and "docker kill" not in result.stderr
     assert {status for _, _, status, _ in _rows(pid)} == {"cancelled"}
+
+
+@workflow(purpose="wfc cancel on a pipeline whose engine kill the system refuses "
+                  "exits 1 with the words the cancel route uses: the engine could "
+                  "not be stopped, nothing was cancelled, stop it yourself and "
+                  "cancel again; the running step, the record and the engine stay")
+def test_a_refused_engine_kill_exits_1_and_says_the_engine_was_not_stopped(
+        tmp_project, monkeypatch, processes):
+    pid = "cli-cancel-kill-denied"
+    root, engine, _ = _recorded_running(tmp_project, monkeypatch, processes, pid)
+    deny_process_kill(monkeypatch)
+
+    口 = Step(step_num=1, name="Cancel with --yes, the kill refused",
+             purpose="Exit 1; stderr says the engine could not be stopped and "
+                     "how to finish the cancel")
+    result = run_cli("cancel", pid, "--yes")
+    assert result.returncode == 1, result.stdout
+    assert (f"ERROR: The engine of pipeline {pid} could not be stopped: it may "
+            f"still be running. Nothing was cancelled") in result.stderr
+    assert (f"Stop the engine process yourself, then cancel the pipeline again: "
+            f"`wfc cancel {pid}`") in result.stderr
+    assert "Cancelled pipeline" not in result.stdout
+
+    口 = Step(step_num=2, name="Nothing was cancelled",
+             purpose="The running row, the record (its cancel flag set) and the "
+                     "engine stay")
+    assert _rows(pid) == [("a", "S1", "running", None)]
+    assert read_pipeline_record(root, pid).cancel_requested
+    assert engine.poll() is None, "a refused kill leaves the engine running"
 
 
 def test_the_plan_says_an_engine_that_already_ended_is_not_stopped(

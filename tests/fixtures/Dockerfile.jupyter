@@ -1,0 +1,11 @@
+# JupyterLab image for the dev-loop integration case.
+#
+# A plain Python image with JupyterLab installed, nothing wfc-related: what
+# a registered env needs for `wfc jupyter` to start a real server. HOME is
+# writable for any user id the dev loop runs the container as.
+FROM python:3.11-slim
+
+RUN pip install --no-cache-dir jupyterlab
+
+ENV HOME=/tmp
+WORKDIR /work

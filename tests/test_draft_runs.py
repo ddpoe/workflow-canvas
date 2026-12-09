@@ -540,11 +540,14 @@ def test_registering_a_draft_makes_the_next_run_a_recorded_one(tmp_project,
 @workflow(purpose="The reworded every-expected-run-ends-with-a-record: a pipeline "
                   "with a draft whose draft step fails ends with one record per "
                   "run it was meant to record and none for a draft-mode step; "
-                  "its draft steps say what happened to each, and its status "
-                  "counts them")
+                  "its draft steps say what happened to each, the draft-mode "
+                  "step it never reached reading cancelled because its draft "
+                  "ancestor failed, and its status counts them; a second "
+                  "close-out writes nothing more")
 def test_draft_mode_steps_are_never_recorded_and_say_what_happened(git_project,
                                                                   monkeypatch):
     from wfc.execution.draft import pipeline_draft_steps
+    from wfc.execution.lifecycle import _write_cancelled_rows
 
     _images(monkeypatch)
     pid = "pipe-draft-ends"
@@ -577,21 +580,35 @@ def test_draft_mode_steps_are_never_recorded_and_say_what_happened(git_project,
                                                        ("a", "completed")]
 
     口 = Step(step_num=3, name="The draft steps say what happened",
-             purpose="mid failed on S1 and completed on S2; low ran on S2 only")
-    steps = {(step["node_id"], step["sample"]): step["status"]
-             for _d, step in pipeline_draft_steps(pid, git_project)}
-    assert steps == {("mid", "S1"): "failed", ("mid", "S2"): "completed",
-                     ("low", "S2"): "completed"}
+             purpose="mid failed on S1 and completed on S2; low ran on S2 and "
+                     "on S1, which it never reached, is cancelled with the "
+                     "walk's reason for a failed ancestor")
+    entries = {(step["node_id"], step["sample"]): step
+               for _d, step in pipeline_draft_steps(pid, git_project)}
+    assert {key: step["status"] for key, step in entries.items()} == {
+        ("mid", "S1"): "failed", ("mid", "S2"): "completed",
+        ("low", "S1"): "cancelled", ("low", "S2"): "completed"}
+    unreached = entries[("low", "S1")]
+    assert unreached["cancel_reason"] == "upstream_failed"
+    assert unreached["started_at"] is None and unreached["finished_at"]
     row = _row(pid)
-    assert (row.status, row.draft_mode, row.draft_step_count) == ("mixed", True, 3)
+    assert (row.status, row.draft_mode, row.draft_step_count) == ("mixed", True, 4)
     assert row.ended_at is not None
+
+    口 = Step(step_num=4, name="A second close-out writes nothing more",
+             purpose="The walk again: no row and no draft entry changes")
+    mid = scenario.node_by_id("mid")
+    before = read_draft_run(mid.module, mid.method_name, git_project)
+    assert _write_cancelled_rows(pid, str(git_project)) == 0
+    assert read_draft_run(mid.module, mid.method_name, git_project) == before
 
 
 @workflow(purpose="The pipeline summary counts draft steps with the run rows: for "
-                  "a pipeline with two recorded runs and three draft steps, one "
-                  "failed, its status and draft-step count are the stored "
-                  "pipeline outcome's, the line reads 'Total: 5 (3 draft steps)' "
-                  "and the failed draft step is listed by its draft string")
+                  "a pipeline with two recorded runs and four draft steps, one "
+                  "failed and the one below it cancelled, its status and "
+                  "draft-step count are the stored pipeline outcome's, the line "
+                  "reads 'Total: 6 (4 draft steps)' and the failed draft step "
+                  "is listed by its draft string")
 def test_the_pipeline_summary_counts_draft_steps_as_the_stored_outcome_does(
         git_project, monkeypatch, capsys):
     from wfc.execution import run_pipeline
@@ -620,13 +637,169 @@ def test_the_pipeline_summary_counts_draft_steps_as_the_stored_outcome_does(
 
     summary, row = summarize_pipeline(pid), _row(pid)
     assert (summary.status, summary.draft_steps) == (row.status, row.draft_step_count)
-    assert (summary.total, summary.completed, summary.failed) == (5, 4, 1)
+    assert (summary.total, summary.completed, summary.failed,
+            summary.cancelled) == (6, 4, 1, 1)
     pipeline_summary(pid)
     printed = capsys.readouterr().out
-    assert ("Total: 5 (3 draft steps) | Passed: 4 | Failed: 1 | Cached: 0 | "
-            "Cancelled: 0") in printed
+    assert ("Total: 6 (4 draft steps) | Passed: 4 | Failed: 1 | Cached: 0 | "
+            "Cancelled: 1") in printed
     assert (f"  - {spell_draft_ref(mid.module, mid.method_name, 'mid', 'S1')}"
             in printed)
+
+
+def _drafted_below(pid: str, *, failing: dict[str, object] | None = None,
+                   samples: tuple[str, ...] = ("S1", "S2")) -> Scenario:
+    """sel -> a (recorded) -> mid (draft) -> low; ``a`` fails on *failing*."""
+    return Scenario(
+        nodes=[selector(),
+               node("a", inputs=[wire(SELECTOR_ID)], outputs={"table": ".csv"},
+                    behavior_by_sample=dict(failing or {})),
+               node("mid", inputs=[wire("a", source_slot="table")],
+                    outputs={"table": ".csv"}),
+               node("low", inputs=[wire("mid", source_slot="table")])],
+        samples=list(samples), pipeline_id=pid, name=pid.replace("-", "_"),
+        drafts=("mid",))
+
+
+def _end_with_engine_failure(obs, root, pid: str) -> None:
+    """End the pipeline as run_pipeline does when its engine fails."""
+    from wfc.execution import run_pipeline
+
+    gen_patch, _ = mocked_snakemake(1)
+    with gen_patch, fake_engine_process(returncode=1, only_snakemake=True), \
+            pytest.raises(RuntimeError):
+        run_pipeline(pipeline_path=str(obs.project.pipeline_json),
+                     project_root=str(root), pipeline_id=pid)
+
+
+@workflow(purpose="A close-out never writes into another pipeline's draft run: a "
+                  "pipeline whose recorded step fails above its draft, so the "
+                  "draft never starts there, ends with nothing in the draft's "
+                  "draft-run.json, which still holds the earlier pipeline's "
+                  "results as they were; the status route reads its draft-mode "
+                  "nodes as no record")
+def test_a_close_out_leaves_another_pipeline_s_draft_run_as_it_was(git_project,
+                                                                  monkeypatch):
+    from wfc.execution.draft import pipeline_draft_steps
+
+    _images(monkeypatch)
+    first = _drafted_below("pipe-draft-first", samples=("S1",))
+    mid = first.node_by_id("mid")
+
+    口 = Step(step_num=1, name="Run the draft in the first pipeline",
+             purpose="mid and low complete on S1: its draft run is the first "
+                     "pipeline's, with no S2 entry")
+    run_scenario(first, root=git_project, monkeypatch=monkeypatch)
+    before = read_draft_run(mid.module, mid.method_name, git_project)
+    assert before["pipeline_id"] == "pipe-draft-first"
+
+    口 = Step(step_num=2, name="A second pipeline fails above the draft",
+             purpose="a fails on both samples, so mid never starts; the "
+                     "pipeline ends with the engine's failure")
+    pid = "pipe-draft-second"
+    second = _drafted_below(pid, failing={"S1": exits(1), "S2": exits(1)})
+    obs = run_scenario(second, root=git_project, monkeypatch=monkeypatch,
+                       pipeline_end=False)
+    _end_with_engine_failure(obs, git_project, pid)
+
+    口 = Step(step_num=3, name="The first pipeline's draft run is as it was",
+             purpose="No cancelled entry replaced or joined its results; the "
+                     "second pipeline has no draft step")
+    assert read_draft_run(mid.module, mid.method_name, git_project) == before
+    assert pipeline_draft_steps(pid, git_project) == []
+    assert sorted(s for _i, _n, s, _f in _rows(pid)) == ["failed", "failed"]
+
+    口 = Step(step_num=4, name="The status route reads the draft-mode nodes as no record",
+             purpose="The ended pipeline's status: a failed, and mid and low, "
+                     "which its record says nothing about, no_record")
+    from tests.fixtures.routes import canvas_client
+
+    resp = canvas_client(git_project, monkeypatch).get(f"/api/workflow/status/{pid}")
+    assert resp.status_code == 200, resp.text
+    assert {n: s["status"] for n, s in resp.json()["node_states"].items()} == {
+        "a": "failed", "mid": "no_record", "low": "no_record"}
+
+
+@workflow(purpose="A pipeline cut off by a restart after its draft ran on both "
+                  "samples, with a recorded step beside the draft in flight, is "
+                  "closed out by the recovery: the draft-mode step below the "
+                  "draft, never reached and with no failed ancestor, is "
+                  "cancelled with the close-out's reason, interrupted")
+def test_a_cut_off_pipeline_s_unreached_draft_mode_step_reads_interrupted(
+        git_project, monkeypatch):
+    from wfc.execution.draft import pipeline_draft_steps
+    from wfc.execution.recovery import close_out_pipeline
+
+    _images(monkeypatch)
+    pid = "pipe-draft-cut-off"
+
+    口 = Step(step_num=1, name="Cut the pipeline off with c on S1 in flight",
+             purpose="The schedule runs a, mid (the draft) and c, then low: "
+                     "a and mid complete on both samples, c's S1 claim is the "
+                     "running row, and nothing after it runs")
+    scenario = Scenario(
+        nodes=[selector(),
+               node("a", inputs=[wire(SELECTOR_ID)], outputs={"table": ".csv"}),
+               node("mid", inputs=[wire("a", source_slot="table")],
+                    outputs={"table": ".csv"}),
+               node("c", inputs=[wire("a", source_slot="table")]),
+               node("low", inputs=[wire("mid", source_slot="table")])],
+        samples=["S1", "S2"], pipeline_id=pid, name="pipe_draft_cut_off",
+        drafts=("mid",))
+    obs = run_scenario(scenario, root=git_project, monkeypatch=monkeypatch,
+                       interrupted=("c", "S1", "default"), pipeline_end=False)
+    assert sorted((n, s) for _i, n, s, _f in _rows(pid)) == [
+        ("a", "completed"), ("a", "completed"), ("c", "running")]
+
+    口 = Step(step_num=2, name="The recovery closes it out",
+             purpose="What the server's start-up pass does to a pipeline whose "
+                     "owner is gone")
+    close_out_pipeline(obs.project.root, pid)
+
+    口 = Step(step_num=3, name="low, never reached, reads interrupted",
+             purpose="Its ancestors a and mid completed: no failed ancestor, so "
+                     "the close-out's own reason; mid keeps its entries")
+    entries = {(step["node_id"], step["sample"]): (step["status"],
+                                                   step.get("cancel_reason"))
+               for _d, step in pipeline_draft_steps(pid, git_project)}
+    assert entries == {("mid", "S1"): ("completed", None),
+                       ("mid", "S2"): ("completed", None),
+                       ("low", "S1"): ("cancelled", "interrupted"),
+                       ("low", "S2"): ("cancelled", "interrupted")}
+
+
+@pytest.mark.parametrize(("user_cancelled", "reason"),
+                         [(False, "upstream_failed"), (True, "user")])
+@workflow(purpose="A draft-mode step below a failed recorded step, in a draft run "
+                  "the pipeline started on another sample, is cancelled with the "
+                  "walk's reason: upstream_failed, or user after a user cancel")
+def test_an_unreached_draft_mode_step_takes_the_walk_s_reason(git_project, monkeypatch,
+                                                             user_cancelled, reason):
+    from wfc.execution.draft import pipeline_draft_steps
+    from wfc.execution.lifecycle import _write_cancelled_rows
+
+    _images(monkeypatch)
+    pid = f"pipe-draft-reason-{reason.replace('_', '-')}"
+
+    口 = Step(step_num=1, name="a fails on S1; the draft runs on S2",
+             purpose="mid and low complete on S2, so the draft run is this "
+                     "pipeline's; on S1 neither starts")
+    obs = run_scenario(_drafted_below(pid, failing={"S1": exits(1)}),
+                       root=git_project, monkeypatch=monkeypatch, pipeline_end=False)
+
+    口 = Step(step_num=2, name="The pipeline-end walk, as the ending calls it",
+             purpose="A user cancel's ending passes user_cancelled")
+    _write_cancelled_rows(pid, str(obs.project.root), user_cancelled=user_cancelled)
+
+    口 = Step(step_num=3, name="Both unreached draft-mode steps carry the reason",
+             purpose="mid and low on S1 are cancelled with it; S2 is as it ran")
+    entries = {(step["node_id"], step["sample"]): (step["status"],
+                                                   step.get("cancel_reason"))
+               for _d, step in pipeline_draft_steps(pid, git_project)}
+    assert entries == {("mid", "S1"): ("cancelled", reason),
+                       ("low", "S1"): ("cancelled", reason),
+                       ("mid", "S2"): ("completed", None),
+                       ("low", "S2"): ("completed", None)}
 
 
 def test_the_summary_line_writes_one_draft_step_in_the_singular():

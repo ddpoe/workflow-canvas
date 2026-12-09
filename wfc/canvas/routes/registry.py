@@ -8,13 +8,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlmodel import col, select
 
 from ...execution import run_tallies
-from ...persistence import Module, get_session, stored_time_utc
+from ...persistence import Module, get_session, stored_time_iso
 from ...registration import (
     ColorCheck,
     DraftNotFoundError,
@@ -25,7 +25,6 @@ from ...registration import (
     ModuleColorRefusedError,
     UnknownVersionError,
     add_draft,
-    assign_module_colors,
     check_color,
     check_draft,
     list_drafts,
@@ -45,7 +44,7 @@ from .. import draft_views
 from ..models import (
     ColorCheckRequest,
     ColorCheckResult,
-    ColorRefusalBody,
+    ColorRefusal,
     DraftActionResponse,
     DraftAddRequest,
     DraftAddResponse,
@@ -60,6 +59,8 @@ from ..models import (
     SnapshotCheckRequest,
     SnapshotCheckResponse,
 )
+from ..module_colors import module_colors
+from ..refusals import refuse
 from ..state import _server_project_root
 
 router = APIRouter()
@@ -85,11 +86,11 @@ def get_registry_modules():
     with get_session() as session:
         names = [mod.name for mod in
                  session.exec(select(Module).order_by(col(Module.id))).all()]
-    _module_colors(names)
+    module_colors(names)
     try:
         listed = list_modules(_server_project_root().resolve())
     except ValueError as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        raise refuse(500, "unreadable", str(exc)) from exc
     return {"modules": [_module_out(mod) for mod in listed]}
 
 
@@ -113,21 +114,6 @@ def _module_out(mod: ListedModule) -> dict[str, Any]:
     }
 
 
-def _module_colors(names: list[str]) -> dict[str, str]:
-    """Every module's stored colour, storing (and committing) any missing one first.
-
-    Args:
-        names: The registered modules' names in registration order.
-
-    Raises:
-        HTTPException: 500 when the store is malformed or git refused its commit.
-    """
-    try:
-        return assign_module_colors(_server_project_root().resolve(), names).colors
-    except (ValueError, RuntimeError) as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
-
-
 def _color_check_out(check: ColorCheck) -> dict[str, Any]:
     """A colour check as the API spells it (``ColorCheckResult``)."""
     return {"ok": check.ok, "color": check.color, "failedTest": check.failed_test,
@@ -136,29 +122,30 @@ def _color_check_out(check: ColorCheck) -> dict[str, Any]:
 
 
 @router.patch("/api/registry/modules/{name}", response_model=RegistryModule,
-              responses={400: {"model": ColorRefusalBody}})
+              responses={400: {"model": ColorRefusal}})
 def patch_registry_module(name: str, patch: ModuleColorPatch):
     """Set a module's colour (its own commit); null resets it to the default.
 
-    A colour the colour check refuses is a 400 whose detail is the check's
-    result, and nothing is written.
+    A colour the colour check refuses is a 400 of kind ``color_refused``
+    whose ``check`` is the check's result, and nothing is written.
     """
     # An unknown module is a 404; a value that is not a hex colour is a 400.
     with get_session() as session:
         modules = session.exec(select(Module).order_by(col(Module.id))).all()
         mod = next((m for m in modules if m.name == name), None)
         if mod is None:
-            raise HTTPException(status_code=404, detail=f"Module not found: {name}")
-        _module_colors([m.name for m in modules])
+            raise refuse(404, "not_found", f"Module not found: {name}")
+        module_colors([m.name for m in modules])
         try:
             written = set_module_color(_server_project_root().resolve(), name, patch.color)
         except ModuleColorRefusedError as exc:
-            raise HTTPException(status_code=400,
-                                detail=_color_check_out(exc.check)) from exc
+            check = _color_check_out(exc.check)
+            raise refuse(400, "color_refused", check["message"] or str(exc),
+                         check=check) from exc
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise refuse(400, "invalid_input", str(exc)) from exc
         except RuntimeError as exc:
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+            raise refuse(500, "write_failed", str(exc)) from exc
         return _module_out(listed_module(mod, written.colors[name]))
 
 
@@ -169,7 +156,7 @@ def check_module_color(req: ColorCheckRequest):
     try:
         return _color_check_out(check_color(req.color))
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise refuse(400, "invalid_input", str(exc)) from exc
 
 
 # ---- Drafts ----------------------------------------------------------------
@@ -181,15 +168,15 @@ def _draft_pointer(module_name: str, method_name: str, root: Path):
     """The draft's pointer, or a 404 saying the method has no draft.
 
     Raises:
-        HTTPException: 404 with no draft; 500 for a pointer wfc did not write.
+        Refused: 404 with no draft; 500 for a pointer wfc did not write.
     """
     try:
         pointer = read_draft(module_name, method_name, root)
     except ValueError as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        raise refuse(500, "unreadable", str(exc)) from exc
     if pointer is None:
-        raise HTTPException(status_code=404,
-                            detail=str(DraftNotFoundError(module_name, method_name)))
+        raise refuse(404, "not_found",
+                            str(DraftNotFoundError(module_name, method_name)))
     return pointer
 
 
@@ -200,7 +187,7 @@ def get_registry_drafts():
     try:
         pointers = list_drafts(root)
     except ValueError as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        raise refuse(500, "unreadable", str(exc)) from exc
     rows = draft_views.pipeline_rows()
     return {"drafts": [draft_views.draft_entry(p, root, rows) for p in pointers]}
 
@@ -219,7 +206,7 @@ def add_registry_draft(req: DraftAddRequest, dryRun: bool = False):
         plan = plan_draft(req.module, req.folder, root)
         pointer = None if dryRun else add_draft(req.module, req.folder, root)
     except DraftRefusedError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise refuse(400, "invalid_input", str(exc)) from exc
     return {"ok": True, "module": plan.module, "method": plan.method,
             "kind": plan.kind, "message": plan.message,
             "newestLabel": plan.newest_label, "registersAs": plan.registers_as,
@@ -277,7 +264,7 @@ def update_registry_draft(module_name: str, method_name: str):
     try:
         update = update_draft(module_name, method_name, root)
     except DraftRefusedError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise refuse(400, "invalid_input", str(exc)) from exc
     return {"draft": draft_views.draft_entry(update.pointer, root, check=update.check),
             "changed": update.changed, "message": update.message}
 
@@ -343,9 +330,9 @@ def _require_delete_token(planned: str | None) -> str:
         The token.
     """
     if not planned:
-        raise HTTPException(
-            status_code=400,
-            detail="A delete applies the plan its dry run states: plan the delete "
+        raise refuse(
+            400, "invalid_input",
+            "A delete applies the plan its dry run states: plan the delete "
                    "first (dryRun=true) and send its token as `planned`. Nothing "
                    "was deleted.")
     return planned
@@ -359,7 +346,7 @@ def _apply_delete(apply, module_name: str, method_name: str, root: Path,
     try:
         return apply(module_name, method_name, root, planned=planned)
     except DraftDeletePlanChangedError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise refuse(409, "conflict", str(exc)) from exc
 
 
 @router.get("/api/registry/drafts/{module_name}/{method_name}/draft-run",
@@ -371,7 +358,7 @@ def get_registry_draft_run(module_name: str, method_name: str):
     try:
         return draft_views.draft_run_detail(module_name, method_name, root)
     except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise refuse(404, "not_found", str(exc)) from exc
 
 
 @router.get("/api/registry/drafts/{module_name}/{method_name}/draft-run/zip")
@@ -390,7 +377,7 @@ def download_registry_draft_run(module_name: str, method_name: str,
     try:
         buf = draft_views.draft_run_zip(module_name, method_name, root, node, sample)
     except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise refuse(404, "not_found", str(exc)) from exc
     filename = f"{method_name}_draft_run.zip"
     return StreamingResponse(
         buf, media_type="application/zip",
@@ -519,9 +506,9 @@ def get_registry_method_detail(module_name: str, method_name: str,
         # holds).
         code = resolve_method_code(module_name, method_name, root, version=version)
     except UnknownVersionError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise refuse(404, "not_found", str(exc)) from exc
     except MalformedMethodRecordError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise refuse(400, "invalid_input", str(exc)) from exc
     contract_out = {
         "input_slots":   contract.input_slots   if contract else {},
         "output_slots":  contract.output_slots  if contract else {},
@@ -561,17 +548,17 @@ def _registered_method_name(module_name: str, method_name: str) -> str:
     """The registered method's name, or a 404 naming the module or method.
 
     Raises:
-        HTTPException: 404 when no module or no method of it has that name.
+        Refused: 404 when no module or no method of it has that name.
     """
     with get_session() as session:
         mod = session.exec(select(Module).where(Module.name == module_name)).first()
         if mod is None:
-            raise HTTPException(status_code=404, detail=f"Module not found: {module_name}")
+            raise refuse(404, "not_found", f"Module not found: {module_name}")
         meth = next((m for m in mod.methods if m.name == method_name), None)
         if meth is None:
-            raise HTTPException(
-                status_code=404,
-                detail=f"Method not found: {module_name}.{method_name}",
+            raise refuse(
+                404, "not_found",
+                f"Method not found: {module_name}.{method_name}",
             )
         return meth.name
 
@@ -598,9 +585,9 @@ def export_registry_method(module_name: str, method_name: str,
     try:
         code = resolve_method_code(module_name, method_name, root, version=version)
     except UnknownVersionError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise refuse(404, "not_found", str(exc)) from exc
     except MalformedMethodRecordError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise refuse(400, "invalid_input", str(exc)) from exc
 
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -689,11 +676,11 @@ def register_module_endpoint(req: ModuleRegisterRequest, dryRun: bool = False):
             contracts=[c.model_dump() for c in req.contracts],
         )
     except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise refuse(404, "not_found", str(exc)) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise refuse(400, "invalid_input", str(exc)) from exc
     except TypeError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise refuse(400, "invalid_input", str(exc)) from exc
 
     return {"ok": True, "preChecks": checks, "module": {"name": req.name}}
 
@@ -749,7 +736,7 @@ def _with_zone(moment: str | None) -> str | None:
         parsed = datetime.fromisoformat(moment)
     except ValueError:
         return moment
-    return stored_time_utc(parsed).isoformat()
+    return stored_time_iso(parsed)
 
 
 def _default_register_method(*args, **kwargs):
@@ -764,6 +751,9 @@ class MethodRegisterRequest(BaseModel):
     directory: str
     module: str
     method_name: str | None = None
+    # The main script's file name in the folder, as ``wfc register-method
+    # --script`` names it; None lets Registration discover it.
+    script: str | None = None
     # The dry run's plan token; the Register POST sends it back so only
     # the plan the user saw is applied. Unused by the dry run itself.
     plan_token: str | None = None
@@ -859,7 +849,9 @@ def register_method_endpoint(req: MethodRegisterRequest, dryRun: bool = False):
     its ``token``: the identity of what it would write (code fingerprint,
     env fingerprint, newest label). A refusal the plan makes (a folder that
     does not clearly hold one method among them) is a failed pre-check
-    whose detail says what wfc expects.
+    whose detail says what wfc expects. ``script`` names the folder's main
+    script as ``wfc register-method --script`` does; both the plan and the
+    registration take it.
     The Register click is the confirmation of that plan: the real request
     sends the token back as ``plan_token`` and registration applies only
     when a fresh plan has the same token, the rule ``wfc register-method``
@@ -881,6 +873,7 @@ def register_method_endpoint(req: MethodRegisterRequest, dryRun: bool = False):
                 method_dir=Path(req.directory),
                 module_name=req.module,
                 method_name=req.method_name,
+                script_name=req.script,
             )
         except (FileNotFoundError, ValueError) as exc:
             checks.append({"status": "fail", "label": "registration plan",
@@ -893,9 +886,9 @@ def register_method_endpoint(req: MethodRegisterRequest, dryRun: bool = False):
                          "token": plan.token}}
 
     if not req.plan_token:
-        raise HTTPException(
-            status_code=400,
-            detail="Register applies the plan its check states: check the "
+        raise refuse(
+            400, "invalid_input",
+            "Register applies the plan its check states: check the "
                    "registration first. Nothing was registered.")
     draft = _draft_of(req)
     try:
@@ -904,21 +897,23 @@ def register_method_endpoint(req: MethodRegisterRequest, dryRun: bool = False):
             # apply, then the draft (pointer, draft run) goes.
             from ...execution.draft_clearing import register_draft_and_clear
             registration = register_draft_and_clear(
-                draft.module, draft.method, assume_yes=True, planned=req.plan_token)
+                draft.module, draft.method, assume_yes=True, planned=req.plan_token,
+                script_name=req.script)
         else:
             registration = _register_method_fn(
                 method_dir=Path(req.directory),
                 module_name=req.module,
                 method_name=req.method_name,
+                script_name=req.script,
                 assume_yes=True,
                 planned=req.plan_token,
             )
     except RegistrationPlanChangedError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise refuse(409, "conflict", str(exc)) from exc
     except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise refuse(404, "not_found", str(exc)) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise refuse(400, "invalid_input", str(exc)) from exc
 
     return {
         "ok": True,
@@ -944,14 +939,14 @@ def fs_browse(path: str = ""):
     try:
         target.relative_to(project_root)
     except ValueError as exc:
-        raise HTTPException(
-            status_code=400,
-            detail=f"path escapes project root (path traversal): {path}",
+        raise refuse(
+            400, "invalid_input",
+            f"path escapes project root (path traversal): {path}",
         ) from exc
     if not target.exists():
-        raise HTTPException(status_code=404, detail=f"not found: {path}")
+        raise refuse(404, "not_found", f"not found: {path}")
     if not target.is_dir():
-        raise HTTPException(status_code=400, detail=f"not a directory: {path}")
+        raise refuse(400, "invalid_input", f"not a directory: {path}")
 
     entries: list[dict[str, Any]] = []
     for entry in sorted(target.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower())):
@@ -988,10 +983,10 @@ def register_sample_endpoint(req: SampleRegisterRequest):
             description=req.description,
         )
     except DvcNotConfiguredError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise refuse(409, "conflict", str(exc)) from exc
     except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise refuse(404, "not_found", str(exc)) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise refuse(400, "invalid_input", str(exc)) from exc
 
     return {"ok": True, "sample": {"name": req.name}}

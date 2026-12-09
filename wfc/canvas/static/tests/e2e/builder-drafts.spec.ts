@@ -10,7 +10,9 @@
  * was read, the node takes the new contract from the palette and Run posts
  * the document with no Update. A refusal the server gives naming a node and
  * a field (a param the contract no longer declares, a required input nothing
- * is connected to) shows on that node's footer and in the Inspector. With no
+ * is connected to) shows on that node's footer and in the Inspector, its
+ * words after the node's label; the pointer on a banner line highlights the
+ * node it names (and a refused link's other end). With no
  * draft on the canvas, a refused node draws a solid red border; an invalid
  * draft says so in its footer; and Run with required params left blank lists
  * each one in the error banner.
@@ -159,6 +161,19 @@ test('a draft node and the step after it run in draft mode, and the Runs Preview
   }
 });
 
+type Part = { text: string | null; nodeId: string | null };
+
+/**
+ * A refusal entry as the validate route sends it: its whole message, the
+ * node it is about, a link's other end, and its words after the opening that
+ * names the node in parts (a node they name is a part of its own).
+ */
+function refusal(nodeId: string, opening: string, parts: (string | { node: string })[], otherNodeId: string | null = null) {
+  const messageParts: Part[] = parts.map(p => (typeof p === 'string' ? { text: p, nodeId: null } : { text: null, nodeId: p.node }));
+  const message = opening + parts.map(p => (typeof p === 'string' ? p : `'${p.node}'`)).join('');
+  return { nodeId, otherNodeId, message, messageParts };
+}
+
 async function clickRun(page: Page): Promise<void> {
   await page.locator('.btn-run').click();
   const summary = page.getByTestId('lock-summary');
@@ -188,10 +203,14 @@ test('a draft whose method.yaml changed runs without Update, its node showing th
 
 test('a mismatched param and an unwired input show on their node; the run is refused naming them', async ({ page }) => {
   const runBodies: unknown[] = [];
-  const param = "Node 'node_2' (demo.label draft): parameter 'label_column' is not declared by draft; remove it";
-  const unwired = "Node 'node_2': demo.label declares input 'mask', which nothing is connected to (its inputs: data, mask). "
+  // The canvas shows each refusal's words after the node's label; the opening
+  // naming the node ("Node 'node_2' ...: ") is the CLI's alone.
+  const param = "parameter 'label_column' is not declared by draft; remove it";
+  const unwired = "demo.label declares input 'mask', which nothing is connected to (its inputs: data, mask). "
     + "Connect a link to 'mask', or declare it `required: false` in the method's method.yaml.";
-  const server: Server = { validate: { valid: false, errors: [param, unwired], draftRefusals: [] } };
+  const refusals = [refusal('node_2', "Node 'node_2' (demo.label draft): ", [param]),
+                    refusal('node_2', "Node 'node_2': ", [unwired])];
+  const server: Server = { validate: { valid: false, errors: refusals.map(r => r.message), refusals, draftRefusals: [] } };
   await setupRoutes(page, runBodies, server);
   await page.goto('/?pipeline=demo');
   await expect(page.locator('.svelte-flow__node')).toHaveCount(3, { timeout: 15_000 });
@@ -204,8 +223,17 @@ test('a mismatched param and an unwired input show on their node; the run is ref
   await clickRun(page);
   const runBanner = page.getByTestId('pipeline-error-banner');
   await expect(runBanner.locator('.pe-head')).toHaveText('Cannot run — validation errors:');
-  await expect(runBanner.locator('li')).toHaveText([param, unwired]);
+  await expect(runBanner.locator('.pe-text')).toHaveText([param, unwired]);
   expect(runBodies).toHaveLength(0);
+  // Each line leads with the label of the node it names; a click on it
+  // selects that node, and the Inspector opens on its refusals.
+  const draftLabel = (await draftNode.locator('.node-title').textContent())!.trim();
+  await expect(runBanner.locator('.pe-node')).toHaveText([draftLabel, draftLabel]);
+  await expect(page.locator('.svelte-flow__node[data-id="node_2"]')).not.toHaveClass(/selected/);
+  await runBanner.locator('.pe-node').first().click();
+  await expect(page.locator('.svelte-flow__node[data-id="node_2"]')).toHaveClass(/selected/);
+  await expect(page.locator('.svelte-flow__node[data-id="node_3"]')).not.toHaveClass(/selected/);
+  await expect(page.getByTestId('inspector-refusals').locator('li')).toHaveText([param, unwired]);
   // The node's footer says it is refused, with each refusal on hover; the title row holds the name only.
   const refused = draftNode.locator('.node-footer').getByTestId('node-refused');
   await expect(refused).toHaveText('⚠ refused · 2 issues');
@@ -216,9 +244,13 @@ test('a mismatched param and an unwired input show on their node; the run is ref
   await expect.poll(() => dashColor(draftNode)).toBe('var(--status-failed)');
   expect(await dashColor(downNode)).toBe('var(--dash-neutral)');
   // The DRAFT MODE flag sits clear of the title row.
-  const flag = (await draftNode.getByTestId('draft-flag').boundingBox())!;
-  const title = (await draftNode.locator('.node-title').boundingBox())!;
-  expect(flag.y + flag.height).toBeLessThanOrEqual(title.y);
+  // Both read in one frame: the banner click above centres the node, so the
+  // viewport may still be moving between two separate reads.
+  const [flagBottom, titleTop] = await draftNode.evaluate(el => [
+    el.querySelector('[data-testid="draft-flag"]')!.getBoundingClientRect().bottom,
+    el.querySelector('.node-title')!.getBoundingClientRect().top,
+  ]);
+  expect(flagBottom).toBeLessThanOrEqual(titleTop);
   await shot(page, 'b-refused-draft-node');
 
   // The Inspector lists them for the user to fix; Validate gives the same verdict.
@@ -231,7 +263,7 @@ test('a mismatched param and an unwired input show on their node; the run is ref
   // The banner lists Validate's errors under its header, one bullet each.
   const banner = page.getByTestId('pipeline-error-banner');
   await expect(banner.locator('.pe-head')).toHaveText('Validation errors:');
-  await expect(banner.locator('li')).toHaveText([param, unwired]);
+  await expect(banner.locator('.pe-text')).toHaveText([param, unwired]);
   await shot(page, 'e-banner-validate-refusal-bullets');
 
   // Fixed: the next Validate clears the refusal, its footer status and the red dash.
@@ -250,8 +282,9 @@ const REGISTERED_PIPELINE = {
 };
 
 test('a refused node with no draft draws a solid red border and says refused in its footer', async ({ page }) => {
-  const error = "Node 'node_3' (demo.plot): parameter 'dpi' is not declared by version 1; remove it";
-  const server: Server = { pipeline: REGISTERED_PIPELINE, validate: { valid: false, errors: [error], draftRefusals: [] } };
+  const error = "parameter 'dpi' is not declared by version 1; remove it";
+  const entry = refusal('node_3', "Node 'node_3' (demo.plot version 1): ", [error]);
+  const server: Server = { pipeline: REGISTERED_PIPELINE, validate: { valid: false, errors: [entry.message], refusals: [entry], draftRefusals: [] } };
   await setupRoutes(page, [], server);
   await page.goto('/?pipeline=demo');
   await expect(page.locator('.svelte-flow__node')).toHaveCount(3, { timeout: 15_000 });
@@ -267,6 +300,62 @@ test('a refused node with no draft draws a solid red border and says refused in 
   expect(await node('node_3').evaluate(el => getComputedStyle(el).borderTopStyle)).toBe('solid');
   await expect(node('node_2')).not.toHaveAttribute('style', /--status-failed/);
   await shot(page, 'a-refused-regular-node');
+});
+
+/** Two `plot` steps after `label`: both nodes are labelled "plot" on the canvas. */
+const TWIN_PIPELINE = {
+  ...REGISTERED_PIPELINE,
+  nodes: [...REGISTERED_PIPELINE.nodes,
+    { id: 'node_4', type: 'method', method: 'plot', module: 'demo', params: {}, position: { x: 560, y: 420 } }],
+  links: [...REGISTERED_PIPELINE.links,
+    { source: 'node_2', target: 'node_4', source_slot: 'out', target_slot: 'data' }],
+};
+
+test('hovering a banner line highlights the node it names, and both ends of a refused link, when two nodes share a label', async ({ page }) => {
+  // One plot is refused for a param; the other for its link from label,
+  // whose other end (label) the line names too.
+  const tail = " names input 'image', which demo.plot does not declare (its inputs: 'data'). "
+    + "Link a declared input, or declare 'image' in the method's method.yaml.";
+  const refusals = [
+    refusal('node_3', "Node 'node_3' (demo.plot version 1): ", ["parameter 'dpi' is not declared by version 1; remove it"]),
+    refusal('node_4', "Node 'node_4': ", ['the link from ', { node: 'node_2' }, tail], 'node_2'),
+  ];
+  const server: Server = { pipeline: TWIN_PIPELINE,
+    validate: { valid: false, errors: refusals.map(r => r.message), refusals, draftRefusals: [] } };
+  await setupRoutes(page, [], server);
+  await page.goto('/?pipeline=demo');
+  await expect(page.locator('.svelte-flow__node')).toHaveCount(4, { timeout: 15_000 });
+  const node = (id: string) => page.locator(`.svelte-flow__node[data-id="${id}"] .custom-node`);
+  const highlighted = async () => {
+    const out: string[] = [];
+    for (const id of ['node_1', 'node_2', 'node_3', 'node_4']) {
+      if (await node(id).getAttribute('data-refusal-highlight') !== null) out.push(id);
+    }
+    return out;
+  };
+
+  await page.getByRole('button', { name: 'Validate' }).click();
+  const banner = page.getByTestId('pipeline-error-banner');
+  const lines = banner.locator('li');
+  // Both lines lead with "plot": the label alone does not say which node.
+  await expect(banner.locator('.pe-node')).toHaveText(['plot', 'plot']);
+  await expect(lines).toHaveText([
+    "plot parameter 'dpi' is not declared by version 1; remove it",
+    `plot the link from label${tail}`,
+  ]);
+  await expect(lines.nth(1).locator('.refusal-mention')).toHaveText(['label']);
+  expect(await highlighted()).toEqual([]);
+
+  // The pointer on the first line highlights its plot only.
+  await lines.nth(0).hover();
+  await expect.poll(highlighted).toEqual(['node_3']);
+  await shot(page, 'g-banner-hover-highlights-node');
+  // On the second: the other plot and the link's other end, label.
+  await lines.nth(1).hover();
+  await expect.poll(highlighted).toEqual(['node_2', 'node_4']);
+  // Leaving the line clears it.
+  await banner.locator('.pe-head').hover();
+  await expect.poll(highlighted).toEqual([]);
 });
 
 test('an invalid draft node says invalid in its footer, the reason on hover', async ({ page }) => {

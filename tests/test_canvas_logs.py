@@ -1,5 +1,6 @@
 """
-Tests for the SSE log-stream endpoint — GET /api/wfc/run/{run_id}/stream-logs.
+Tests for a run's log routes — GET /api/wfc/run/{run_id}/stream-logs and
+GET /api/wfc/run/{run_id}/logs.
 
 Covers:
 - Terminal runs return captured stdout/stderr as SSE events then close.
@@ -7,6 +8,8 @@ Covers:
 - Missing log files don't 500 — endpoint still emits the terminal event.
 - Unknown run_id → 404.
 - Failed runs carry error_message / error_traceback in the terminal event.
+- The logs route's one-shot tail of a running and an ended run.
+- Another request is answered while a log streams (the stream reads off the loop).
 """
 
 from __future__ import annotations
@@ -15,6 +18,7 @@ import json
 from pathlib import Path
 
 import pytest
+from axiom_annotations import workflow
 from sqlmodel import Session, create_engine, select
 
 from wfc.persistence import Method, Run
@@ -496,3 +500,104 @@ def test_stream_logs_failed_run_terminal_carries_error(client, db_engine, tmp_pa
     assert t["status"] == "failed"
     assert t["error_message"] == "ValueError: bad param"
     assert "Traceback" in t["error_traceback"]
+
+
+# ---------------------------------------------------------------------------
+# The logs route — GET /api/wfc/run/{run_id}/logs
+# ---------------------------------------------------------------------------
+
+
+@workflow(
+    purpose="An ended run's logs route returns its status, the last tail lines of "
+            "stdout and stderr, whether lines were left out, and its error message; "
+            "an unknown run is refused with 404",
+)
+def test_the_logs_route_tails_an_ended_run(client, db_engine, tmp_path):
+    run_id = _insert_run(db_engine, status="failed",
+                         error_message="ValueError: bad param",
+                         error_traceback="Traceback (most recent call last):\n  ...")
+    rd = _run_dir(tmp_path, run_id)
+    (rd / "stdout.log").write_text("".join(f"out-{i}\n" for i in range(1, 6)),
+                                   encoding="utf-8")
+    (rd / "stderr.log").write_text("boom\n", encoding="utf-8")
+
+    cut = client.get(f"/api/wfc/run/{run_id}/logs?tail=3")
+    assert cut.status_code == 200, cut.text
+    assert cut.json() == {"status": "failed", "stdout": ["out-3", "out-4", "out-5"],
+                          "stderr": ["boom"], "truncated": True,
+                          "error_message": "ValueError: bad param"}
+
+    whole = client.get(f"/api/wfc/run/{run_id}/logs")
+    assert whole.status_code == 200, whole.text
+    assert whole.json()["stdout"] == [f"out-{i}" for i in range(1, 6)]
+    assert whole.json()["truncated"] is False
+
+    _end_run(db_engine, run_id, status="completed")
+    assert client.get(f"/api/wfc/run/{run_id}/logs").json()["status"] == "success"
+
+    for unknown in ("99999", "not-a-run"):
+        missing = client.get(f"/api/wfc/run/{unknown}/logs")
+        assert missing.status_code == 404, missing.text
+        assert missing.json()["kind"] == "not_found"
+
+
+@workflow(
+    purpose="A running run's logs route returns what the run has written so far, "
+            "and a second read includes the lines written since",
+)
+def test_the_logs_route_reads_a_running_run(client, db_engine, tmp_path):
+    run_id, out, _err, _url = _running_run_with_logs(db_engine, tmp_path)
+
+    first = client.get(f"/api/wfc/run/{run_id}/logs")
+    assert first.status_code == 200, first.text
+    assert first.json() == {"status": "running", "stdout": ["out-1", "out-2"],
+                            "stderr": ["err-1"], "truncated": False,
+                            "error_message": None}
+
+    _append(out, "out-3\n")
+    assert client.get(f"/api/wfc/run/{run_id}/logs").json()["stdout"] == [
+        "out-1", "out-2", "out-3"]
+
+
+@workflow(
+    purpose="While a running run's log streams and its database read is held "
+            "open, another request is answered, so the stream's reads do not "
+            "block the server's event loop",
+)
+def test_another_request_is_answered_while_a_log_streams(
+        client, db_engine, tmp_path, monkeypatch):
+    import asyncio
+
+    import httpx
+
+    from tests.fixtures.fakes import hold_log_route_reads, short_log_stream_wall
+
+    run_id, _out, _err, url = _running_run_with_logs(db_engine, tmp_path)
+    short_log_stream_wall(monkeypatch, 30)
+
+    # Every database read the log routes make waits until the test releases it,
+    # and says while it waits. A read made on the event loop holds the loop the
+    # whole time, so nothing else is answered until it returns.
+    held = hold_log_route_reads(monkeypatch)
+    entered, release, reading = held.entered, held.release, held.reading
+
+    async def drive():
+        transport = httpx.ASGITransport(app=client.app)
+        async with httpx.AsyncClient(transport=transport,
+                                     base_url="http://testserver") as http:
+            stream = asyncio.create_task(http.get(url))
+            while not entered.is_set():
+                await asyncio.sleep(0.01)
+            status = await asyncio.wait_for(http.get("/api/wfc/status"), timeout=15)
+            answered_while_reading = reading.is_set()
+            release.set()
+            _end_run(db_engine, run_id)
+            streamed = await asyncio.wait_for(stream, timeout=30)
+            return status, answered_while_reading, streamed
+
+    status, answered_while_reading, streamed = asyncio.run(drive())
+    assert status.status_code == 200, status.text
+    assert answered_while_reading, "the status request waited for the stream's read"
+    assert streamed.status_code == 200, streamed.text
+    payloads = [p for _, p in _parse_sse_with_ids(streamed.text) if p is not None]
+    assert payloads[-1] == {"type": "terminal", "status": "success"}

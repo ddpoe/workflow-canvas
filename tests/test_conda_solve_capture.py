@@ -77,7 +77,7 @@ def test_a_windows_live_capture_pins_requested_packages_and_keeps_the_host_recor
     from wfc.environments.backends import backend_row
     from wfc.environments.introspect import (HOST_CAPTURE_SOURCE_KEY,
                                              SOLVE_SOURCE_KEY)
-    from wfc.environments.verbs import _stage_live_env_source
+    from wfc.environments.register_steps import stage_live_env_source
 
     project_dir, env_dir = _windows_env(tmp_path)
     win_list = _fixture("win-64-explicit-list.txt")
@@ -92,7 +92,7 @@ def test_a_windows_live_capture_pins_requested_packages_and_keeps_the_host_recor
                              seen=seen)
     fake_pip_freeze(monkeypatch, host_freeze)
 
-    source = _stage_live_env_source("conda:imaging", project_dir)
+    source = stage_live_env_source("conda:imaging", project_dir)
 
     assert seen == {"from_history": env_dir.resolve(),
                     "list_json": env_dir.resolve()}
@@ -156,7 +156,7 @@ def test_the_pinned_spec_pins_each_requested_package_to_its_installed_version():
 def test_a_capture_whose_packages_came_from_conda_forge_solves_them_there(
         tmp_path, monkeypatch):
     from wfc.environments.introspect import SOLVE_SOURCE_KEY
-    from wfc.environments.verbs import _stage_live_env_source
+    from wfc.environments.register_steps import stage_live_env_source
 
     project_dir, _ = _windows_env(tmp_path)
     stub_host_conda_platform(monkeypatch, "win-64")
@@ -168,7 +168,7 @@ def test_a_capture_whose_packages_came_from_conda_forge_solves_them_there(
         list_json=json.loads(_fixture("conda-forge-only/conda-list.json")))
     fake_pip_freeze(monkeypatch, "")
 
-    spec = _stage_live_env_source("conda:imaging", project_dir)[SOLVE_SOURCE_KEY]
+    spec = stage_live_env_source("conda:imaging", project_dir)[SOLVE_SOURCE_KEY]
 
     assert spec.channels == ("conda-forge",)
     assert spec.specs == ("conda-forge::python=3.12.16",
@@ -280,7 +280,7 @@ def test_a_request_from_a_channel_with_a_platform_suffix_is_solved_from_the_chan
     from wfc import layout
     from wfc.environments.introspect import (HOST_CAPTURE_SOURCE_KEY,
                                              SOLVE_SOURCE_KEY)
-    from wfc.environments.verbs import _stage_live_env_source
+    from wfc.environments.register_steps import stage_live_env_source
 
     project_dir, _ = _windows_env(tmp_path)
     from_history = _fixture("from-history.yml").replace(
@@ -288,7 +288,7 @@ def test_a_request_from_a_channel_with_a_platform_suffix_is_solved_from_the_chan
     assert "conda-forge/win-64::scipy" in from_history
     _fake_windows_capture(monkeypatch, from_history)
 
-    source = _stage_live_env_source("conda:imaging", project_dir)
+    source = stage_live_env_source("conda:imaging", project_dir)
 
     spec = source[SOLVE_SOURCE_KEY]
     assert spec.channels == ("conda-forge", "defaults")
@@ -391,7 +391,7 @@ def test_a_cloned_env_is_refused_before_any_build_naming_its_source(
 def test_an_env_whose_every_request_is_an_exact_platform_build_is_refused_as_cloned(
         tmp_path, monkeypatch):
     from wfc.environments.introspect import SOLVE_SOURCE_KEY
-    from wfc.environments.verbs import _stage_live_env_source
+    from wfc.environments.register_steps import stage_live_env_source
 
     project_dir, env_dir = _windows_env(tmp_path)
     # An older conda's history: the transactions, no `# cmd:` lines at all.
@@ -401,7 +401,7 @@ def test_an_env_whose_every_request_is_an_exact_platform_build_is_refused_as_clo
     _fake_windows_capture(monkeypatch, CLONE_FROM_HISTORY)
 
     with pytest.raises(ValueError) as refused:
-        _stage_live_env_source("conda:imaging", project_dir)
+        stage_live_env_source("conda:imaging", project_dir)
 
     assert str(refused.value) == (
         "conda env imaging looks cloned: its history asks for every package "
@@ -410,14 +410,14 @@ def test_an_env_whose_every_request_is_an_exact_platform_build_is_refused_as_clo
         "requested packages pinned to their versions.")
 
     _fake_windows_capture(monkeypatch, _fixture("from-history.yml"))
-    source = _stage_live_env_source("conda:imaging", project_dir)
+    source = stage_live_env_source("conda:imaging", project_dir)
     assert source[SOLVE_SOURCE_KEY].specs[0] == "numpy=2.4.6"
 
 
 def test_a_cloned_env_on_linux_registers_from_its_own_list(tmp_path, monkeypatch):
     """On linux-64 the env's own explicit list builds the image, so a clone
     is captured as any env is: its history is not asked for."""
-    from wfc.environments.verbs import _stage_live_env_source
+    from wfc.environments.register_steps import stage_live_env_source
 
     project_dir, env_dir = _windows_env(tmp_path)
     (env_dir / "conda-meta" / "history").write_text(CLONE_HISTORY_FILE,
@@ -431,7 +431,7 @@ def test_a_cloned_env_on_linux_registers_from_its_own_list(tmp_path, monkeypatch
                              list_json=_installed(), seen=seen)
     fake_pip_freeze(monkeypatch, "")
 
-    source = _stage_live_env_source("conda:imaging", project_dir)
+    source = stage_live_env_source("conda:imaging", project_dir)
 
     assert source["explicit_list_content"] == linux_list
     assert seen == {}

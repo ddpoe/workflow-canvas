@@ -39,7 +39,7 @@ function row(status: string): PipelineRowSummary {
 describe('a History pipeline row\'s Watch in Canvas', () => {
   it('replaces Open in Canvas while the pipeline runs, and watches it', async () => {
     const { getByTestId, container, getByRole } = render(PipelineRow, {
-      props: { row: row('running'), currentCanvasPipelineId: null },
+      props: { row: row('running') },
     });
     const buttons = [...container.querySelectorAll('.actions button.open-btn')]
       .map(b => b.textContent?.trim());
@@ -58,7 +58,7 @@ describe('a History pipeline row\'s Watch in Canvas', () => {
 
   it.each(['succeeded', 'failed', 'cancelled'])('shows Open in Canvas once the pipeline reads %s', (status) => {
     const { container, queryByTestId } = render(PipelineRow, {
-      props: { row: row(status), currentCanvasPipelineId: null },
+      props: { row: row(status) },
     });
     const buttons = [...container.querySelectorAll('.actions button.open-btn')]
       .map(b => b.textContent?.trim());

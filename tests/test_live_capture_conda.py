@@ -7,7 +7,7 @@ the absent-pip sentinel instead of failing on the missing binary.
 
 Covers the two production seams of that path:
 
-  * :func:`wfc.environments.verbs._stage_live_env_source` conda branch — real
+  * :func:`wfc.environments.register_steps.stage_live_env_source` conda branch — real
     ``resolve_conda_env_dir`` + ``_find_python_in_env`` against an
     on-disk env prefix; only the conda subprocess is stubbed.
   * :func:`wfc.environments.introspect.pip_freeze_best_effort` — the
@@ -38,7 +38,7 @@ from tests.fixtures.fakes import (fake_conda_list_explicit, fake_subprocess_run,
             "requiring an interpreter inside the env."
 )
 def test_stage_live_env_source_captures_python_free_conda_env(tmp_path, monkeypatch):
-    from wfc.environments.verbs import _stage_live_env_source
+    from wfc.environments.register_steps import stage_live_env_source
     from wfc.environments.introspect import PIP_MISSING_SENTINEL
 
     # A realistic env prefix on disk: conda-meta present, no python binary
@@ -69,7 +69,7 @@ def test_stage_live_env_source_captures_python_free_conda_env(tmp_path, monkeypa
     stub_host_conda_platform(monkeypatch, "linux-64")
     fake_conda_list_explicit(monkeypatch, explicit_list, seen=seen)
 
-    source = _stage_live_env_source("conda:renv", project_dir)
+    source = stage_live_env_source("conda:renv", project_dir)
 
     assert seen["env_path"] == env_dir.resolve()
     assert source == {

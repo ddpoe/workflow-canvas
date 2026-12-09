@@ -1,4 +1,4 @@
--- LEGACY-SHAPE FIXTURE (frozen on purpose): the schema of wfc release 0.8.1.
+-- LEGACY-SHAPE FIXTURE (frozen on purpose): the schema of wfc release 0.9.0b1.
 --
 -- This is the one case the testing SOP permits raw CREATE TABLE DDL
 -- (Database-Schema Test Fixtures, schema-drift witness). It is NOT the current
@@ -7,7 +7,7 @@
 -- result equals a fresh create_all database.
 --
 -- Produced by building a SQLite database with create_all from
--- wfc/persistence/schema.py at commit 514163c3 (the 0.8.1 release's models)
+-- wfc/persistence/schema.py at commit 4b565c60 (the 0.9.0b1 release's models)
 -- and dumping sqlite_master.
 -- Refresh it at each release from that release's models.
 

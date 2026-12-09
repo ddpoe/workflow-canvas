@@ -74,11 +74,17 @@ _GITIGNORE_LINES = [
     # register-env's logs (each log folder also ignores itself, for projects
     # made before this line).
     f"{layout.logs_relpath()}/",
+    # The running canvas's address record (this machine's, never shared).
+    layout.canvas_record_relpath(),
     f"{layout.artifact_store_relpath()}/",
     f"{layout.restore_workspace_relpath()}/",
     f"{layout.DVC_DIR_NAME}/cache/",
     f"{ENGINE_STATE_DIR_NAME}/",
     "__pycache__/",
+    # The project's notebook folder: a notebook changes each time it runs,
+    # and a changed tracked file blocks a pipeline run (the folder also
+    # ignores itself, for projects made before this line).
+    f"{layout.notebooks_relpath()}/",
 ]
 
 

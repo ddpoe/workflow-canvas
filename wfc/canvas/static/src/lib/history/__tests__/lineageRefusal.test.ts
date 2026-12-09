@@ -33,12 +33,12 @@ async function flashFor(runId: string): Promise<string> {
 
 describe('opening a lineage the server refuses', () => {
   it('flashes the 422 body\'s detail as the server wrote it', async () => {
-    stubLineageResponse(422, { detail: DETAIL });
+    stubLineageResponse(422, { kind: 'refused', message: DETAIL, reasons: [], hint: null });
     expect(await flashFor('2')).toBe(DETAIL);
   });
 
   it('still says the run was not found on 404', async () => {
-    stubLineageResponse(404, { detail: 'Run not found: 9' });
+    stubLineageResponse(404, { kind: 'refused', message: 'Run not found: 9', reasons: [], hint: null });
     expect(await flashFor('9')).toBe('Run not found.');
   });
 });

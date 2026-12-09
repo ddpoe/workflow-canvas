@@ -27,7 +27,7 @@
   import MethodListRow from './MethodListRow.svelte';
   import ModuleListRow from './ModuleListRow.svelte';
   import ModulePanel from './ModulePanel.svelte';
-  import EnvCliPointer from './EnvCliPointer.svelte';
+  import EnvRegisterDialog from './EnvRegisterDialog.svelte';
   import RegistryMethodPanel from './RegistryMethodPanel.svelte';
   import VersionDetailsCard from './VersionDetailsCard.svelte';
   import PopMenu from './PopMenu.svelte';
@@ -242,11 +242,11 @@
     modules: 'module',
     methods: 'method',
     samples: 'sample',
-    envs: null, // no env register endpoint: Register opens the CLI pointer
+    envs: null, // envs register through their own dialog (a plan, then a build)
   };
 
   function openRegister() {
-    if (sub === 'envs') { envPointerOpen = true; return; }
+    if (sub === 'envs') { envDialogOpen = true; return; }
     registerTarget = null;
     registerKind = SUB_TO_KIND[sub] ?? 'module';
   }
@@ -664,11 +664,12 @@
     return groups;
   });
 
-  // ---- Envs pointer ----
+  // ---- Envs dialog ----
 
-  // Envs are registered from the command line: Register on the Envs tab
-  // opens a pointer to the command, not a form.
-  let envPointerOpen = $state(false);
+  // Register on the Envs tab (and the empty Envs tab's button) opens the env
+  // dialog; a registered env reloads the Envs list.
+  let envDialogOpen = $state(false);
+  let envsReload = $state(0);
 
   function fmtSize(n: number | null): string {
     if (n == null) return '—';
@@ -733,14 +734,8 @@
     <button class="btn-primary" onclick={openRegister}>+ Register {sub.slice(0, -1)}</button>
   </div>
 
-  {#if envPointerOpen}
-    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-    <div class="pointer-backdrop" onclick={(e) => { if (e.target === e.currentTarget) envPointerOpen = false; }}>
-      <div class="pointer-dialog" role="dialog" aria-modal="true" aria-labelledby="env-pointer-title"
-           tabindex="-1" onkeydown={(e) => { if (e.key === 'Escape') envPointerOpen = false; }}>
-        <EnvCliPointer headingId="env-pointer-title" onClose={() => (envPointerOpen = false)} />
-      </div>
-    </div>
+  {#if envDialogOpen}
+    <EnvRegisterDialog onClose={() => (envDialogOpen = false)} onRegistered={() => (envsReload += 1)} />
   {/if}
 
   {#if registerKind !== null}
@@ -946,7 +941,8 @@
             </section>
           </div>
       {:else if sub === 'envs'}
-        <EnvsSubTab visible={sub === 'envs'} filter={query} />
+        <EnvsSubTab visible={sub === 'envs'} filter={query} reload={envsReload}
+                    onRegister={() => (envDialogOpen = true)} />
       {:else if sub === 'samples'}
         {#if filteredSamples.length === 0}
           <div class="empty">No samples registered.</div>

@@ -28,11 +28,11 @@ from wfc.cli import cli_main
 from wfc.environments import container_labels
 from wfc.execution.pipeline_record import (
     ENTRY_POINT_CLI,
-    process_identity,
     record_engine,
     write_pipeline_record,
 )
 from wfc.persistence import Run, get_session
+from wfc.storage.lock_file import process_identity
 
 pytestmark = [pytest.mark.integration, requires_docker]
 

@@ -69,8 +69,20 @@ def _verify(capsys, *args: str) -> tuple[int, str]:
     return code, capsys.readouterr().out
 
 
+def _not_a_read_copy(problem: dict) -> bool:
+    """Whether a problem is about anything but a sample's read copy.
+
+    A read copy shares its inode with the cache object where the filesystem
+    hardlinks (not where it reflinks or copies), so an edit through the
+    object shows in the copy on some filesystems only. Read copies are
+    witnessed in ``tests/test_sample_read_copy.py``.
+    """
+    return not problem["subject"].endswith(" read copy")
+
+
 def _subjects(report: dict, key: str = "problems") -> dict[str, list[str]]:
-    return {kind: sorted(p["subject"] for p in report[key][kind]) for kind in KINDS}
+    return {kind: sorted(p["subject"] for p in report[key][kind] if _not_a_read_copy(p))
+            for kind in KINDS}
 
 
 def _output(run_id: int) -> RunOutput:
@@ -284,7 +296,7 @@ def test_a_changed_sample_entry_is_pulled_again_when_pushed_and_listed_when_not(
     report = json.loads(out)
     assert _subjects(report, "repaired")["samples"] == [
         "sample 'A' cache entry", "sample 'A2' cache entry"]
-    left = report["problems"]["samples"]
+    left = [p for p in report["problems"]["samples"] if _not_a_read_copy(p)]
     assert [p["subject"] for p in left] == ["sample 'B' cache entry"]
     assert "never pushed" in left[0]["action"]
     assert "wfc register-sample --name B" in left[0]["action"]

@@ -69,5 +69,9 @@ export default defineConfig({
     ignoreHTTPSErrors: true,
     reuseExistingServer: !process.env.CI,
     timeout: 60_000,
+    // No backend runs under Playwright, so the background calls that reach
+    // the dev server's /api proxy are refused; vite.config.ts drops those
+    // log lines when this is set.  Compile errors still print.
+    env: { WFC_E2E_DEV_SERVER: '1' },
   },
 });

@@ -6,15 +6,20 @@ is the ``DATABASE_URL`` override when it is set, else Layout's database for
 the resolved project root. :func:`get_session` yields a session on the process
 engine, and :func:`reset_engine` disposes of the engine and forgets the cached
 project root. :func:`use_project` binds the process to another project's
-database and root for the length of a block.
+database and root for the length of a block. :func:`read_only_connection`
+opens the same database file read-only, outside the process engine, for a
+reader that must never write.
 """
 
 import os
+import sqlite3
 import threading
 from contextlib import contextmanager
 from pathlib import Path
 
 from axiom_annotations import AutoStep, Step, task, workflow
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlmodel import Session, SQLModel, create_engine
 
 from .. import layout
@@ -39,6 +44,38 @@ _schema_lock = threading.Lock()
 #: at once build one engine, not two. A separate lock from ``_schema_lock``:
 #: the build runs the schema pass under it.
 _engine_lock = threading.Lock()
+
+
+class DatabaseUnreachableError(RuntimeError):
+    """The project database could not be reached.
+
+    Raised by :func:`get_engine` when the process engine cannot be built on
+    its database, so every read and write that opens a session through it
+    fails with this one error. The message names the database with its
+    password masked (a ``DATABASE_URL`` can carry one); the driver's error is
+    chained, never quoted, since its message can carry the full DSN.
+
+    Attributes:
+        masked_url: The database URL with its password masked.
+    """
+
+    def __init__(self, url: str):
+        """Build the message for ``url`` with its password masked.
+
+        Args:
+            url: The database URL the engine was, or would have been,
+                built on.
+        """
+        self.masked_url = make_url(url).render_as_string(hide_password=True)
+        super().__init__(self.describe())
+
+    def describe(self) -> str:
+        """The error's message; a subclass adds what was not done.
+
+        Returns:
+            The sentence naming the unreachable database.
+        """
+        return f"The project database is unreachable ({self.masked_url})."
 
 
 def _default_db_url() -> str:
@@ -163,12 +200,19 @@ def get_engine():
     Returns:
         The process-wide SQLAlchemy ``Engine``, built by
         :func:`bootstrap_engine` on first use.
+
+    Raises:
+        DatabaseUnreachableError: The engine could not be built because its
+            database cannot be connected to; the next call tries again.
     """
     global _engine
     if _engine is None:
         with _engine_lock:
             if _engine is None:
-                _engine = bootstrap_engine()
+                try:
+                    _engine = bootstrap_engine()
+                except (InterfaceError, OperationalError) as exc:
+                    raise DatabaseUnreachableError(database_url()) from exc
     return _engine
 
 
@@ -215,6 +259,46 @@ def write_transaction():
             session.rollback()
             raise
         session.commit()
+
+
+def read_only_connection(url: str | None = None, *,
+                         timeout: float = BUSY_TIMEOUT_SECONDS) -> sqlite3.Connection:
+    """Open the project's SQLite database for reading only.
+
+    The connection is the standard library's, opened on the file the URL
+    rule names with SQLite's read-only mode and ``query_only`` set, so no
+    statement on it can write: not a row, not a schema pass, not a backfill,
+    and opening it never creates the file. It waits up to ``timeout`` for a
+    writer's lock, as the process engine does. Autocommit is off at the
+    driver level (``isolation_level=None``): the caller begins and ends each
+    read transaction itself, so one answer reads one committed state.
+
+    SQLite binds a connection to the thread that opened it: open one per
+    request, or per thread, and close it when done.
+
+    Args:
+        url: A ``sqlite:///`` database URL. ``None`` applies the URL rule
+            (:func:`database_url`): the ``DATABASE_URL`` override, else
+            Layout's database for the resolved project root.
+        timeout: Seconds to wait for another writer's lock.
+
+    Returns:
+        An open ``sqlite3.Connection``.
+
+    Raises:
+        ValueError: The URL does not name a SQLite database file.
+        sqlite3.OperationalError: The file cannot be opened (it does not
+            exist, or cannot be reached).
+    """
+    url = url or database_url()
+    parsed = make_url(url)
+    if parsed.get_backend_name() != "sqlite" or parsed.database in (None, "", ":memory:"):
+        raise ValueError("A read-only connection needs a SQLite database file, not "
+                         f"{parsed.render_as_string(hide_password=True)}.")
+    uri = f"{Path(parsed.database).resolve().as_uri()}?mode=ro"
+    conn = sqlite3.connect(uri, uri=True, timeout=timeout, isolation_level=None)
+    conn.execute("PRAGMA query_only = ON")
+    return conn
 
 
 def reset_engine():

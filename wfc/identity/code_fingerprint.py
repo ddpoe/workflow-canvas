@@ -29,12 +29,22 @@ RECOGNIZED_SCRIPT_EXTENSIONS: tuple[str, ...] = (".py", ".R", ".r", ".sh")
 #: or a YAML reorder leaves the fingerprint where it was.
 CONTRACT_FILENAME = "method.yaml"
 
+#: Folders tools and version control keep beside a method's files: never a
+#: method's code. Script discovery skips them (JupyterLab saves a copy of an
+#: edited script under ``.ipynb_checkpoints/``), and the snapshot's
+#: not-copied listing does not descend into them.
+TOOL_STATE_DIR_NAMES = frozenset({
+    "__pycache__", ".git", ".hg", ".svn", ".ipynb_checkpoints",
+    ".pytest_cache", ".mypy_cache", ".ruff_cache", ".venv", "node_modules",
+})
+
 
 def collect_method_scripts(source_dir: Path | str) -> list[Path]:
     """Collect all recognized method-script files under a directory.
 
     Recursively globs each extension in :data:`RECOGNIZED_SCRIPT_EXTENSIONS`,
-    dedupes via a set (on case-insensitive filesystems ``rglob("*.R")`` and
+    skipping anything under a :data:`TOOL_STATE_DIR_NAMES` folder, dedupes
+    via a set (on case-insensitive filesystems ``rglob("*.R")`` and
     ``rglob("*.r")`` return the same files -- a plain concatenation would
     double-count them), and sorts by relative POSIX path. The sort is
     load-bearing for fingerprint determinism.
@@ -49,7 +59,11 @@ def collect_method_scripts(source_dir: Path | str) -> list[Path]:
     source_dir = Path(source_dir)
     found: set[Path] = set()
     for ext in RECOGNIZED_SCRIPT_EXTENSIONS:
-        found.update(p for p in source_dir.rglob(f"*{ext}") if p.is_file())
+        found.update(
+            p for p in source_dir.rglob(f"*{ext}")
+            if p.is_file() and TOOL_STATE_DIR_NAMES.isdisjoint(
+                p.relative_to(source_dir).parts[:-1])
+        )
     return sorted(found, key=lambda p: p.relative_to(source_dir).as_posix())
 
 

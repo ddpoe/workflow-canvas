@@ -45,7 +45,7 @@ function row(status: string): PipelineRowSummary {
 describe('a History pipeline row\'s Stop', () => {
   it('is shown while the pipeline reads running, and calls the cancel route then refreshes', async () => {
     const { getByTestId } = render(PipelineRow, {
-      props: { row: row('running'), currentCanvasPipelineId: null },
+      props: { row: row('running') },
     });
     await fireEvent.click(getByTestId('pipeline-stop'));
 
@@ -55,7 +55,7 @@ describe('a History pipeline row\'s Stop', () => {
 
   it.each(['succeeded', 'failed', 'cancelled'])('is not shown once the pipeline reads %s', (status) => {
     const { queryByTestId } = render(PipelineRow, {
-      props: { row: row(status), currentCanvasPipelineId: null },
+      props: { row: row(status) },
     });
     expect(queryByTestId('pipeline-stop')).toBeNull();
   });

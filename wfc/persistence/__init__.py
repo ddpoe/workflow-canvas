@@ -4,8 +4,9 @@
 - :mod:`.engine` holds the process engine and its sessions;
   :func:`bootstrap_engine`, the one path that builds an engine;
   :func:`write_transaction`, the one way a phase opens a write transaction
-  locked from its start; and :func:`use_project`, which binds another project
-  for a block.
+  locked from its start; :func:`use_project`, which binds another project
+  for a block; and :func:`read_only_connection`, the database file opened so
+  that nothing on it can write.
 - :mod:`.backfill` holds the schema backfill: missing columns added, tables
   whose unique constraints or indexes (partial predicates included) drifted
   rebuilt.
@@ -16,9 +17,11 @@
   :func:`set_registry_url`, the text edit that sets its ``[registry] url``.
 - :mod:`.run_graph` holds the run-graph reader: :func:`read_run_records`,
   run rows as the records Lineage walks, and :func:`list_runs`, each run's
-  id, pipeline, node, method, sample and status.
+  id, pipeline, node, method, sample and status, with
+  :func:`split_method_name`, the one reading of a ``<module>.<method>`` name.
 - :mod:`.stored_time` holds :func:`stored_time_utc`, the one reading of a
-  stored time: a time the database gives back with no zone is UTC.
+  stored time: a time the database gives back with no zone is UTC; and
+  :func:`stored_time_iso`, that time written as ISO 8601 naming its zone.
 
 Inside ``wfc`` the package imports only Layout.
 """
@@ -39,16 +42,24 @@ from .config import (
 )
 from .engine import (
     BUSY_TIMEOUT_SECONDS,
+    DatabaseUnreachableError,
     bootstrap_engine,
     build_engine,
     database_url,
     get_engine,
     get_session,
+    read_only_connection,
     reset_engine,
     use_project,
     write_transaction,
 )
-from .run_graph import RunGraphRecord, RunListing, list_runs, read_run_records
+from .run_graph import (
+    RunGraphRecord,
+    RunListing,
+    list_runs,
+    read_run_records,
+    split_method_name,
+)
 from .schema import (
     CANCEL_REASON_ENGINE_FAILED,
     CANCEL_REASON_INTERRUPTED,
@@ -77,7 +88,7 @@ from .schema import (
     Sample,
     TrackedFunction,
 )
-from .stored_time import stored_time_utc
+from .stored_time import stored_time_iso, stored_time_utc
 
 __all__ = [
     "BUSY_TIMEOUT_SECONDS",
@@ -98,6 +109,7 @@ __all__ = [
     "PREVIEWS_MEMORY_MB_KEY",
     "RUNNING_CLAIM_PREDICATE",
     "Blob",
+    "DatabaseUnreachableError",
     "InUseKind",
     "InUseRecord",
     "Method",
@@ -127,10 +139,13 @@ __all__ = [
     "list_runs",
     "project_root",
     "read_config",
+    "read_only_connection",
     "read_run_records",
     "require_project_root",
     "reset_engine",
     "set_registry_url",
+    "split_method_name",
+    "stored_time_iso",
     "stored_time_utc",
     "use_project",
     "write_transaction",

@@ -74,3 +74,16 @@ def test_dispatch_forwards_exactly_the_wfc_vocabulary(git_project, monkeypatch):
         assert values["PATH"].endswith(DEFAULT_CONTAINER_PATH), (
             "PATH is the env's bin before the container default, not the host's"
         )
+
+
+def test_the_session_vocabulary_is_apart_from_the_method_vocabulary():
+    """A session's names are not method-facing, and the project-root name is the
+    one Layout's root resolver reads."""
+    from wfc import layout
+    from wfc.contracts import WFC_PROJECT_ROOT, WFC_SESSION_VARS
+
+    assert set(WFC_SESSION_VARS) == {"WFC_PROJECT_ROOT", "WFC_CACHE_DIR",
+                                     "WFC_SAMPLE_PATHS", "WFC_READER_URL",
+                                     "WFC_READER_TOKEN", "WFC_SESSION_RELAUNCH"}
+    assert not set(WFC_SESSION_VARS) & set(WFC_ENV_VARS)
+    assert WFC_PROJECT_ROOT == layout.ROOT_ENV_VAR

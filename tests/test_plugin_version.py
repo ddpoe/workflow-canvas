@@ -34,3 +34,11 @@ def test_the_skills_and_manifests_name_the_version_that_ships():
     # The manifests write a pre-release as semver (0.8.0-beta.4 for 0.8.0b4).
     assert {name: Version(v) for name, v in manifests.items()} == {
         name: package for name in manifests}
+
+
+def test_the_claude_plugin_starts_wfc_mcp_for_the_open_project():
+    """The Claude Code plugin declares wfc-mcp, launched as the ``wfc mcp`` command."""
+    manifest = json.loads((_PLUGIN / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+
+    assert manifest["mcpServers"] == {
+        "wfc": {"command": "wfc", "args": ["mcp", "--project-root", "${CLAUDE_PROJECT_DIR}"]}}

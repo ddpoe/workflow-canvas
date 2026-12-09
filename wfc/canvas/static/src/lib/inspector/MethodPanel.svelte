@@ -232,6 +232,25 @@
     return { kind: outcome?.kind ?? 'unknown', text: why.text, step, runId: why.cause?.runId ?? null };
   });
 
+  /**
+   * A draft-mode step whose draft's results were cleared after its pipeline
+   * ran: the Output tab's notice, or null. Read from the node's run actor
+   * (state `cleared`, its recorded reason); a node with no actor behind it
+   * (undo and redo bring back its data, not its actor) reads its own
+   * `runStatus` and the reason the bridge last wrote, if any. Never a log.
+   */
+  let clearedNotice = $derived.by(() => {
+    void actorTick.count;
+    void nodesTick.count;
+    const snap = nodeActorSnap;
+    const cleared = snap ? snap.value === 'cleared' : data?.runStatus === 'cleared';
+    if (!cleared) return null;
+    const reason = snap?.context.clearedReason ?? data?.clearedReason ?? null;
+    return reason
+      ? `This step's draft results were cleared: ${reason}.`
+      : "This step's draft results were cleared.";
+  });
+
   /** Open a run in History: the upstream banner's run link. */
   function openRunInHistory(runId: string) {
     selectRun(runId);
@@ -344,6 +363,8 @@
     // parent transitions to a terminal/cancelled state.
     if (activeTab !== 'output') return;
     if (!node || !data || data.nodeType !== 'method') return;
+    // A cleared step's results are gone: its notice stands, no stream.
+    if (clearedNotice) return;
 
     // The streaming child only exists while the parent nodeRunActor is
     // in `running`. Look it up by invoke id.
@@ -630,7 +651,10 @@
     </div>
   {:else}
     <!-- Output tab: last-run-scoped log stream for this method node. -->
-    {#if !lastRunId && !cacheHitBanner}
+    {#if clearedNotice}
+      <!-- Results cleared: a plain neutral notice, not an error; no log. -->
+      <div class="output-empty output-cleared" data-testid="cleared-notice">{clearedNotice}</div>
+    {:else if !lastRunId && !cacheHitBanner}
       <!-- No run to show: the node was cancelled before it ran (the reason
            is above the tabs), or the pipeline has not been run. -->
       <div class="output-empty">
@@ -809,6 +833,11 @@
     color: var(--status-cancelled-ink);
     font-size: 11px;
     text-align: center;
+  }
+  /* Results cleared is not a run outcome: plain neutral text, no status
+     colour. */
+  .output-cleared {
+    color: var(--text-primary);
   }
   .causality-banner {
     background: color-mix(in srgb, var(--status-cancelled) 10%, transparent);

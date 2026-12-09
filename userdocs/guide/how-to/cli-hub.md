@@ -26,4 +26,5 @@ Run every command from your project root (for example `wfc_project_root/`).
 /how-to/cli-run
 /how-to/cli-runs
 /how-to/cli-export
+/how-to/open-samples-and-outputs-in-a-notebook
 ```

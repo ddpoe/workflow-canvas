@@ -8,35 +8,15 @@ draft route itself.
 from __future__ import annotations
 
 import os
-import shutil
 from pathlib import Path
 
 import pytest
 from axiom_annotations import Step, workflow
 
+from tests.fixtures.draft_project import METHOD, MODULE, YAML, author_folder, draft_chain
 from tests.fixtures.fakes.readiness import stub_readiness_probes
 from tests.fixtures.routes import canvas_client, register_test_method
 from wfc import layout
-
-MODULE, METHOD = "mod", "transform"
-
-YAML = """\
-inputs:
-  data:
-    type: .csv
-    required: true
-outputs:
-  output:
-    type: .csv
-    required: true
-params:
-  suffix:
-    type: str
-    required: false
-    default: "_t"
-executor: python
-env: fixture-env
-"""
 
 
 @pytest.fixture
@@ -45,17 +25,6 @@ def project(tmp_project):
     register_test_method(tmp_project, module_name=MODULE,
                          method_dir=tmp_project / "methods" / METHOD)
     return tmp_project
-
-
-def _folder(tmp_path_factory, name: str = METHOD, yaml: str = YAML,
-            script: bool = True) -> Path:
-    folder = tmp_path_factory.mktemp("author") / name
-    shutil.copytree(Path(__file__).parent / "fixtures" / "methods" / "transform", folder)
-    (folder / "transform.py").rename(folder / f"{name}.py")
-    if not script:
-        (folder / f"{name}.py").unlink()
-    (folder / "method.yaml").write_text(yaml, encoding="utf-8")
-    return folder
 
 
 def _touch(path: Path, text: str) -> None:
@@ -92,7 +61,7 @@ def test_every_route_gives_a_module_the_same_colour(project, monkeypatch):
                   "Drafts group shows it with its own contract")
 def test_draft_routes_add_list_and_palette(project, monkeypatch, tmp_path_factory):
     client = canvas_client(project, monkeypatch)
-    folder = _folder(tmp_path_factory)
+    folder = author_folder(tmp_path_factory)
 
     口 = Step(step_num=1, name="Dry run", purpose="The kind and sentence; nothing written")
     dry = client.post("/api/registry/drafts?dryRun=true",
@@ -132,7 +101,7 @@ def test_draft_routes_add_list_and_palette(project, monkeypatch, tmp_path_factor
                   "naming it (case 5, API half)")
 def test_an_invalid_draft_is_checked_and_refused(project, monkeypatch, tmp_path_factory):
     client = canvas_client(project, monkeypatch)
-    folder = _folder(tmp_path_factory, "broken", YAML.replace("fixture-env", "no-such-env"),
+    folder = author_folder(tmp_path_factory, "broken", YAML.replace("fixture-env", "no-such-env"),
                      script=False)
     assert client.post("/api/registry/drafts",
                        json={"module": MODULE, "folder": str(folder)}).status_code == 200
@@ -156,8 +125,8 @@ def test_an_invalid_draft_is_checked_and_refused(project, monkeypatch, tmp_path_
     stub_readiness_probes(monkeypatch, docker="ok")
     run = client.post("/api/workflow/run", json=_doc(folder, "broken"))
     assert run.status_code == 409, run.text
-    assert run.json()["detail"]["kind"] == "draft_refused"
-    assert run.json()["detail"]["refusals"][0]["kind"] == "draft_invalid"
+    assert run.json()["kind"] == "draft_refused"
+    assert run.json()["refusals"][0]["kind"] == "draft_invalid"
 
 
 @workflow(purpose="Case 1, the canvas door: a draft whose method.yaml changed, with "
@@ -237,7 +206,7 @@ def test_a_changed_method_yaml_runs_without_update(tmp_project, monkeypatch):
     _touch(path, yaml.safe_dump(contract, sort_keys=False))
     resp = client.post("/api/workflow/run", json=document)
     assert resp.status_code == 409, resp.text
-    refusals = resp.json()["detail"]["refusals"]
+    refusals = resp.json()["refusals"]
     assert {(r["nodeId"], r["kind"]) for r in refusals} == {("mid", "draft_mismatch")}
     messages = [r["message"] for r in refusals]
     assert all(m.startswith("Node 'mid'") for m in messages), messages
@@ -263,7 +232,7 @@ def test_a_draft_delete_confirms_against_its_plan(tmp_project, monkeypatch):
 
     stub_docker_image_inspect(monkeypatch, f"sha256:{STUB_DIGEST}")
     stub_docker_image_content(monkeypatch)
-    scenario = _draft_chain()
+    scenario = draft_chain()
     mid = scenario.node_by_id("mid")
     run_scenario(scenario, root=tmp_project, monkeypatch=monkeypatch)
     client = canvas_client(tmp_project, monkeypatch)
@@ -304,7 +273,7 @@ def test_a_draft_delete_confirms_against_its_plan(tmp_project, monkeypatch):
              purpose="Its plan named a draft run that is gone; the draft stays")
     stale = client.delete(base, params={"planned": removing})
     assert stale.status_code == 409, stale.text
-    assert "Nothing was deleted" in stale.json()["detail"]
+    assert "Nothing was deleted" in stale.json()["message"]
     assert layout.draft_dir(tmp_project, mid.module, mid.method_name).is_dir()
 
     口 = Step(step_num=5, name="Plan again and remove",
@@ -317,19 +286,6 @@ def test_a_draft_delete_confirms_against_its_plan(tmp_project, monkeypatch):
                                          f"{mid.method_name}. Your method folder "
                                          f"{source} is untouched.")
     assert not layout.draft_dir(tmp_project, mid.module, mid.method_name).exists()
-
-
-def _draft_chain():
-    from tests.harness import Scenario, node, selector, wire
-    from tests.harness.scenario import SELECTOR_ID
-
-    return Scenario(
-        nodes=[selector(),
-               node("up", inputs=[wire(SELECTOR_ID)], outputs={"table": ".csv"}),
-               node("mid", inputs=[wire("up", source_slot="table")],
-                    outputs={"table": ".csv"}),
-               node("low", inputs=[wire("mid", source_slot="table")])],
-        samples=["s1"], pipeline_id="draft-chain", name="draft_chain", drafts=("mid",))
 
 
 @workflow(purpose="A pipeline that ran a draft, through the API: the draft step's "
@@ -349,7 +305,7 @@ def test_a_draft_run_reads_through_history_status_and_export(tmp_project, monkey
     from wfc.canvas.wfc_provider import WfcProvider
     from wfc.execution.draft import spell_draft_ref
 
-    scenario = _draft_chain()
+    scenario = draft_chain()
     mid = scenario.node_by_id("mid")
     stub_docker_image_inspect(monkeypatch, f"sha256:{STUB_DIGEST}")
     stub_docker_image_content(monkeypatch)
@@ -479,6 +435,138 @@ def test_a_two_draft_cleared_reason_is_read_per_draft():
     assert [d["reason"] for d in pipeline_cleared(one)["drafts"]] == ["replaced"]
 
 
+def _clear_draft_run(how: str, scenario, root: Path, monkeypatch) -> None:
+    """Clear the draft run of *scenario*'s ``mid`` through one production path."""
+    import dataclasses
+
+    from tests.harness.drivers import run_scenario
+    from wfc.execution.draft_clearing import (
+        delete_draft_outputs_and_clear,
+        plan_draft_delete,
+        register_draft_and_clear,
+        remove_draft_and_clear,
+    )
+
+    mid = scenario.node_by_id("mid")
+    if how == "replaced":
+        run_scenario(dataclasses.replace(scenario, pipeline_id=f"{scenario.pipeline_id}-b"),
+                     root=root, monkeypatch=monkeypatch)
+    elif how == "outputs_deleted":
+        planned = plan_draft_delete(mid.module, mid.method_name, outputs_only=True,
+                                    root=root).token
+        delete_draft_outputs_and_clear(mid.module, mid.method_name, root, planned=planned)
+    elif how == "registered":
+        register_draft_and_clear(mid.module, mid.method_name, assume_yes=True, root=root)
+    else:
+        planned = plan_draft_delete(mid.module, mid.method_name, root=root).token
+        remove_draft_and_clear(mid.module, mid.method_name, root, planned=planned)
+
+
+@pytest.mark.parametrize("clearing, said", [
+    ("replaced", "replaced by the draft run of "), ("outputs_deleted", "outputs deleted"),
+    ("registered", "registered as v"), ("removed", "removed")])
+@workflow(purpose="Case 4: a pipeline ran a draft and ended; the draft's results are "
+                  "then cleared (a later draft run in another pipeline, Delete "
+                  "outputs, Register, Remove draft); its status names each "
+                  "draft-mode node cleared with the reason Execution recorded, "
+                  "keeps the recorded step's outcome, and reads the stored outcome")
+def test_an_ended_draft_pipeline_s_cleared_steps_read_cleared_with_the_reason(
+        git_project, monkeypatch, clearing, said):
+    from tests.fixtures.fakes.docker import (
+        stub_docker_image_content,
+        stub_docker_image_inspect,
+    )
+    from tests.harness.drivers import run_scenario
+    from tests.harness.project import STUB_DIGEST
+    from wfc.canvas.run_state import CANVAS_OVERALL_STATUS, aggregate_pipeline_status
+    from wfc.execution import frozen_step_map
+    from wfc.execution.pipeline_list import pipeline_rows
+
+    stub_docker_image_inspect(monkeypatch, f"sha256:{STUB_DIGEST}")
+    stub_docker_image_content(monkeypatch)
+    scenario = draft_chain()
+    pid = scenario.pipeline_id
+
+    口 = Step(step_num=1, name="Run up -> mid (draft) -> low to its end",
+             purpose="up is recorded; mid and low are draft steps")
+    run_scenario(scenario, root=git_project, monkeypatch=monkeypatch)
+
+    口 = Step(step_num=2, name="Clear the draft's results",
+             purpose="Through the production path under test")
+    _clear_draft_run(clearing, scenario, git_project, monkeypatch)
+    row = pipeline_rows({pid})[pid]
+    assert row.cleared_reason.startswith(said)
+
+    口 = Step(step_num=3, name="Read the ended pipeline's status",
+             purpose="The draft-mode nodes read cleared with the recorded reason; "
+                     "up keeps its run; the overall word is the stored outcome")
+    status = aggregate_pipeline_status(
+        pid, frozen_step_map(git_project, pid), thread_alive=False, error=None,
+        log_dir=None, root=git_project)
+    states = status.node_states
+    assert {n: s["status"] for n, s in states.items()} == {
+        "up": "completed", "mid": "cleared", "low": "cleared"}
+    assert {states[n]["cleared_reason"] for n in ("mid", "low")} == {row.cleared_reason}
+    assert "cleared_reason" not in states["up"]
+    assert status.overall_status == CANVAS_OVERALL_STATUS[row.status] == "completed"
+
+
+@workflow(purpose="A pipeline that ran two drafts, one of them cleared since: each "
+                  "node of the cleared draft reads cleared with its own draft's "
+                  "part of the stored reason; the other draft's nodes keep their "
+                  "steps' state; the status route answers the same")
+def test_a_two_draft_pipeline_reads_cleared_per_owning_draft(git_project, monkeypatch):
+    from tests.fixtures.fakes.docker import (
+        stub_docker_image_content,
+        stub_docker_image_inspect,
+    )
+    from tests.harness import Scenario, node, selector, wire
+    from tests.harness.drivers import run_scenario
+    from tests.harness.project import STUB_DIGEST
+    from tests.harness.scenario import SELECTOR_ID
+    from wfc.canvas.run_state import aggregate_pipeline_status
+    from wfc.execution import frozen_step_map
+    from wfc.execution.draft_clearing import delete_draft_outputs_and_clear, plan_draft_delete
+    from wfc.execution.pipeline_list import pipeline_rows
+
+    stub_docker_image_inspect(monkeypatch, f"sha256:{STUB_DIGEST}")
+    stub_docker_image_content(monkeypatch)
+    scenario = Scenario(
+        nodes=[selector(),
+               node("one", inputs=[wire(SELECTOR_ID)], outputs={"table": ".csv"}),
+               node("one_low", inputs=[wire("one", source_slot="table")]),
+               node("two", inputs=[wire(SELECTOR_ID)], outputs={"table": ".csv"}),
+               node("two_low", inputs=[wire("two", source_slot="table")])],
+        samples=["s1"], pipeline_id="two-drafts", name="two_drafts",
+        drafts=("one", "two"))
+    one = scenario.node_by_id("one")
+    run_scenario(scenario, root=git_project, monkeypatch=monkeypatch)
+    planned = plan_draft_delete(one.module, one.method_name, outputs_only=True,
+                                root=git_project).token
+    delete_draft_outputs_and_clear(one.module, one.method_name, git_project,
+                                   planned=planned)
+    assert pipeline_rows({"two-drafts"})["two-drafts"].cleared_reason == (
+        f"{one.module}.{one.method_name}: outputs deleted")
+
+    status = aggregate_pipeline_status(
+        "two-drafts", frozen_step_map(git_project, "two-drafts"), thread_alive=False,
+        error=None, log_dir=None, root=git_project)
+
+    states = status.node_states
+    expected = {
+        "one": ("cleared", "outputs deleted"), "one_low": ("cleared", "outputs deleted"),
+        "two": ("completed", None), "two_low": ("completed", None)}
+    assert {n: (s["status"], s.get("cleared_reason")) for n, s in states.items()} == expected
+
+    # The status route carries the reason on the wire, for a server that never
+    # reached the pipeline (it ended before the server started).
+    from tests.fixtures.routes import canvas_client
+    resp = canvas_client(git_project, monkeypatch).get("/api/workflow/status/two-drafts")
+    assert resp.status_code == 200, resp.text
+    assert {n: (s["status"], s["cleared_reason"])
+            for n, s in resp.json()["node_states"].items()} == expected
+
+
 def test_a_malformed_draft_string_is_a_400_and_a_gone_step_a_404(project, monkeypatch):
     from tests.fixtures.fakes.server_state import bind_provider
     from wfc.canvas.wfc_provider import WfcProvider
@@ -486,7 +574,7 @@ def test_a_malformed_draft_string_is_a_400_and_a_gone_step_a_404(project, monkey
     client = canvas_client(project, monkeypatch)
     bind_provider(monkeypatch, WfcProvider(str(project)))
     short = client.get("/api/wfc/draft-step", params={"ref": "draft:mod.transform"})
-    assert short.status_code == 400 and "draft:<module>.<method>" in short.json()["detail"]
+    assert short.status_code == 400 and "draft:<module>.<method>" in short.json()["message"]
     gone = client.get("/api/wfc/draft-step", params={"ref": "draft:mod.transform/d@s1"})
-    assert gone.status_code == 404 and "has no draft" in gone.json()["detail"]
+    assert gone.status_code == 404 and "has no draft" in gone.json()["message"]
     assert client.get("/api/wfc/draft-steps").json() == {"steps": []}
